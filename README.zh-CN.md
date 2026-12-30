@@ -82,16 +82,16 @@ no-slop-pr check --base <from-ref> --head <to-ref>
 | `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent 规范手册 / TS Oxlint 规则 | 过滤泛泛的 AI 界面与文案（`miqdadbadjuber`），或低信噪比 TS/JS AST 模式（`dmmulroy`） |
 | **`no-slop-pr`** | **提交者侧 pre-push 闸门** | 零第三方依赖（仅 Python 标准库）；diff 预算、测试弱化 / 别名 sleep / 泄露检测、基准分支配置锁定，以及可选的绑定 `HEAD` 的跨模型审查回执 |
 
-## 两层轻量检查
+## 核心工作流：硬闸门 + 跨模型审查回执
 
-### 1. `no-slop-pr check` — 客观、零 Token、默认启用
+### 1. `no-slop-pr check` — 硬闸门（客观、零 Token、默认启用）
 
 - **基准分支配置锁**：只从 `<base>` 读取规则，拦下在 PR 里修改 `.no-slop-pr.yml` 的改动。
 - **Diff 预算控制**：约束 `prod`/`test` 改动规模，自动跳过锁文件与纯重命名。
 - **测试完整性**：拦下弱化断言、新增跳过标记、把测试重命名移出发现范围，以及别名 sleep。
 - **泄露与历史审计**：扫描 diff、提交说明、PR 草稿与历史区间里的密钥、本机路径和 AI 尾注。
 
-### 2. `no-slop-pr verify` — 可选跨模型审查回执
+### 2. `no-slop-pr verify` — 跨模型审查回执（可选）
 
 ```sh
 no-slop-pr verify --template > /tmp/review-receipt.json
@@ -128,14 +128,19 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 - **别名 sleep 绕过**：`import time as _t; _t.sleep(0.05)` 躲过了行级正则，v0.1.1 改为用标准库 `ast` 解析 Python 测试里的导入绑定。
 - **密钥与本机路径拆开控制**：单机私有仓的合法本机路径会误触单一开关，v0.1.1 将其拆为独立的 `block_secrets` 与 `block_local_paths`。
 
-## 细节与诚实边界
+## 已知局限
 
-大多数 anti-slop 工具暗示自己能全量兜底，却不写规则在哪里会失效。`no-slop-pr` 直接把 8 个已知静态盲区写进 `eval/cases.py` 当作预期 `PASS` 的用例，所有信任边界也摊在明面上。
+静态检查跑得快、零 Token，边界也直接写清：
+
+- **语义级测试弱化**：在已有断言前提前 `return`、用 `try/except AssertionError` 吞错、塞进空循环，或把严格断言改写成语义更弱但语法仍严格的新断言，静态 diff 检查拦不住。
+- **动态或多行 sleep**：多行 JS `setTimeout` Promise、Python 运行时重绑定（`t = time; t.sleep(1)`）、`getattr` 动态调用，以及第三方异步库（`trio` / `anyio`）里的 sleep 都不在静态覆盖内。
+- **有意偏严的误报权衡**：给已有断言外包一层平台或环境 `if`（例如 `if sys.platform != "win32":`），也会按设计触发 `WEAKENED_EXISTING_TEST`。
+- **自声明审查回执**：`verify` 校验回执结构、`HEAD` SHA 绑定、模型家族区分与时效窗口，无法在密码学意义上证明独立审查真实发生过。
 
 <details>
-<summary>评测结果与已知盲区（坦诚清单）</summary>
+<summary>评测明细与 8 个已知盲区（eval/cases.py）</summary>
 
-不做 100% 检出承诺：`eval/` 用例是伴随规则一起编写的回归与契约测试，无法等同于未见外部 PR 上的真实检出率基准。
+不做 100% 检出承诺：`eval/` 用例是随规则同步编写的回归与契约测试，不代表对未见外部 PR 的真实检出率基准。
 
 | 套件 | 用例数 | 结果 |
 | --- | --- | --- |
@@ -155,11 +160,11 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 7. 把已有断言移进不会被调用的嵌套辅助函数（`def _x():`）
 8. 重命名测试函数使其脱离发现规则（`def test_b` -> `def _test_b`）且保留原有断言
 
-**额外的静态 sleep 盲区**（未单列 `eval/` 用例）：运行时重绑定（`t = time; t.sleep(1)`）、动态属性查找（`getattr(time, "sleep")(1)`）、第三方异步 sleep 库（`trio.sleep` / `anyio.sleep`），以及存在语法错误或超深嵌套 AST 而回退到行级正则的 Python 测试文件里的别名 sleep。
-
-**有意采取的保守权衡**：给已有断言套上平台或环境判断（例如 `if sys.platform != "win32":`）也会按设计触发 `WEAKENED_EXISTING_TEST`。
+**补充静态 sleep 盲区**（未单列 `eval/` 用例）：运行时重绑定（`t = time; t.sleep(1)`）、动态属性查找（`getattr(time, "sleep")(1)`）、第三方异步 sleep 库（`trio.sleep` / `anyio.sleep`），以及因语法错误或超深嵌套 AST 而回退到行级正则的 Python 测试文件里的别名 sleep。
 
 </details>
+
+## 配置与接入
 
 <details>
 <summary>配置项（.no-slop-pr.yml）</summary>
@@ -197,11 +202,14 @@ verify:
 </details>
 
 <details>
-<summary>Pre-push 钩子与 GitHub Actions</summary>
+<summary>Pre-push 钩子</summary>
 
-**本地 pre-push 钩子：** 运行 `no-slop-pr init --hook`，或把 [hooks/pre-push.example](hooks/pre-push.example) 复制到 `.git/hooks/pre-push`。`init` 不带 `--force` 时绝不覆盖已有文件或失效符号链接。临时推 WIP 备份分支时可设置 `NO_SLOP_PR_SKIP=1` 跳过。
+运行 `no-slop-pr init --hook`，或把 [hooks/pre-push.example](hooks/pre-push.example) 复制到 `.git/hooks/pre-push`。`init` 不带 `--force` 时绝不覆盖已有文件或失效符号链接。临时推 WIP 备份分支时可设置 `NO_SLOP_PR_SKIP=1` 跳过。
 
-**GitHub Actions（PR 检查）：**
+</details>
+
+<details>
+<summary>GitHub Actions（PR 检查）</summary>
 
 ```yaml
 - uses: actions/checkout@v4
@@ -211,9 +219,11 @@ verify:
   with:
     python-version: "3.12"
 - name: Run no-slop-pr check
+  env:
+    BASE_REF: ${{ github.base_ref }}
   run: |
     pipx run --spec git+https://github.com/Ethan-Wang-dev/no-slop-pr.git \
-      no-slop-pr check --profile internal-dev --base origin/${{ github.base_ref }}
+      no-slop-pr check --profile internal-dev --base "origin/${BASE_REF}"
 ```
 
 </details>
@@ -249,6 +259,8 @@ PYTHONPATH=src python3 eval/run_replay.py
 
 `v0.2` 计划：
 
+- 外部 Agent CLI `review` 运行器（开发中），自动调用不同模型的 CLI 并生成 `verify` 回执
+- 可选开启的实时合入 PR 徽章，不在 PR 正文里加任何标记或水印
 - JS/TS 别名 sleep 检测（补足当前单行 `setTimeout` 正则的局限）
 - 可复用的复合 GitHub Action，一行接入 PR 工作流
 - 发布 PyPI 包（直接支持 `uvx no-slop-pr` / `pipx install no-slop-pr`）

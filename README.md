@@ -82,16 +82,16 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 | `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent rulebook / TS Oxlint rules | Filters generic AI UI/copy (`miqdadbadjuber`) or low-signal TS/JS AST patterns (`dmmulroy`) |
 | **`no-slop-pr`** | **Contributor-side pre-push gate** | Zero third-party deps (Python stdlib only); diff budgets, weakened-test / aliased-sleep / leak checks, base-branch config lock, and optional `HEAD`-bound cross-review receipts |
 
-## Two Tiny Layers
+## Core Workflow: Hard Gate + Cross-Model Receipt
 
-### 1. `no-slop-pr check` — objective, zero-token, default
+### 1. `no-slop-pr check` — hard gate (objective, zero-token, default)
 
 - **Base-branch config lock**: loads rules from `<base>` and blocks PRs editing `.no-slop-pr.yml`.
 - **Diff budgets**: caps `prod` and `test` sprawl while skipping lockfiles and pure renames.
 - **Test integrity**: catches weakened assertions, skipped tests, renamed test files, and aliased sleeps.
 - **Leaks & history**: blocks secrets, local paths, and AI trailers across commits, drafts, and ranges.
 
-### 2. `no-slop-pr verify` — optional cross-review receipt
+### 2. `no-slop-pr verify` — cross-model receipt (optional)
 
 ```sh
 no-slop-pr verify --template > /tmp/review-receipt.json
@@ -128,14 +128,19 @@ These rules grew out of real upstream PR submissions and adversarial cross-model
 - **Aliased sleep bypass**: `import time as _t; _t.sleep(0.05)` slipped past regex matching, so v0.1.1 added stdlib `ast` import resolution for Python tests.
 - **Secrets vs. local paths**: legitimate machine paths in a single-machine private repo clashed with secret checks, so v0.1.1 split `block_secrets` and `block_local_paths`.
 
-## Details & Honest Boundaries
+## Known Limitations
 
-Most anti-slop tools imply total coverage without saying where their rules break. `no-slop-pr` keeps 8 known static blind spots directly inside `eval/cases.py` as expected-`PASS` tests and documents every trust boundary up front.
+Static checks run fast with zero tokens, and their boundaries are explicit:
+
+- **Semantic test weakening**: early `return`s, `try/except AssertionError`, empty loops, or weaker-but-strict assertions slip past static diff checks.
+- **Dynamic or multi-line sleeps**: multi-line JS `setTimeout` promises, Python runtime rebinding (`t = time; t.sleep(1)`), `getattr`, and third-party async sleep libraries (`trio` / `anyio`) are outside static coverage.
+- **Conservative guard trade-off**: wrapping an existing assertion in a platform or env `if` (e.g. `if sys.platform != "win32":`) triggers `WEAKENED_EXISTING_TEST` by design.
+- **Self-declared receipts**: `verify` checks JSON structure, `HEAD` SHA binding, model-family separation, and freshness, with no cryptographic proof that an independent reviewer ran.
 
 <details>
-<summary>Eval results &amp; known blind spots (honest list)</summary>
+<summary>Eval breakdown &amp; 8 documented blind spots (eval/cases.py)</summary>
 
-No 100% detection claim: `eval/` fixtures were written alongside the rules as regression and contract checks, rather than an empirical detection-rate benchmark on unseen external PRs.
+No 100% detection claim: `eval/` fixtures are regression and contract tests written alongside the rules. They do not measure empirical detection rates on unseen external PRs.
 
 | Suite | Count | Result |
 | --- | --- | --- |
@@ -157,9 +162,9 @@ No 100% detection claim: `eval/` fixtures were written alongside the rules as re
 
 **Additional static sleep blind spots** (outside `eval/`): runtime rebinding (`t = time; t.sleep(1)`), dynamic lookup (`getattr(time, "sleep")(1)`), third-party async sleep libraries (`trio.sleep` / `anyio.sleep`), and aliased Python sleeps in files with syntax errors or deeply nested ASTs that fall back to line-based regex matching.
 
-**Conservative trade-off**: guarding an existing assertion with a platform/env `if` (e.g. `if sys.platform != "win32":`) also triggers `WEAKENED_EXISTING_TEST` by design.
-
 </details>
+
+## Configuration & Setup
 
 <details>
 <summary>Configuration (.no-slop-pr.yml)</summary>
@@ -197,11 +202,14 @@ verify:
 </details>
 
 <details>
-<summary>Pre-push hook &amp; GitHub Actions</summary>
+<summary>Pre-push hook</summary>
 
-**Local pre-push hook:** run `no-slop-pr init --hook` or copy [hooks/pre-push.example](hooks/pre-push.example) to `.git/hooks/pre-push`. `init` never overwrites existing files or broken symlinks without `--force`. Set `NO_SLOP_PR_SKIP=1` to bypass WIP backup pushes.
+Run `no-slop-pr init --hook` or copy [hooks/pre-push.example](hooks/pre-push.example) to `.git/hooks/pre-push`. `init` never overwrites existing files or broken symlinks without `--force`. Set `NO_SLOP_PR_SKIP=1` to bypass WIP backup pushes.
 
-**GitHub Actions (pull request check):**
+</details>
+
+<details>
+<summary>GitHub Actions (pull request check)</summary>
 
 ```yaml
 - uses: actions/checkout@v4
@@ -211,9 +219,11 @@ verify:
   with:
     python-version: "3.12"
 - name: Run no-slop-pr check
+  env:
+    BASE_REF: ${{ github.base_ref }}
   run: |
     pipx run --spec git+https://github.com/Ethan-Wang-dev/no-slop-pr.git \
-      no-slop-pr check --profile internal-dev --base origin/${{ github.base_ref }}
+      no-slop-pr check --profile internal-dev --base "origin/${BASE_REF}"
 ```
 
 </details>
@@ -249,6 +259,8 @@ If your agent slips past a check, [open an issue](https://github.com/Ethan-Wang-
 
 Planned for `v0.2`:
 
+- External Agent CLI `review` runner (in progress) to invoke a distinct reviewer CLI and emit `verify` receipts
+- Opt-in live merged-PR badge with zero markers or watermarks added to PR bodies
 - JS/TS aliased sleep detection (beyond single-line `setTimeout` regex)
 - Reusable composite GitHub Action for one-line PR workflows
 - PyPI package release (`uvx no-slop-pr` / `pipx install no-slop-pr`)

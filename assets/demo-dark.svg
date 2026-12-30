@@ -1,99 +1,145 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 440" width="820" height="440" role="img" aria-labelledby="demo-title demo-desc">
-  <title id="demo-title">no-slop-pr check terminal demo</title>
-  <desc id="demo-desc">Real output of no-slop-pr check catching CONFIG_CHANGED_IN_DIFF, WEAKENED_EXISTING_TEST, and FLAKY_SLEEP_IN_TEST (exit 1), followed by PASS (exit 0) after fixing.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 320" width="880" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">How no-slop-pr works</title>
+  <desc id="desc">Four-stage pipeline: AI Coding Agent writes a branch and draft PR; no-slop-pr check (0 token) verifies diff budget, tests and flaky sleeps, and secrets and leaks (failing locally to fix); no-slop-pr verify (cross-model) verifies HEAD SHA binding, a distinct reviewer, and no cold edge cases (failing to drop or rework); passing branches ship as a Clean PR ready to review and merge on GitHub.</desc>
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="0.85" fill="#21262d"/>
+    </pattern>
+    <radialGradient id="glow" cx="50%" cy="0%" r="72%" fx="50%" fy="0%">
+      <stop offset="0%" stop-color="#58a6ff" stop-opacity="0.09"/>
+      <stop offset="55%" stop-color="#a371f7" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="c1"><rect x="23" y="48" width="172" height="158" rx="12"/></clipPath>
+    <clipPath id="c2"><rect x="225" y="48" width="200" height="158" rx="12"/></clipPath>
+    <clipPath id="c3"><rect x="455" y="48" width="200" height="158" rx="12"/></clipPath>
+    <clipPath id="c4"><rect x="685" y="48" width="172" height="158" rx="12"/></clipPath>
+  </defs>
   <style>
-    .title { font: 500 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #8b949e; }
-    .mono { font: 400 12.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #e6edf3; }
-    .bold { font-weight: 700; }
-    .prompt { fill: #7ee787; font-weight: 700; }
-    .cmd { fill: #e6edf3; font-weight: 600; }
-    .muted { fill: #8b949e; }
-    .err { fill: #ff7b72; font-weight: 700; }
-    .code { fill: #ffa657; font-weight: 600; }
-    .path { fill: #79c0ff; }
-    .pass { fill: #3fb950; font-weight: 700; }
-    .pill-fail { fill: #31171a; stroke: #6e2b2e; stroke-width: 1; }
-    .pill-pass { fill: #12261e; stroke: #238636; stroke-width: 1; }
-    .s1 { animation: k1 12s linear infinite; }
-    .s2 { animation: k2 12s linear infinite; }
-    .s3 { animation: k3 12s linear infinite; }
-    .s4 { animation: k4 12s linear infinite; }
-    .s5 { animation: k5 12s linear infinite; }
-    .s6 { animation: k6 12s linear infinite; }
-    .s7 { animation: k7 12s linear infinite; }
-    .s8 { animation: k8 12s linear infinite; }
-    .s9 { animation: k9 12s linear infinite; }
-    .cur { animation: blink 1s steps(1, end) infinite; }
-    @keyframes k1 { 0%, 94% { opacity: 1; } 98%, 100% { opacity: 0.25; } }
-    @keyframes k2 { 0%, 5% { opacity: 0; } 7%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
-    @keyframes k3 { 0%, 10% { opacity: 0; } 12%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
-    @keyframes k4 { 0%, 16% { opacity: 0; } 18%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
-    @keyframes k5 { 0%, 22% { opacity: 0; } 24%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
-    @keyframes k6 { 0%, 28% { opacity: 0; } 30%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
-    @keyframes k7 { 0%, 37% { opacity: 0; } 39%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
-    @keyframes k8 { 0%, 42% { opacity: 0; } 44%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
-    @keyframes k9 { 0%, 47% { opacity: 0; } 49%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
-    @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .eyebrow { font-size: 10.5px; font-weight: 600; letter-spacing: 1.8px; fill: #8b949e; }
+    .eyebrow-brand { letter-spacing: 0.4px; fill: #c9d1d9; }
+    .card-title { font-size: 13.5px; font-weight: 650; fill: #e6edf3; }
+    .card-cmd { font-size: 12.5px; font-weight: 650; fill: #e6edf3; }
+    .sub { font-size: 11.5px; font-weight: 450; fill: #8b949e; }
+    .item { font-size: 12px; font-weight: 450; fill: #c9d1d9; }
+    .chip-txt { font-size: 10.5px; font-weight: 550; }
+    .footer { font-size: 11px; font-weight: 450; fill: #8b949e; }
+    .footer-em { font-weight: 600; fill: #c9d1d9; }
+    .flow { stroke-dasharray: 4 5; animation: dash 1.5s linear infinite; }
+    .g1 { animation: pulse 8s ease-in-out infinite; animation-delay: 0s; }
+    .g2 { animation: pulse 8s ease-in-out infinite; animation-delay: 2s; }
+    .g3 { animation: pulse 8s ease-in-out infinite; animation-delay: 4s; }
+    .g4 { animation: pulse 8s ease-in-out infinite; animation-delay: 6s; }
+    @keyframes dash { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
+    @keyframes pulse { 0%, 100% { stroke-opacity: 0.28; } 12%, 22% { stroke-opacity: 0.95; } 34% { stroke-opacity: 0.28; } }
     @media (prefers-reduced-motion: reduce) {
-      .s1, .s2, .s3, .s4, .s5, .s6, .s7, .s8, .s9, .cur { animation: none !important; opacity: 1 !important; }
+      .flow, .g1, .g2, .g3, .g4 { animation: none !important; }
+      .g1, .g2, .g3, .g4 { stroke-opacity: 0.55; }
     }
   </style>
 
-  <!-- Terminal window -->
-  <rect x="1" y="1" width="818" height="438" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-  <path d="M 13 1 H 807 A 12 12 0 0 1 819 13 V 38 H 1 V 13 A 12 12 0 0 1 13 1 Z" fill="#161b22"/>
-  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
-  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
-  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
-  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
-  <text x="410" y="24" text-anchor="middle" class="title">no-slop-pr check — demo</text>
+  <rect x="1" y="1" width="878" height="318" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <rect x="2" y="2" width="876" height="316" rx="13" fill="url(#grid)" opacity="0.7"/>
+  <rect x="2" y="2" width="876" height="316" rx="13" fill="url(#glow)"/>
 
-  <!-- Step 1: Catch 3 AI-slop shortcuts -->
-  <g class="s1">
-    <text x="24" y="66" class="mono" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> no-slop-pr check</tspan></text>
+  <text x="440" y="30" text-anchor="middle" class="sans eyebrow">HOW <tspan class="mono eyebrow-brand">no-slop-pr</tspan> WORKS</text>
+
+  <g fill="none" stroke-linecap="round">
+    <line x1="198" y1="127" x2="217" y2="127" stroke="#30363d" stroke-width="1.6"/>
+    <line x1="198" y1="127" x2="217" y2="127" stroke="#58a6ff" stroke-width="1.6" class="flow"/>
+    <polygon points="223,127 215,123 215,131" fill="#58a6ff"/>
+    <line x1="428" y1="127" x2="447" y2="127" stroke="#30363d" stroke-width="1.6"/>
+    <line x1="428" y1="127" x2="447" y2="127" stroke="#a371f7" stroke-width="1.6" class="flow"/>
+    <polygon points="453,127 445,123 445,131" fill="#a371f7"/>
+    <line x1="658" y1="127" x2="677" y2="127" stroke="#30363d" stroke-width="1.6"/>
+    <line x1="658" y1="127" x2="677" y2="127" stroke="#3fb950" stroke-width="1.6" class="flow"/>
+    <polygon points="683,127 675,123 675,131" fill="#3fb950"/>
   </g>
 
-  <g class="s2">
-    <text x="24" y="88" class="mono" xml:space="preserve"><tspan>no-slop-pr check: </tspan><tspan class="err">FAIL (3 error(s))</tspan><tspan class="muted"> (profile=oss-pr, base=main, head=00aba815fa)</tspan></text>
-    <text x="24" y="108" class="mono muted" xml:space="preserve">diff: prod=2 file(s) (+2/-2, net +0) | test=1 file(s) (+6/-0, net +6) | doc=0 file(s)</text>
+  <g>
+    <rect x="23" y="48" width="172" height="158" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="23" y="48" width="172" height="3" fill="#6e7681" clip-path="url(#c1)"/>
+    <rect x="23" y="48" width="172" height="158" rx="12" fill="none" stroke="#8b949e" stroke-width="1.4" class="g1"/>
+    <rect x="37" y="62" width="24" height="24" rx="6" fill="#21262d" stroke="#30363d" stroke-width="1"/>
+    <path d="M44 71 L48 74 L44 77 M50 77 L54 77" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="181" y="77" text-anchor="end" class="mono chip-txt" fill="#6e7681">01</text>
+    <text x="37" y="111" class="sans card-title">AI Coding Agent</text>
+    <text x="37" y="131" class="sans sub">Writes branch &amp; draft PR</text>
+    <rect x="37" y="166" width="144" height="24" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="109" y="181.5" text-anchor="middle" class="mono chip-txt" fill="#8b949e">any agent / CLI</text>
   </g>
 
-  <g class="s3">
-    <text x="24" y="132" class="mono err">ERRORS:</text>
-    <text x="39" y="152" class="mono" xml:space="preserve"><tspan class="err">- </tspan><tspan class="code">[CONFIG_CHANGED_IN_DIFF]</tspan><tspan> </tspan><tspan class="path">.no-slop-pr.yml</tspan><tspan>: Diff modifies .no-slop-pr.yml;</tspan></text>
-    <text x="54" y="170" class="mono muted" xml:space="preserve">gate rules load from main (pass --config explicitly for intentional config PRs)</text>
+  <g>
+    <rect x="225" y="48" width="200" height="158" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="225" y="48" width="200" height="3" fill="#58a6ff" clip-path="url(#c2)"/>
+    <rect x="225" y="48" width="200" height="158" rx="12" fill="none" stroke="#58a6ff" stroke-width="1.5" class="g2"/>
+    <rect x="239" y="63" width="60" height="20" rx="10" fill="#13233a" stroke="#1f6feb" stroke-width="1"/>
+    <text x="269" y="76.5" text-anchor="middle" class="mono chip-txt" fill="#79c0ff">0 token</text>
+    <text x="411" y="77" text-anchor="end" class="mono chip-txt" fill="#58a6ff" opacity="0.75">02</text>
+    <text x="239" y="106" class="mono card-cmd">no-slop-pr check</text>
+    <line x1="239" y1="118" x2="411" y2="118" stroke="#21262d" stroke-width="1"/>
+    <circle cx="245" cy="135" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
+    <path d="M242.8 135 L244.4 136.6 L247.5 133.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="257" y="139" class="sans item">Diff budget</text>
+    <circle cx="245" cy="159" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
+    <path d="M242.8 159 L244.4 160.6 L247.5 157.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="257" y="163" class="sans item">Tests &amp; flaky sleeps</text>
+    <circle cx="245" cy="183" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
+    <path d="M242.8 183 L244.4 184.6 L247.5 181.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="257" y="187" class="sans item">Secrets &amp; leaks</text>
   </g>
 
-  <g class="s4">
-    <text x="39" y="192" class="mono" xml:space="preserve"><tspan class="err">- </tspan><tspan class="code">[WEAKENED_EXISTING_TEST]</tspan><tspan> </tspan><tspan class="path">tests/disabled_auth.py</tspan><tspan>: Test file renamed out of</tspan></text>
-    <text x="54" y="210" class="mono muted" xml:space="preserve">test discovery: tests/test_auth.py -&gt; tests/disabled_auth.py</text>
+  <g>
+    <line x1="325" y1="206" x2="325" y2="225" stroke="#f85149" stroke-width="1.4" stroke-dasharray="3 3"/>
+    <polygon points="325,230 321.5,223.5 328.5,223.5" fill="#f85149"/>
+    <rect x="270" y="233" width="110" height="24" rx="12" fill="#2c1619" stroke="#6e2b2e" stroke-width="1"/>
+    <path d="M284 242 L290 248 M290 242 L284 248" fill="none" stroke="#f85149" stroke-width="1.5" stroke-linecap="round"/>
+    <text x="298" y="248.5" class="mono chip-txt" fill="#ff7b72">fix locally</text>
   </g>
 
-  <g class="s5">
-    <text x="39" y="232" class="mono" xml:space="preserve"><tspan class="err">- </tspan><tspan class="code">[FLAKY_SLEEP_IN_TEST]</tspan><tspan> </tspan><tspan class="path">tests/test_session.py:5</tspan><tspan>: Flaky blocking sleep in</tspan></text>
-    <text x="54" y="250" class="mono muted" xml:space="preserve">added test line: _t.sleep(0.05)</text>
+  <g>
+    <rect x="455" y="48" width="200" height="158" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="455" y="48" width="200" height="3" fill="#a371f7" clip-path="url(#c3)"/>
+    <rect x="455" y="48" width="200" height="158" rx="12" fill="none" stroke="#a371f7" stroke-width="1.5" class="g3"/>
+    <rect x="469" y="63" width="84" height="20" rx="10" fill="#231934" stroke="#8957e5" stroke-width="1"/>
+    <text x="511" y="76.5" text-anchor="middle" class="mono chip-txt" fill="#d2a8ff">cross-model</text>
+    <text x="641" y="77" text-anchor="end" class="mono chip-txt" fill="#a371f7" opacity="0.75">03</text>
+    <text x="469" y="106" class="mono card-cmd">no-slop-pr verify</text>
+    <line x1="469" y1="118" x2="641" y2="118" stroke="#21262d" stroke-width="1"/>
+    <circle cx="475" cy="135" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
+    <path d="M472.8 135 L474.4 136.6 L477.5 133.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="487" y="139" class="sans item">HEAD SHA bound</text>
+    <circle cx="475" cy="159" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
+    <path d="M472.8 159 L474.4 160.6 L477.5 157.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="487" y="163" class="sans item">Distinct reviewer</text>
+    <circle cx="475" cy="183" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
+    <path d="M472.8 183 L474.4 184.6 L477.5 181.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="487" y="187" class="sans item">No cold edge cases</text>
   </g>
 
-  <g class="s6">
-    <rect x="24" y="261" width="56" height="19" rx="4" class="pill-fail"/>
-    <text x="52" y="274" text-anchor="middle" class="mono err">exit 1</text>
+  <g>
+    <line x1="555" y1="206" x2="555" y2="225" stroke="#f85149" stroke-width="1.4" stroke-dasharray="3 3"/>
+    <polygon points="555,230 551.5,223.5 558.5,223.5" fill="#f85149"/>
+    <rect x="491" y="233" width="128" height="24" rx="12" fill="#2c1619" stroke="#6e2b2e" stroke-width="1"/>
+    <path d="M505 242 L511 248 M511 242 L505 248" fill="none" stroke="#f85149" stroke-width="1.5" stroke-linecap="round"/>
+    <text x="519" y="248.5" class="mono chip-txt" fill="#ff7b72">drop / rework</text>
   </g>
 
-  <!-- Step 2: Fix and re-run -->
-  <g class="s7">
-    <line x1="24" y1="292" x2="796" y2="292" stroke="#21262d" stroke-width="1" stroke-dasharray="4 4"/>
-    <text x="24" y="316" class="mono muted" xml:space="preserve"># fix: restore .no-slop-pr.yml, keep tests/test_auth.py, drop _t.sleep(0.05)</text>
+  <g>
+    <rect x="685" y="48" width="172" height="158" rx="12" fill="#101f19" stroke="#238636" stroke-width="1.2"/>
+    <rect x="685" y="48" width="172" height="3" fill="#3fb950" clip-path="url(#c4)"/>
+    <rect x="685" y="48" width="172" height="158" rx="12" fill="none" stroke="#3fb950" stroke-width="1.6" class="g4"/>
+    <circle cx="711" cy="74" r="12" fill="#12261e" stroke="#3fb950" stroke-width="1.4"/>
+    <path d="M706 74.2 L709.5 77.7 L716.5 70.5" fill="none" stroke="#56d364" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="843" y="77" text-anchor="end" class="mono chip-txt" fill="#3fb950">PASS</text>
+    <text x="699" y="111" class="sans card-title">Clean PR</text>
+    <text x="699" y="131" class="sans sub">Ready to review &amp; merge</text>
+    <rect x="699" y="166" width="144" height="24" rx="6" fill="#12261e" stroke="#2ea043" stroke-width="1"/>
+    <text x="771" y="181.5" text-anchor="middle" class="mono chip-txt" fill="#56d364">git push → GitHub</text>
   </g>
 
-  <g class="s8">
-    <text x="24" y="338" class="mono" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> no-slop-pr check</tspan></text>
-  </g>
-
-  <g class="s9">
-    <text x="24" y="360" class="mono" xml:space="preserve"><tspan>no-slop-pr check: </tspan><tspan class="pass">PASS</tspan><tspan class="muted"> (profile=oss-pr, base=main, head=5ae6bf9a3f)</tspan></text>
-    <text x="24" y="380" class="mono muted" xml:space="preserve">diff: prod=1 file(s) (+1/-1, net +0) | test=1 file(s) (+5/-0, net +5) | doc=0 file(s)</text>
-    <rect x="24" y="391" width="56" height="19" rx="4" class="pill-pass"/>
-    <text x="52" y="404" text-anchor="middle" class="mono pass">exit 0</text>
-    <rect x="90" y="393" width="8" height="15" rx="1" fill="#3fb950" class="cur"/>
-  </g>
+  <line x1="23" y1="276" x2="857" y2="276" stroke="#21262d" stroke-width="1"/>
+  <text x="440" y="300" text-anchor="middle" class="sans footer">Built from <tspan class="footer-em">80 merged external code PRs</tspan> across <tspan class="footer-em">9 open-source repos</tspan>&#160;&#160;·&#160;&#160;Zero deps&#160;&#160;·&#160;&#160;MIT</text>
 </svg>

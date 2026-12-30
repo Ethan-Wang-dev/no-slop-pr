@@ -15,7 +15,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr check 真实运行输出：依次拦下 CONFIG_CHANGED_IN_DIFF、WEAKENED_EXISTING_TEST、FLAKY_SLEEP_IN_TEST（exit 1），修复后通过（exit 0）" src="assets/demo-light.svg" width="820">
+  <img alt="no-slop-pr 工作流程：AI Coding Agent -> no-slop-pr check（零 Token：diff 预算、测试与不稳定 sleep、密钥与泄露，不通过则本地修复）-> no-slop-pr verify（跨模型：绑定 HEAD SHA、不同审查模型、拦截冷门前提，不通过则放弃或重做）-> 干净可合入的 Clean PR 推上 GitHub" src="assets/demo-light.svg" width="820">
 </picture>
 
 <sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a> 获取完整参数、配置键、退出码与信任边界。</sub>

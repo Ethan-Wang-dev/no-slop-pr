@@ -15,7 +15,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="Real no-slop-pr check output catching CONFIG_CHANGED_IN_DIFF, WEAKENED_EXISTING_TEST, and FLAKY_SLEEP_IN_TEST (exit 1), then passing (exit 0) after fixing" src="assets/demo-light.svg" width="820">
+  <img alt="How no-slop-pr works: AI Coding Agent -> no-slop-pr check (0 token: diff budget, tests and flaky sleeps, secrets and leaks; fails to fix locally) -> no-slop-pr verify (cross-model: HEAD SHA bound, distinct reviewer, no cold edge cases; fails to drop or rework) -> Clean PR ready to review and merge on GitHub" src="assets/demo-light.svg" width="820">
 </picture>
 
 <sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries.</sub>

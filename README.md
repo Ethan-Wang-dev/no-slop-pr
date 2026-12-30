@@ -52,6 +52,14 @@ Fix any reported errors in code, tests, commits, or drafts. Never edit `.no-slop
 pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to silence failures.
 ```
 
+## Before / After
+
+| Before (agent shortcut) | After (`no-slop-pr` gate) |
+| --- | --- |
+| Edits `.no-slop-pr.yml` to silence errors | `CONFIG_CHANGED_IN_DIFF` blocks it; rules load from `<base>` |
+| Renames `tests/test_auth.py` → `disabled_auth.py` | `WEAKENED_EXISTING_TEST` catches it on a pure rename |
+| Hides `import time as _t; _t.sleep(0.05)` | Python AST resolver catches it as `FLAKY_SLEEP_IN_TEST` |
+
 ## Why not X?
 
 | Tool | Role & where it runs | What it checks |
@@ -65,12 +73,10 @@ pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to silence failures.
 
 ### 1. `no-slop-pr check` — objective, zero-token, default
 
-- **Base-branch config lock**: reads `.no-slop-pr.yml` from `<base>:.no-slop-pr.yml` via `git show`, never the untrusted PR branch. Modifying `.no-slop-pr.yml` in a PR fails with `CONFIG_CHANGED_IN_DIFF` (downgraded to a warning only when an operator explicitly passes `--config <path>`).
-- **Diff budgets & smart classification**: separates `prod`, `test`, `doc`, and excluded `meta` files (common lockfiles and `.github/workflows/*.yml`). Pure `R100` renames skip budgets; rename+edit inspects only edited lines. Ships two profiles: `oss-pr` (strict default) and `internal-dev` (uncapped lines, non-blocking `SLICE_SUGGESTED` above `+400` net prod lines or `>10` prod files).
-- **Obvious weakened-test detection**: catches deleted assertions, assertions hidden under newly added `if` branches (e.g. `if False:`), strict-to-weak downgrades (`toBe` -> `not.toBeNull()` / `toBeDefined()`, `assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`, self-comparisons), deleted test files with assertions, test files renamed out of discovery (`test_a.py` -> `disabled_a.py`), and added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`.
-- **Flaky sleeps in tests**: flags `time.sleep` / `time.Sleep`, AST-resolved Python aliases (`import time as _t; _t.sleep(...)`, `from time/asyncio import sleep`), non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respects `--fake-timers` and fake-timer setup at `--head`).
-- **Split secret, local-path, and AI-trailer scans**: independent `block_secrets` and `block_local_paths` toggles (both default `true`; legacy `block_secrets_and_paths` supported), scanning diffs, commits, and `--draft` files for secrets, local home-directory paths (allowing standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), AI `Co-Authored-By` / `Generated with` trailers (allowing `dependabot[bot]` and UI comments like `created by cursor drag`), plus `extra_blocked_patterns`.
-- **Historical range audits**: pass `--base <from> --head <to>` to audit past commits directly; dirty-worktree checks skip automatically when `--head` is not literal `HEAD`.
+- **Base-branch config lock**: loads rules from `<base>` and blocks PRs editing `.no-slop-pr.yml`.
+- **Diff budgets**: caps `prod` and `test` sprawl while skipping lockfiles and pure renames.
+- **Test integrity**: catches weakened assertions, skipped tests, renamed test files, and aliased sleeps.
+- **Leaks & history**: blocks secrets, local paths, and AI trailers across commits, drafts, and ranges.
 
 ### 2. `no-slop-pr verify` — optional cross-review receipt
 
@@ -79,15 +85,35 @@ no-slop-pr verify --template > /tmp/review-receipt.json
 no-slop-pr verify --receipt /tmp/review-receipt.json
 ```
 
-- Validates a slim external JSON receipt (7 required fields + 3 optional, zero numeric pseudo-scores): exact live `HEAD` SHA (40-char SHA-1 or 64-char SHA-256), `verdict == "SHIP"`, distinct normalized model family (strips provider/Bedrock prefixes, `[...]` tags, date suffixes; maps `opus`/`sonnet`/`fable` -> `claude`), freshness (`<= 6h` default), cold-path cap (`<= 1` precondition unless backed by a `https://github.com/<repo>/issues/<n>` URL with a non-self author), non-empty `evidence_refs`, receipt untracked in git, and runs `check` unless `--skip-check` is passed.
-- **What it does not claim**: `author_model`, `reviewer_model`, and `existing_issue_author` are self-declared consistency checks without cryptographic proof of independent review or authorship. `verify` confirms a valid `SHIP` receipt matches `HEAD`; it cannot stop a dishonest reviewer from rubber-stamping.
+- **Live `HEAD` binding**: confirms an untracked JSON `SHIP` receipt matches the exact current commit SHA.
+- **Cross-model & freshness checks**: enforces distinct reviewer model families, receipt age limits, and cold-path caps.
+- **Honest boundary**: validates self-declared schema consistency and runs `check`; cannot cryptographically prove independent review.
+
+<details>
+<summary>Full rule reference (check &amp; verify)</summary>
+
+**`no-slop-pr check` rules**
+
+- **Base-branch config lock**: reads `.no-slop-pr.yml` from `<base>:.no-slop-pr.yml` via `git show`, never the untrusted PR branch. Modifying `.no-slop-pr.yml` in a PR fails with `CONFIG_CHANGED_IN_DIFF` (downgraded to a warning only when an operator explicitly passes `--config <path>`).
+- **Diff budgets & smart classification**: separates `prod`, `test`, `doc`, and excluded `meta` files (lockfiles `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `cargo.lock`, `go.sum`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `bun.lock`, `bun.lockb`, plus `.github/workflows/*.yml` and `.yaml`). Pure `R100` renames skip budgets; rename+edit inspects only edited lines. Ships two profiles: `oss-pr` (strict default) and `internal-dev` (uncapped lines, non-blocking `SLICE_SUGGESTED` above `+400` net prod lines or `>10` prod files).
+- **Obvious weakened-test detection**: catches deleted assertions, assertions hidden under newly added `if` branches (e.g. `if False:`), strict-to-weak downgrades (`toBe` -> `not.toBeNull()` / `toBeDefined()`, `assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`, self-comparisons), deleted test files with assertions, test files renamed out of discovery (`test_a.py` -> `disabled_a.py`), and added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`.
+- **Flaky sleeps in tests**: flags `time.sleep` / `time.Sleep`, AST-resolved Python aliases (`import time as _t; _t.sleep(...)`, `from time/asyncio import sleep`), non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respects `--fake-timers` and fake-timer setup at `--head`).
+- **Split secret, local-path, and AI-trailer scans**: independent `block_secrets` and `block_local_paths` toggles (both default `true`; legacy `block_secrets_and_paths` supported), scanning diffs, commits, and `--draft` files for secret token prefixes (`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `sk-*`, `AKIA*`/`ASIA*`, `xox[baprs]-`, and PEM `PRIVATE KEY` headers), local home-directory paths (`/Users/<user>/`, `/home/<user>/`, `C:\Users\<user>\`, allowing standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), AI `Co-Authored-By` / `Generated with` trailers (allowing `dependabot[bot]` and UI comments like `created by cursor drag`), plus `extra_blocked_patterns`.
+- **Historical range audits**: pass `--base <from> --head <to>` to audit past commits directly; dirty-worktree checks skip automatically when `--head` is not literal `HEAD`.
+
+**`no-slop-pr verify` rules**
+
+- **Receipt schema & freshness**: validates a slim external JSON receipt (7 required fields + 3 optional, zero numeric pseudo-scores): exact live `HEAD` SHA (40-char SHA-1 or 64-char SHA-256), `verdict == "SHIP"`, distinct normalized model family (strips provider paths, Bedrock prefixes such as `us.`/`eu.`/`ap.`/`global.` + provider, `[...]` context tags, and date suffixes; maps `opus`/`sonnet`/`haiku`/`fable` -> `claude`), freshness (`<= 6h` default, rejecting timestamps `> 5m` in the future), cold-path cap (`<= 1` precondition unless backed by a `https://github.com/<repo>/issues/<n>` URL matching `repo` with a non-self author), non-empty `evidence_refs`, receipt untracked in git, and runs `check` unless `--skip-check` is passed.
+- **Self-declared trust boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are self-declared consistency checks without cryptographic proof of independent review or authorship. `verify` confirms a valid `SHIP` receipt matches `HEAD`; it cannot stop a dishonest reviewer from rubber-stamping.
+
+</details>
 
 ## Origin & Real Dogfood
 
-These rules were hardened through real cross-repo open-source PR maintenance and adversarial cross-model review. Replaying `no-slop-pr check --base <prev> --head <commit>` across historical commits of an always-on bot repository exposed two concrete v0.1.0 gaps fixed in v0.1.1:
+These rules come from shipping [**80** merged external code PRs across **9** open-source repos](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) (live GitHub query, checked 2026-12-30) and adversarial cross-model review. Replaying `no-slop-pr check --base <prev> --head <commit>` across historical commits of an always-on bot repo exposed two v0.1.0 gaps fixed in v0.1.1:
 
-1. **Aliased sleep bypass**: `import time as _t; _t.sleep(0.05)` slipped past regex-only `time.sleep` matching. v0.1.1 resolves Python test imports with stdlib `ast` at `--head`, catching module aliases and direct `from time/asyncio import sleep` bindings while still permitting `0` async yields and ignoring comments/method calls.
-2. **Secrets vs. local paths**: legitimate machine paths in a private single-machine repo's config/docs clashed with one combined toggle. Splitting `block_secrets` and `block_local_paths` lets single-machine repos turn off local-path blocking while keeping secret scanning active.
+- **Aliased sleep bypass**: `import time as _t; _t.sleep(0.05)` slipped past regex matching, so v0.1.1 added stdlib `ast` import resolution for Python tests.
+- **Secrets vs. local paths**: legitimate machine paths in a single-machine private repo clashed with secret checks, so v0.1.1 split `block_secrets` and `block_local_paths`.
 
 ## Details & Honest Boundaries
 
@@ -201,6 +227,18 @@ PYTHONPATH=src python3 eval/run_replay.py
 - Replacing your coding agent, IDE, or issue tracker
 - Auto-merging pull requests without human review
 - Proving semantic test equivalence, runtime correctness, or cryptographic model authorship
+
+## Found a bypass?
+
+If your agent slips past a check, [open an issue](https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new) with a minimal diff snippet. Confirmed bypasses go straight into `eval/` as regression cases or documented blind spots.
+
+## Roadmap
+
+Planned for `v0.2`:
+
+- JS/TS aliased sleep detection (beyond single-line `setTimeout` regex)
+- Reusable composite GitHub Action for one-line PR workflows
+- PyPI package release (`uvx no-slop-pr` / `pipx install no-slop-pr`)
 
 ## License
 

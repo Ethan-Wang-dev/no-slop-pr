@@ -52,6 +52,14 @@ no-slop-pr check --base <from-ref> --head <to-ref>
 加 `--no-config` 或设置 `NO_SLOP_PR_SKIP=1`。
 ```
 
+## 拦截前后（Before / After）
+
+| 拦截前（Agent 绕过） | 拦截后（`no-slop-pr` 闸门） |
+| --- | --- |
+| 修改 `.no-slop-pr.yml` 企图消音报错 | `CONFIG_CHANGED_IN_DIFF` 拦截；规则仍从 `<base>` 加载 |
+| 将 `tests/test_auth.py` 重命名为 `disabled_auth.py` | 纯重命名也会触发 `WEAKENED_EXISTING_TEST` |
+| 在测试里藏入 `import time as _t; _t.sleep(0.05)` | Python AST 解析器直接判为 `FLAKY_SLEEP_IN_TEST` |
+
 ## 为什么不用其他工具？
 
 | 工具 | 定位与运行位置 | 检查重点 |
@@ -65,12 +73,10 @@ no-slop-pr check --base <from-ref> --head <to-ref>
 
 ### 1. `no-slop-pr check` — 客观、零 Token、默认启用
 
-- **基准分支配置锁**：通过 `git show` 从 `<base>:.no-slop-pr.yml` 读取配置，不信任 PR 分支里的工作树文件。在 PR 中改动 `.no-slop-pr.yml` 会直接报 `CONFIG_CHANGED_IN_DIFF`（只有操作者显式传入 `--config <path>` 时才降级为警告）。
-- **Diff 预算与文件分类**：自动区分 `prod`、`test`、`doc` 与排除在预算外的 `meta` 文件（常见锁文件及 `.github/workflows/*.yml`）。纯 `R100` 重命名不计入预算；重命名加修改只检查改动行。内置两套配置：`oss-pr`（默认严格预算）和 `internal-dev`（不封顶行数，净增超过 `+400` 生产行或 `>10` 个生产文件时给出非阻塞 `SLICE_SUGGESTED` 提示）。
-- **明显测试弱化检测**：拦下直接删断言、把断言藏进新增 `if` 分支（如 `if False:`）、严格断言降级（`toBe` -> `not.toBeNull()` / `toBeDefined()`、`assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`、自比较）、删除含断言的测试文件、把测试文件重命名移出测试发现规则（`test_a.py` -> `disabled_a.py`），以及新增 `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`。
-- **测试里的脆弱 sleep**：标记 `time.sleep` / `time.Sleep`、经 AST 解析的 Python 别名导入（`import time as _t; _t.sleep(...)`、`from time/asyncio import sleep`）、非零 `asyncio.sleep`、单行 `new Promise(...setTimeout...)`、`page.waitForTimeout`、`std::thread::sleep`、`tokio::time::sleep` 和 `Thread.sleep`（支持 `--fake-timers` 及 `--head` 文件中的 fake timer 设置）。
-- **拆分密钥、本机路径与 AI 尾注扫描**：`block_secrets` 与 `block_local_paths` 两个开关独立配置（默认均为 `true`，继续兼容旧键 `block_secrets_and_paths`），覆盖 diff、提交说明与 `--draft` 草稿文件，检测常见密钥前缀、本机主目录路径（放行 `/home/node/`、`/home/runner/`、`/home/vscode/`、`/home/app/` 容器目录）、AI `Co-Authored-By` / `Generated with` 尾注（放行 `dependabot[bot]` 与类似 `created by cursor drag` 的 UI 注释），并支持自定义 `extra_blocked_patterns`。
-- **历史提交区间审计**：传入 `--base <from> --head <to>` 即可直接检查历史提交区间；只要 `--head` 不等于字面量 `HEAD`，自动跳过脏工作树检查。
+- **基准分支配置锁**：只从 `<base>` 读取规则，拦下在 PR 里修改 `.no-slop-pr.yml` 的改动。
+- **Diff 预算控制**：约束 `prod`/`test` 改动规模，自动跳过锁文件与纯重命名。
+- **测试完整性**：拦下弱化断言、新增跳过标记、把测试重命名移出发现范围，以及别名 sleep。
+- **泄露与历史审计**：扫描 diff、提交说明、PR 草稿与历史区间里的密钥、本机路径和 AI 尾注。
 
 ### 2. `no-slop-pr verify` — 可选跨模型审查回执
 
@@ -79,15 +85,35 @@ no-slop-pr verify --template > /tmp/review-receipt.json
 no-slop-pr verify --receipt /tmp/review-receipt.json
 ```
 
-- 校验放在 git 仓库外部的精简 JSON 回执（7 个必填字段 + 3 个可选字段，去掉伪精确打分）：严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256）、`verdict == "SHIP"`、作者与审查者归属不同模型家族（剥离服务商/Bedrock 前缀、`[...]` 标签和日期后缀，并将 `opus`/`sonnet`/`fable` 归一到 `claude`）、时效窗口（默认 `<= 6h`）、冷路径前提上限（`<= 1` 条，超出则需附带匹配 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue）、非空 `evidence_refs`、回执未被 git 跟踪，并默认串联执行 `check`（除非显式传 `--skip-check`）。
-- **不作出的承诺**：`author_model`、`reviewer_model` 与 `existing_issue_author` 属于自声明一致性核对，缺少密码学层面的独立审查或作者身份证明。`verify` 只确认当前 `HEAD` 对应一份格式合法的 `SHIP` 回执，拦不住审查者敷衍放行。
+- **绑定当前 `HEAD`**：校验仓库外的 `SHIP` JSON 回执与当前 commit SHA 严格一致。
+- **跨模型与时效校验**：检查作者与审查者分属不同模型家族、回执未过期且冷路径前提不超限。
+- **诚实边界**：默认串联运行 `check` 并核对自声明字段一致性，不声称提供密码学级独立审查证明。
+
+<details>
+<summary>完整规则细则（check 与 verify）</summary>
+
+**`no-slop-pr check` 细则**
+
+- **基准分支配置锁**：通过 `git show` 从 `<base>:.no-slop-pr.yml` 读取配置，不信任 PR 分支里的工作树文件。在 PR 中改动 `.no-slop-pr.yml` 会直接报 `CONFIG_CHANGED_IN_DIFF`（只有操作者显式传入 `--config <path>` 时才降级为警告）。
+- **Diff 预算与文件分类**：自动区分 `prod`、`test`、`doc` 与排除在预算外的 `meta` 文件（锁文件 `package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`uv.lock`、`cargo.lock`、`go.sum`、`poetry.lock`、`gemfile.lock`、`composer.lock`、`bun.lock`、`bun.lockb`，以及 `.github/workflows/*.yml` 和 `.yaml`）。纯 `R100` 重命名不计入预算；重命名加修改只检查改动行。内置两套配置：`oss-pr`（默认严格预算）和 `internal-dev`（不封顶行数，净增超过 `+400` 生产行或 `>10` 个生产文件时给出非阻塞 `SLICE_SUGGESTED` 提示）。
+- **明显测试弱化检测**：拦下直接删断言、把断言藏进新增 `if` 分支（如 `if False:`）、严格断言降级（`toBe` -> `not.toBeNull()` / `toBeDefined()`、`assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`、自比较）、删除含断言的测试文件、把测试文件重命名移出测试发现规则（`test_a.py` -> `disabled_a.py`），以及新增 `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`。
+- **测试里的脆弱 sleep**：标记 `time.sleep` / `time.Sleep`、经 AST 解析的 Python 别名导入（`import time as _t; _t.sleep(...)`、`from time/asyncio import sleep`）、非零 `asyncio.sleep`、单行 `new Promise(...setTimeout...)`、`page.waitForTimeout`、`std::thread::sleep`、`tokio::time::sleep` 和 `Thread.sleep`（支持 `--fake-timers` 及 `--head` 文件中的 fake timer 设置）。
+- **拆分密钥、本机路径与 AI 尾注扫描**：`block_secrets` 与 `block_local_paths` 两个开关独立配置（默认均为 `true`，继续兼容旧键 `block_secrets_and_paths`），覆盖 diff、提交说明与 `--draft` 草稿文件，检测常见密钥前缀与私钥头（`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`、`sk-*`、`AKIA*`/`ASIA*`、`xox[baprs]-` 及 PEM `PRIVATE KEY` 头）、本机主目录路径（`/Users/<user>/`、`/home/<user>/`、`C:\Users\<user>\`，放行 `/home/node/`、`/home/runner/`、`/home/vscode/`、`/home/app/` 容器目录）、AI `Co-Authored-By` / `Generated with` 尾注（放行 `dependabot[bot]` 与类似 `created by cursor drag` 的 UI 注释），并支持自定义 `extra_blocked_patterns`。
+- **历史提交区间审计**：传入 `--base <from> --head <to>` 即可直接检查历史提交区间；只要 `--head` 不等于字面量 `HEAD`，自动跳过脏工作树检查。
+
+**`no-slop-pr verify` 细则**
+
+- **回执结构与时效**：校验放在 git 仓库外部的精简 JSON 回执（7 个必填字段 + 3 个可选字段，去掉伪精确打分）：严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256）、`verdict == "SHIP"`、作者与审查者归属不同模型家族（剥离服务商路径、`us.`/`eu.`/`ap.`/`global.` 等 Bedrock 前缀、`[...]` 上下文标签和日期后缀，并将 `opus`/`sonnet`/`haiku`/`fable` 归一到 `claude`）、时效窗口（默认 `<= 6h`，拒绝超前超过 `5m` 的未来时间戳）、冷路径前提上限（`<= 1` 条，超出则需附带匹配 `repo` 的 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue）、非空 `evidence_refs`、回执未被 git 跟踪，并默认串联执行 `check`（除非显式传 `--skip-check`）。
+- **自声明信任边界**：`author_model`、`reviewer_model` 与 `existing_issue_author` 属于自声明一致性核对，缺少密码学层面的独立审查或作者身份证明。`verify` 只确认当前 `HEAD` 对应一份格式合法的 `SHIP` 回执，拦不住审查者敷衍放行。
+
+</details>
 
 ## 来源与真实自测
 
-这套规则来自真实的跨仓开源 PR 维护，也经过跨模型对抗审查反复打磨。在一个常驻运行 Bot 仓库的历史提交上回放 `no-slop-pr check --base <prev> --head <commit>` 时，暴露出 v0.1.0 的两个具体缺口，已在 v0.1.1 中补齐：
+这套规则来自 [**9** 个开源仓库的 **80** 个已合并外部代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（GitHub 实时查询，2026-12-30 核验）与跨模型对抗审查。在一个常驻运行 Bot 仓库的历史提交上回放 `no-slop-pr check --base <prev> --head <commit>` 时，暴露出两个 v0.1.0 缺口，已在 v0.1.1 中修补：
 
-1. **别名 sleep 绕过**：`import time as _t; _t.sleep(0.05)` 躲过了只靠正则匹配 `time.sleep` 的检查。v0.1.1 改为在 `--head` 上用标准库 `ast` 解析 Python 测试里的导入绑定，能拦住模块别名和 `from time/asyncio import sleep`，同时继续放行 `0` 异步让出，也忽略注释和同名方法调用。
-2. **密钥与本机路径拆开控制**：单机私有仓库的配置和文档里本来就会出现合法本机路径，和密钥检测绑成一个开关会互相打架。拆成 `block_secrets` 和 `block_local_paths` 两个独立开关后，单机仓可以关闭本机路径拦截，同时继续守住密钥扫描。
+- **别名 sleep 绕过**：`import time as _t; _t.sleep(0.05)` 躲过了行级正则，v0.1.1 改为用标准库 `ast` 解析 Python 测试里的导入绑定。
+- **密钥与本机路径拆开控制**：单机私有仓的合法本机路径会误触单一开关，v0.1.1 将其拆为独立的 `block_secrets` 与 `block_local_paths`。
 
 ## 细节与诚实边界
 
@@ -201,6 +227,18 @@ PYTHONPATH=src python3 eval/run_replay.py
 - 替代你的 Coding Agent、IDE 或 Issue 跟踪系统
 - 绕过人工审查自动合并 PR
 - 证明测试语义等价、运行时正确性或密码学意义的模型署名
+
+## 发现了绕过手法？
+
+如果你的 Agent 绕过了某条检查，欢迎[提交 Issue](https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new) 并附上最小复现代码片段。确认后的案例会直接收入 `eval/`，变成回归用例或公开登记的盲区。
+
+## 路线图
+
+`v0.2` 计划：
+
+- JS/TS 别名 sleep 检测（补足当前单行 `setTimeout` 正则的局限）
+- 可复用的复合 GitHub Action，一行接入 PR 工作流
+- 发布 PyPI 包（直接支持 `uvx no-slop-pr` / `pipx install no-slop-pr`）
 
 ## 许可证
 

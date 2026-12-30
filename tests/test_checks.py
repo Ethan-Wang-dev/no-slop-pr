@@ -441,6 +441,20 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
                 res = run_check(repo.root, profile_defaults("oss-pr"))
                 self.assertTrue(res.passed, res.findings)
 
+    def test_deep_ast_expression_falls_back_to_regex_without_crashing(self) -> None:
+        deep_expr = "+".join(["1"] * 3000)
+        with TempGitRepo() as repo:
+            self._seed(repo)
+            repo.write("tests/test_deep.py", f"def test_deep():\n    assert ({deep_expr}) == 3000\n")
+            repo.commit("test: deeply chained expression without sleep")
+            clean_res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertTrue(clean_res.passed, clean_res.findings)
+
+            repo.write("tests/test_deep.py", f"def test_deep():\n    {SYNTH_PY_SLEEP}\n    assert ({deep_expr}) == 3000\n")
+            repo.commit("test: deeply chained expression with blocking sleep")
+            sleep_res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertIn("FLAKY_SLEEP_IN_TEST", _err_codes(sleep_res))
+
     def test_split_block_secrets_and_block_local_paths(self) -> None:
         with TempGitRepo() as repo:
             self._seed(repo)

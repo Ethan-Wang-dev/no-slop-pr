@@ -28,9 +28,9 @@ PYTHONPATH=src python3 -m no_slop_pr --help
 | Tool | Role & where it runs | What it checks |
 | --- | --- | --- |
 | `peakoss/anti-slop` | Maintainer-side GitHub Action | Rejects low-signal PRs after arrival (size, templates, metadata, contributor history) |
-| `duriantaco/skylos` | Codebase static analyzer & PR gate | Multi-language AST scan for dead code, security issues, hallucinated packages, secrets |
+| `duriantaco/skylos` | Local CLI & PR gate | Multi-language AST scanner for dead code, deleted/skipped tests, security issues, hallucinated packages, and secrets |
 | `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent rulebook / TS Oxlint rules | Filters generic AI UI/copy (`miqdadbadjuber`) or low-signal TS/JS AST patterns (`dmmulroy`) |
-| **`no-slop-pr`** | **Contributor-side pre-push gate** | Zero-dependency diff/commit/draft gate (budgets, weakened tests, flaky sleeps, leaks, base-ref config) + optional `HEAD`-bound review receipts |
+| **`no-slop-pr`** | **Contributor-side pre-push gate** | Zero third-party deps (Python stdlib only); configurable diff budgets, weakened-test/flaky-sleep/leak checks, base-branch tamper-resistant config, and optional `HEAD`-bound cross-review receipts |
 
 ## Quick Start
 
@@ -63,7 +63,7 @@ Inspects rename-aware `git diff --numstat -M`, `git diff -U0 -M`, commit message
 - **Obvious weakened-test detection**: uses a hunk-line-counted diff parser to catch deleted assertions without replacement, assertions hidden under newly added `if` branches (e.g. `if False:`), obvious strict-to-weak downgrades (`toBe(...)` -> `not.toBeNull()`/`toBeDefined()`, `assertEqual` -> `assertIsNotNone`/`assertTrue(ident)`, self-comparisons), deleted test files with assertions, test files renamed out of test discovery (e.g. `test_a.py` -> `disabled_a.py`, `a.test.ts.bak`), and newly added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]` directives. Note: guarding an existing assertion with a platform/env `if` (e.g. `if sys.platform != "win32":`) also triggers `WEAKENED_EXISTING_TEST` conservatively by design.
 - **Flaky sleeps in tests**: flags newly added `time.Sleep`, `time.sleep`, Python aliased/imported sleeps (`import time as _t; _t.sleep(...)`, `from time import sleep; sleep(...)`, `from asyncio import sleep as a_sleep; await a_sleep(...)`, while still allowing `0`/`0.0` async yields), non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respecting `--fake-timers` and non-comment fake-timer setup at the inspected `--head` ref).
 - **Split secret, local-path, and AI-trailer scans**: separate `block_secrets` and `block_local_paths` toggles (both default `true`, with legacy `block_secrets_and_paths` still accepted). Scans for `/Users/<name>/`, `/home/<name>/` (excluding standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), `C:\Users\<name>\`, common token prefixes (`ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox*`, private keys), AI `Co-Authored-By` / `Generated with` trailers (without blocking `dependabot[bot]` or UI comments like `created by cursor drag`), plus user-configured `extra_blocked_patterns`.
-- **Historical commit audits (`--head <ref>`)**: pass `--base <from> --head <to>` to audit past commits or CI ranges directly without detached clones; dirty-worktree checks are skipped automatically when auditing an explicit non-`HEAD` ref.
+- **Historical commit audits (`--head <ref>`)**: pass `--base <from> --head <to>` to audit past commits or CI ranges directly without detached clones; dirty-worktree checks are skipped automatically whenever a non-literal-`HEAD` ref is passed to `--head` (e.g. a SHA, branch name, or `HEAD~1`).
 
 ### 2. `no-slop-pr verify` (optional independent cross-review gate)
 
@@ -110,6 +110,7 @@ PYTHONPATH=src python3 eval/run_replay.py
   6. Swallowing failures via `try: ... except AssertionError: pass`
   7. Moving an existing assertion into an uncalled nested helper (`def _x():`)
   8. Renaming a test function out of discovery (`def test_b` -> `def _test_b`) without deleting assertions
+- **Additional static sleep blind spots** (not separate `eval/` fixtures): runtime rebinding (`t = time; t.sleep(1)`), dynamic lookup (`getattr(time, "sleep")(1)`), third-party async sleep libraries (`trio.sleep` / `anyio.sleep`), and aliased Python sleeps in files with syntax errors or deeply nested ASTs that fall back to line-based regex matching.
 
 > These `eval/` fixtures were written alongside the rules as regression and contract checks; they are **not** an empirical detection-rate measurement on unseen external PRs.
 

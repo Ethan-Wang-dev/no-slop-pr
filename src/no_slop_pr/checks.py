@@ -522,18 +522,18 @@ def _check_flaky_sleeps(
     if fake_timers or _file_uses_fake_timers(file_diff, content):
         return
     if file_diff.path.lower().endswith(".py") and content:
+        added_lines = {dl.line_no: dl.text for h in file_diff.hunks for dl in h.added}
+        if not added_lines:
+            return
+        hits: list[tuple[int, str, str]] | None = []
         try:
             tree = ast.parse(content)
-        except SyntaxError:
-            tree = None
-        if tree is not None:
-            added_lines = {dl.line_no: dl.text for h in file_diff.hunks for dl in h.added}
-            if not added_lines:
-                return
             mod_scope = {"time": "time_mod", "asyncio": "asyncio_mod"}
             _scan_py_stmts_bindings(tree.body, mod_scope)
-            hits: list[tuple[int, str, str]] = []
             _walk_py_sleeps(tree, mod_scope, added_lines, hits)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            hits = None
+        if hits is not None:
             seen: set[int] = set()
             for line_no, desc, text in sorted(hits, key=lambda x: x[0]):
                 if line_no not in seen:

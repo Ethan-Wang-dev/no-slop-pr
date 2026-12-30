@@ -4,9 +4,8 @@ on:
   issues:
     types: [opened]
 
-permissions:
-  contents: write
-  issues: write
+# No token scopes by default; only the apply job gets write access.
+permissions: {}
 
 defaults:
   run:
@@ -15,10 +14,14 @@ defaults:
 # Untrusted issue fields reach shell only through env vars, never via inline
 # expressions in run blocks. The login is the authenticated issue author, so
 # nobody can opt in someone else.
+#
+# Both this workflow and stats.yml push directly to the default branch as
+# github-actions[bot]; a protected default branch must allow that push.
 jobs:
   parse:
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions: {}
     outputs:
       action: ${{ steps.parse.outputs.action }}
 
@@ -37,13 +40,20 @@ jobs:
 
   apply:
     needs: parse
-    if: needs.parse.outputs.action == 'opt-in' || needs.parse.outputs.action == 'opt-out'
+    # Bot and organization accounts are skipped instead of failing on the login check.
+    if: >-
+      github.event.issue.user.type == 'User' &&
+      (needs.parse.outputs.action == 'opt-in' || needs.parse.outputs.action == 'opt-out')
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Shared with stats.yml so pushes to stats/ never race. Only matching
-    # issues enter the group, so unrelated issues cannot displace queued runs.
+    permissions:
+      contents: write
+      issues: write
+    # Per-issue group: GitHub keeps only one pending run per concurrency group,
+    # so sharing a group with stats.yml (or across issues) could cancel queued
+    # opt-in runs. Push races are handled by the pull --rebase retry below.
     concurrency:
-      group: stats-files
+      group: opt-in-${{ github.event.issue.number }}
       cancel-in-progress: false
 
     steps:

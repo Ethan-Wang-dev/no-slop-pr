@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import email.message
 import importlib.util
 import io
 import json
@@ -126,6 +127,14 @@ class TestSearchQueries(unittest.TestCase):
         self.assertEqual(counts["community_opt_in_merged_prs"], 257)
         self.assertEqual(counts["community_opt_in_contributors"], 2)
 
+    def test_community_queries_request_one_item_per_page(self) -> None:
+        opt_in = update_stats.OptIn(contributors=["alice-dev"])
+        q_alice = update_stats.community_query("alice-dev", [])
+        fake = FakeSearch({update_stats.MAINTAINER_QUERY: [_page(0, [])], q_alice: [_page(42, _items(1, ["o/r"]))]})
+        counts = update_stats.compute_counts(opt_in, "", fake)
+        self.assertEqual(fake.calls, [(update_stats.MAINTAINER_QUERY, 1, 100, ""), (q_alice, 1, 1, "")])
+        self.assertEqual(counts["community_opt_in_merged_prs"], 42)
+
     def test_community_query_without_repo_allowlist(self) -> None:
         self.assertEqual(update_stats.community_query("carol", []), "is:pr is:merged author:carol -user:carol")
 
@@ -194,6 +203,90 @@ class TestHttp(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("network error", err)
         self.assertEqual(sorted(os.listdir(tmp.name)), ["opt-in.yml"])
+
+
+def _http_error(code: int, headers: dict[str, str], message: str = "API rate limit exceeded") -> urllib.error.HTTPError:
+    hdrs = email.message.Message()
+    for name, value in headers.items():
+        hdrs[name] = value
+    body = io.BytesIO(json.dumps({"message": message}).encode("utf-8"))
+    return urllib.error.HTTPError(update_stats.SEARCH_URL, code, "error", hdrs, body)
+
+
+class TestRateLimit(unittest.TestCase):
+    """Rate-limit retries; sleep and clock are patched so nothing waits."""
+
+    def _fetch(self, errors: list[urllib.error.HTTPError], now: float = 1_000_000.0) -> tuple[Any, list[float], int]:
+        sleeps: list[float] = []
+        calls = [0]
+
+        def fake_urlopen(req: Any, timeout: float) -> _FakeResponse:
+            calls[0] += 1
+            if errors:
+                raise errors.pop(0)
+            return _FakeResponse(json.dumps(_page(3, [])).encode("utf-8"))
+
+        result: Any = None
+        with mock.patch.object(update_stats.urllib.request, "urlopen", fake_urlopen), mock.patch.object(
+            update_stats, "_sleep", sleeps.append
+        ), mock.patch.object(update_stats, "_now", lambda: now), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                result = update_stats.fetch_json(update_stats.search_url("is:pr", 1), "")
+            except update_stats.FetchError as exc:
+                result = exc
+        return result, sleeps, calls[0]
+
+    def test_429_retry_after_retries_then_succeeds_with_capped_wait(self) -> None:
+        errors = [_http_error(429, {"Retry-After": "7"}), _http_error(429, {"Retry-After": "900"})]
+        data, sleeps, calls = self._fetch(errors)
+        self.assertEqual(data["total_count"], 3)
+        self.assertEqual(sleeps, [7.0, float(update_stats.RATE_LIMIT_MAX_WAIT_SECONDS)])
+        self.assertEqual(update_stats.RATE_LIMIT_MAX_WAIT_SECONDS, 120)
+        self.assertEqual(calls, 3)
+
+    def test_403_remaining_zero_waits_until_reset(self) -> None:
+        errors = [_http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1000030"})]
+        data, sleeps, calls = self._fetch(errors, now=1_000_000.0)
+        self.assertEqual(data["total_count"], 3)
+        self.assertEqual(sleeps, [31.0])
+        self.assertEqual(calls, 2)
+
+    def test_429_without_hints_uses_default_wait(self) -> None:
+        data, sleeps, _ = self._fetch([_http_error(429, {})])
+        self.assertEqual(data["total_count"], 3)
+        self.assertEqual(sleeps, [float(update_stats.RATE_LIMIT_DEFAULT_WAIT_SECONDS)])
+
+    def test_plain_403_fails_without_sleeping(self) -> None:
+        errors = [_http_error(403, {"X-RateLimit-Remaining": "12"}, message="Resource not accessible")]
+        exc, sleeps, calls = self._fetch(errors)
+        self.assertIsInstance(exc, update_stats.FetchError)
+        self.assertIn("HTTP 403: Resource not accessible", str(exc))
+        self.assertNotIn("rate limited", str(exc))
+        self.assertEqual((sleeps, calls), ([], 1))
+
+    def test_retries_exhausted_exits_1_and_leaves_stats_untouched(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="no-slop-pr-stats-")
+        self.addCleanup(tmp.cleanup)
+        files = {"opt-in.yml": "contributors: []\nrepos: []\n", "merged-prs.json": '{"old": true}\n', "badge-community.json": "{}\n"}
+        for name, content in files.items():
+            with open(os.path.join(tmp.name, name), "w", encoding="utf-8") as fh:
+                fh.write(content)
+        sleeps: list[float] = []
+
+        def always_limited(req: Any, timeout: float) -> Any:
+            raise _http_error(429, {"Retry-After": "5"})
+
+        with mock.patch.object(update_stats.urllib.request, "urlopen", always_limited), mock.patch.object(update_stats, "_sleep", sleeps.append):
+            code, out, err = _run(["--stats-dir", tmp.name])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("HTTP 429", err)
+        self.assertIn("gave up after 3 retries", err)
+        self.assertEqual(sleeps, [5.0] * update_stats.RATE_LIMIT_RETRIES)
+        for name, content in files.items():
+            with open(os.path.join(tmp.name, name), "r", encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), content, name)
+        self.assertEqual(sorted(os.listdir(tmp.name)), sorted(files))
 
 
 class TestUpdateCommand(StatsDirCase):
@@ -283,6 +376,27 @@ class TestOptInList(StatsDirCase):
         self.assertEqual(parsed.header, ["# opt-in list header", "# second comment line"])
         self.assertEqual(parsed.contributors, ["zed", "amy"])
         self.assertEqual(parsed.repos, ["octo/one", "octo/two"])
+
+    def test_parser_strips_utf8_bom(self) -> None:
+        parsed = update_stats.parse_opt_in("\ufeff" + HEADER + "contributors: [amy]\nrepos: []\n")
+        self.assertEqual(parsed.header, ["# opt-in list header", "# second comment line"])
+        self.assertEqual(parsed.contributors, ["amy"])
+
+    def test_parser_accepts_zero_indented_block_lists(self) -> None:
+        parsed = update_stats.parse_opt_in("contributors:\n- alice\n- bob\nrepos:\n- octo/one\n")
+        self.assertEqual(parsed.contributors, ["alice", "bob"])
+        self.assertEqual(parsed.repos, ["octo/one"])
+
+    def test_parser_dedupes_mixed_case_and_counts_once(self) -> None:
+        parsed = update_stats.parse_opt_in("contributors:\n  - Alice\n  - bob\n  - alice\nrepos: [Octo/One, octo/one]\n")
+        self.assertEqual(parsed.contributors, ["Alice", "bob"])
+        self.assertEqual(parsed.repos, ["Octo/One"])
+        q_alice, q_bob = (update_stats.community_query(login, ["Octo/One"]) for login in ("Alice", "bob"))
+        fake = FakeSearch({update_stats.MAINTAINER_QUERY: [_page(0, [])], q_alice: [_page(10, [])], q_bob: [_page(1, [])]})
+        counts = update_stats.compute_counts(parsed, "", fake)
+        self.assertEqual(fake.queries, [update_stats.MAINTAINER_QUERY, q_alice, q_bob])
+        self.assertEqual(counts["community_opt_in_merged_prs"], 11)
+        self.assertEqual(counts["community_opt_in_contributors"], 2)
 
     def test_parser_rejects_unknown_key_and_bad_repo(self) -> None:
         with self.assertRaises(update_stats.StatsError):

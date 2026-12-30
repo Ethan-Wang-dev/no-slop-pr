@@ -18,7 +18,7 @@ from unittest import mock
 from tests.helpers import TempGitRepo
 
 from no_slop_pr.cli import main
-from no_slop_pr.review import GEMINI_INSTRUCTION, REVIEW_PROMPT
+from no_slop_pr.review import AUTHOR_MODEL_NOTE, GEMINI_INSTRUCTION, REVIEW_PROMPT, parse_agent_output
 
 DIFF_MARKER = "(v or '').strip()"
 
@@ -125,6 +125,8 @@ class TestReview(unittest.TestCase):
             "empty": ("  \n", 0, "empty output"),
             "missing": (json.dumps({"verdict": "SHIP"}), 0, "missing required field(s): reviewer_model"),
             "verdict": (_verdict(verdict="LGTM"), 0, "verdict must be one of"),
+            "verdict_list": (_verdict(verdict=["SHIP"]), 0, "verdict must be one of"),
+            "verdict_dict": (_verdict(verdict={"a": 1}), 0, "verdict must be one of"),
             "types": (_verdict(evidence_refs="x"), 0, "'evidence_refs' must be a list of strings"),
             "finding": (_verdict(findings=[{"file": "a.py", "reason": 1, "fix": "x"}]), 0, "findings[0]"),
             "array": ("[1, 2]", 0, "must be an object"),
@@ -195,12 +197,61 @@ class TestReview(unittest.TestCase):
 
         self.stub("codex", _verdict(reviewer_model="gpt-5"))
         self.stub("claude", _verdict(reviewer_model="claude-sonnet-5"))
-        for agent, expected in (("codex", ["exec", "--sandbox", "read-only", "-m", "m1", "-"]), ("claude", ["-p", "--model", "m1"])):
+        claude_ro = ["-p", "--permission-mode", "plan", "--no-session-persistence", "--disallowedTools", "Edit,Write,NotebookEdit,Bash"]
+        for agent, expected in (("codex", ["exec", "--sandbox", "read-only", "-m", "m1", "-"]), ("claude", [*claude_ro, "--model", "m1"])):
             with self.subTest(agent=agent):
                 code, data = self.review_json("--agent", agent, "--model", "m1", "--author-model", "deepseek-v3", "--skip-check")
                 self.assertEqual(code, 0, data["verify"]["findings"])
                 self.assertEqual(self.log(agent)["argv"], expected)
                 self.assertIn(DIFF_MARKER, self.log(agent)["stdin"])
+
+
+    def test_bad_cmd_quoting_and_model_exit_2(self) -> None:
+        self.stub("gemini", _verdict())
+        cases = ((("--agent", "custom", "--cmd", "my-agent 'unclosed"), "Invalid --cmd quoting"),
+                 (("--agent", "gemini", "--model=-x"), "Invalid --model"), (("--agent", "gemini", "--model", "  "), "Invalid --model"),
+                 (("--agent", "gemini", "--model", "m1\n--yolo"), "Invalid --model"))
+        for argv, expected in cases:
+            with self.subTest(argv=argv):
+                code, _, err = self.review(*argv)
+                self.assertEqual(code, 2)
+                self.assertIn(expected, err)
+        self.assertIsNone(self.log("gemini"))
+
+    def test_agent_writes_during_review_exit_2(self) -> None:
+        cases = (("HEAD", f"open({os.path.join(self.repo.root, 'src', 'new.py')!r}, 'w').write('x')\n", "?? src/new.py"),
+                 ("@", f"open({os.path.join(self.repo.root, 'src', 'svc.py')!r}, 'a').write('# x')\n", "src/svc.py"),
+                 ("@", f"open({os.path.join(self.repo.root, 'src', 'new.py')!r}, 'a').write('y')\n", "?? src/new.py"))  # already untracked
+        for head, pre, expected in cases:
+            with self.subTest(head=head):
+                self.stub("gemini", _verdict(), pre=pre)
+                code, out, err = self.review("--agent", "gemini", "--head", head, "--skip-check", "--author-model", "gpt-5")
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("Agent modified or created files", err)
+                self.assertIn(expected, err)
+                self.repo.git("checkout", "--", "src/svc.py")
+
+    def test_receipt_location_checked_before_agent_runs(self) -> None:
+        self.stub("gemini", _verdict())
+        with mock.patch.object(tempfile, "tempdir", self.repo.root):
+            code, _, err = self.review("--agent", "gemini")
+        self.assertEqual((code, "pass --out" in err), (2, True))
+        code, _, err = self.review("--agent", "gemini", "--out", os.path.join(self.repo.external_dir, "missing", "r.json"))
+        self.assertEqual((code, "parent directory does not exist" in err), (2, True))
+        self.assertIsNone(self.log("gemini"))
+
+    def test_parse_crlf_fence_and_trailing_snippet_fence(self) -> None:
+        crlf = f"Checked {{edge}} cases.\r\n```json\r\n{_verdict()}\r\n```\r\n"
+        two = f"Verdict:\n```json\n{_verdict(verdict='DROP')}\n```\nA finding looks like:\n```json\n{{\"file\": \"a.py\"}}\n```\n"
+        self.assertEqual(parse_agent_output(crlf)["verdict"], "SHIP")
+        self.assertEqual(parse_agent_output(two)["verdict"], "DROP")
+
+    def test_json_output_notes_missing_author_model(self) -> None:
+        self.stub("gemini", _verdict())
+        _, data = self.review_json("--agent", "gemini", "--skip-check")
+        self.assertEqual(data["notes"], [AUTHOR_MODEL_NOTE])
+        _, data = self.review_json("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5")
+        self.assertEqual(data["notes"], [])
 
 
 if __name__ == "__main__":

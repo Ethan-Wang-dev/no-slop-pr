@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +32,9 @@ USER_AGENT = "no-slop-pr-stats"
 PER_PAGE = 100
 SEARCH_RESULT_CAP = 1000
 HTTP_TIMEOUT_SECONDS = 30
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_DEFAULT_WAIT_SECONDS = 60
+RATE_LIMIT_MAX_WAIT_SECONDS = 120
 
 MAINTAINER = "Ethan-Wang-dev"
 MAINTAINER_QUERY = f"is:pr is:merged author:{MAINTAINER} -user:{MAINTAINER} -repo:legeling/awesome-codex-pet"
@@ -47,9 +51,13 @@ OPT_IN_KEYS = ("contributors", "repos")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/[A-Za-z0-9._-]{1,100}$")
 _KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$")
-_ITEM_RE = re.compile(r"^\s+-\s*(.*)$")
+_ITEM_RE = re.compile(r"^\s*-\s*(.*)$")
 
 FetchFn = Callable[[str, str], dict[str, Any]]
+
+# Injectable so tests never sleep or read the real clock.
+_sleep: Callable[[float], None] = time.sleep
+_now: Callable[[], float] = time.time
 
 
 class StatsError(Exception):
@@ -83,8 +91,18 @@ def _unquote(value: str) -> str:
     return value
 
 
+def _dedupe_casefold(values: list[str]) -> list[str]:
+    """Drop case-insensitive duplicates, keeping the first spelling and order."""
+    seen: dict[str, str] = {}
+    for value in values:
+        seen.setdefault(value.lower(), value)
+    return list(seen.values())
+
+
 def parse_opt_in(text: str) -> OptIn:
-    """Parse comments, `key: []`, inline `[a, b]`, and block `  - item` lists."""
+    """Parse comments, `key: []`, inline `[a, b]`, and block `- item` lists."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
     result = OptIn()
     lists: dict[str, list[str]] = {}
     current: str | None = None
@@ -123,8 +141,8 @@ def parse_opt_in(text: str) -> OptIn:
 
     while result.header and not result.header[-1].strip():
         result.header.pop()
-    result.contributors = lists.get("contributors", [])
-    result.repos = lists.get("repos", [])
+    result.contributors = _dedupe_casefold(lists.get("contributors", []))
+    result.repos = _dedupe_casefold(lists.get("repos", []))
     for login in result.contributors:
         if not LOGIN_RE.match(login):
             raise StatsError(f"{OPT_IN_FILE}: invalid GitHub login in contributors: {login!r}")
@@ -183,21 +201,59 @@ def build_request(url: str, token: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers=headers, method="GET")
 
 
+def _header_int(headers: Any, name: str) -> int | None:
+    value = headers.get(name) if headers is not None else None
+    try:
+        return int(str(value).strip()) if value is not None else None
+    except ValueError:
+        return None
+
+
+def rate_limit_wait(exc: urllib.error.HTTPError) -> float | None:
+    """Seconds to wait before retrying a rate-limited response, or None if it is not one.
+
+    429 is always a rate limit; 403 only with Retry-After or X-RateLimit-Remaining: 0.
+    """
+    headers = exc.headers
+    has_retry_after = headers is not None and headers.get("Retry-After") is not None
+    if exc.code != 429 and not (exc.code == 403 and (has_retry_after or _header_int(headers, "X-RateLimit-Remaining") == 0)):
+        return None
+    retry_after = _header_int(headers, "Retry-After")
+    reset = _header_int(headers, "X-RateLimit-Reset")
+    if retry_after is not None:
+        wait = retry_after
+    elif reset is not None:
+        wait = reset - _now() + 1
+    else:
+        wait = RATE_LIMIT_DEFAULT_WAIT_SECONDS
+    return float(min(max(wait, 1), RATE_LIMIT_MAX_WAIT_SECONDS))
+
+
 def fetch_json(url: str, token: str) -> dict[str, Any]:
     req = build_request(url, token)
-    try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
-            body = resp.read()
-    except urllib.error.HTTPError as exc:
-        detail = ""
+    attempt = 0
+    while True:
         try:
-            detail = json.loads(exc.read().decode("utf-8", "replace")).get("message", "")
-        except (ValueError, AttributeError, OSError):
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+                body = resp.read()
+            break
+        except urllib.error.HTTPError as exc:
+            wait = rate_limit_wait(exc)
+            if wait is not None and attempt < RATE_LIMIT_RETRIES:
+                attempt += 1
+                print(f"GitHub rate limit (HTTP {exc.code}); retry {attempt}/{RATE_LIMIT_RETRIES} in {wait:.0f}s", file=sys.stderr)
+                _sleep(wait)
+                continue
             detail = ""
-        raise FetchError(f"GitHub API returned HTTP {exc.code}{': ' + detail if detail else ''} for {url}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        reason = getattr(exc, "reason", exc)
-        raise FetchError(f"network error contacting GitHub: {reason}") from exc
+            try:
+                detail = json.loads(exc.read().decode("utf-8", "replace")).get("message", "")
+            except (ValueError, AttributeError, OSError):
+                detail = ""
+            suffix = f" (rate limited; gave up after {attempt} retries)" if wait is not None else ""
+            raise FetchError(f"GitHub API returned HTTP {exc.code}{': ' + detail if detail else ''} for {url}{suffix}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise FetchError(f"network error contacting GitHub: {reason}") from exc
     try:
         data = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -207,8 +263,8 @@ def fetch_json(url: str, token: str) -> dict[str, Any]:
     return data
 
 
-def search_url(query: str, page: int) -> str:
-    return SEARCH_URL + "?" + urllib.parse.urlencode({"q": query, "per_page": PER_PAGE, "page": page})
+def search_url(query: str, page: int, per_page: int = PER_PAGE) -> str:
+    return SEARCH_URL + "?" + urllib.parse.urlencode({"q": query, "per_page": per_page, "page": page})
 
 
 def _validated_page(data: dict[str, Any], query: str) -> tuple[int, list[dict[str, Any]]]:
@@ -221,8 +277,11 @@ def _validated_page(data: dict[str, Any], query: str) -> tuple[int, list[dict[st
 
 
 def search_prs(query: str, token: str, fetch: FetchFn, all_pages: bool = True) -> tuple[int, list[dict[str, Any]]]:
-    """Return (total_count, items); items are paginated up to the 1000-result search cap."""
-    total, items = _validated_page(fetch(search_url(query, 1), token), query)
+    """Return (total_count, items); items are paginated up to the 1000-result search cap.
+
+    With all_pages=False only total_count matters, so a single 1-item page is requested.
+    """
+    total, items = _validated_page(fetch(search_url(query, 1, PER_PAGE if all_pages else 1), token), query)
     collected = list(items)
     target = min(total, SEARCH_RESULT_CAP)
     page = 1

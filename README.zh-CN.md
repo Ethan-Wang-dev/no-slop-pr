@@ -41,19 +41,19 @@ pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git
 # 可选：生成初始 .no-slop-pr.yml 并安装安全 pre-push 钩子
 no-slop-pr init --hook
 
-# 1. Agent 审查（默认顺带跑 check，除非加 --skip-check）
-no-slop-pr review --base origin/main --author-model <your-model>
-
-# 2. git push 前的零 Token 硬闸门
+# 1. 先跑零 Token 底线：这里不过的 diff 不会花掉任何 Agent Token
 no-slop-pr check
 no-slop-pr check --draft pr-body.md --json
+
+# 2. 核心 Agent 审查（check 已经跑过，这里跳过）
+no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 ```
 
 本机没有审查 CLI？运行 `no-slop-pr review --print-prompt`，把提示词贴给任意模型即可。
 
 | 命令 | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | 找不到 CLI、超时、JSON 格式错误、配置/git/参数错误 |
+| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | 找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
 | `check` / `verify` | `PASS` | 闸门 `FAIL` | CLI 参数、配置或 git 错误 |
 
 **信任边界：** 审查者返回的 JSON 由审查模型自行声明，没有密码学证明。`review` 是一道有力的判断过滤，`check` 是确定性的底线。
@@ -63,14 +63,14 @@ no-slop-pr check --draft pr-body.md --json
 ```text
 先读：https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt
 在 push 或提 PR 之前：
-1. 运行 review。把你自己的模型 id 传给 --author-model，
-   让 review 选一个和你不同模型家族的审查 CLI：
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --base origin/main --author-model <your-model-id>
-   FIX_FIRST：逐条修掉 findings，提交后重新运行 review。
-   DROP：不要提这个 PR，并告诉用户原因。
-2. 运行硬闸门：
+1. 先运行零 Token 硬闸门，不过关的 diff 不花任何 Agent Token：
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
-   所有报错都在代码、测试、commit 或 PR 草稿里修掉。
+   所有报错都在代码、测试、commit 或 PR 草稿里修掉，然后重新运行。
+2. 运行 Agent 审查。把你自己的模型 id 传给 --author-model，
+   让 review 选一个和你不同模型家族的审查 CLI。check 已经跑过，所以加 --skip-check：
+     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
+   FIX_FIRST：逐条修掉 findings，提交后重新运行 check 和 review。
+   DROP：不要提这个 PR，并告诉用户原因。
 禁止为了消音去改 `.no-slop-pr.yml`、加 `--no-config` 或设置 `NO_SLOP_PR_SKIP=1`。
 
 可选，仅在初次配置时问一次：问用户是否愿意把自己公开且已合入的 PR
@@ -105,19 +105,21 @@ no-slop-pr check --draft pr-body.md --json
 
 ## 核心工作流：Agent 审查 + 硬闸门
 
-### 1. `no-slop-pr review` — Agent 判断（主流程）
+`review` 是核心判断引擎，`check` 是底线并且先跑：它零 Token，过不了客观规则的 diff 根本到不了 Agent。
 
-- **用你手上现成的审查者**：本机的 `claude`、`codex` 或 `gemini` CLI，或你自己的 `--cmd`，以只读、非交互方式运行。`--agent auto` 选 `PATH` 里找到的第一个；传了 `--author-model` 时，优先选不同模型家族的 CLI。
-- **也能贴到任何地方**：`--print-prompt` 打印审查提示词，交给你想用的任何审查者。
-- **查静态规则查不了的**：上面 4 类判断失误，外加测试是否诚实。审查者给出 `SHIP`、`FIX_FIRST` 或 `DROP`，每条 finding 附带修法。
-- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族（传了 `--author-model` 时）、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`）。
-
-### 2. `no-slop-pr check` — 硬底线（零 Token）
+### 1. `no-slop-pr check` — 硬底线（零 Token，先跑）
 
 - **测试完整性**：弱化断言、新增跳过标记、把测试重命名移出发现范围、别名 sleep。
 - **配置锁**：只从 `<base>` 读取规则，PR 里改 `.no-slop-pr.yml` 直接失败。
 - **泄露**：扫描 diff、提交说明与草稿里的密钥、本机主目录路径和 AI 尾注。
 - **Diff 预算**：约束 `prod`/`test` 改动规模，跳过锁文件与纯重命名。
+
+### 2. `no-slop-pr review` — Agent 判断（核心）
+
+- **用你手上现成的审查者**：本机的 `claude`、`codex` 或 `gemini` CLI，或你自己的 `--cmd`，以非交互方式运行。`codex` 和 `claude` 带 CLI 层面的只读参数，所有适配器都要过运行前后的 `git status` 比对。`--agent auto` 选 `PATH` 里找到的第一个；传了 `--author-model` 时，优先选不同模型家族的 CLI。
+- **也能贴到任何地方**：`--print-prompt` 打印审查提示词，交给你想用的任何审查者。
+- **查静态规则查不了的**：上面 4 类判断失误，外加测试是否诚实。审查者给出 `SHIP`、`FIX_FIRST` 或 `DROP`，每条 finding 附带修法。
+- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族（传了 `--author-model` 时）、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`；第 1 步已经跑过 `check` 时就加上它）。
 
 ### 底层：`no-slop-pr verify`
 
@@ -140,16 +142,19 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 - `--head` 默认 `HEAD`，`--agent` 默认 `auto`，`--timeout` 默认 `180` 秒。
 - `--model` 指定审查模型（`custom` 时忽略）；`--author-model` 是写这次改动的模型。
-- `--out` 指定回执路径，落在工作树内的路径会被拒绝。不传 `--out` 时，回执写到仓库外的临时文件。
+- `--model` 必须是非空、不含空白字符、不以 `-` 开头的模型 id。
+- `--out` 指定回执路径，落在工作树内或父目录不存在的路径，会在审查者运行前被拒绝。不传 `--out` 时，回执写到仓库外的临时文件；如果系统临时目录在仓库内，`review` 以 `2` 退出并要求传 `--out`。
 
 **各审查者的调用方式。** diff 永远不进 argv。
 
 | `--agent` | 调用方式 |
 | --- | --- |
-| `claude` | `claude -p`，提示词走 stdin |
+| `claude` | `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`，提示词走 stdin |
 | `codex` | `codex exec --sandbox read-only -`，提示词走 stdin |
 | `gemini` | `gemini -p` 加一句固定短指令，diff 走 stdin |
 | `custom` | `--cmd` 用 `shlex` 切分（从不经过 shell），提示词走 stdin |
+
+**只读如何保证。** `codex` 跑在自身 CLI 沙箱里（`--sandbox read-only`）。`claude` 带 `--permission-mode plan`、`--no-session-persistence` 和 `--disallowedTools Edit,Write,NotebookEdit,Bash`。`gemini` 和 `custom` 没有 CLI 层面的只读参数，只靠提示词加运行后检查。对所有适配器，`review` 都会在审查者运行前后各拍一次 `git status` 快照（已跟踪改动和未跟踪文件），有任何变化就以 `2` 退出。
 
 **审查者必须返回的内容。** 一个 JSON 对象，也接受包在 `json` 代码块里的写法：
 
@@ -167,9 +172,9 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 输出格式错误、为空或缺字段时，退出码为 `2`。
 
-**回执内容。** `review_source` 为 `"cli"`、`adapter`、当前实际 head 的 `head_sha`、UTC 时间 `checked_at`，以及 `verdict`（`FIX_FIRST` 存为 `FIX`）。
+**回执内容。** `review_source` 为 `"cli"`、`adapter`、`summary`、`failure_mode_hits`、`findings`、当前实际 head 的 `head_sha`、UTC 时间 `checked_at`，以及 `verdict`（`FIX_FIRST` 存为 `FIX`）。
 
-**拒绝执行的情况。** `--head HEAD` 且已跟踪文件有未提交改动时直接拒绝。审查者改动了已跟踪文件，本次运行失败。超时会杀掉审查进程。
+**拒绝执行的情况（退出码 `2`）。** 审查者运行前：`--head HEAD` 且已跟踪文件有未提交改动、`--cmd` 引号不配对、`--model` 不合法、未传 `--out` 而系统临时目录在仓库内、`--out` 的父目录不存在。审查者运行后：审查期间有任何文件被改动或新建，不论 `--head` 怎么写。超时会杀掉审查进程。
 
 </details>
 
@@ -305,9 +310,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run no-slop-pr check
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
           pipx run --spec git+https://github.com/Ethan-Wang-dev/no-slop-pr.git \
-            no-slop-pr check --profile internal-dev --base origin/${{ github.base_ref }}
+            no-slop-pr check --profile internal-dev --base "origin/$BASE_REF"
 ```
 
 </details>

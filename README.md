@@ -41,19 +41,19 @@ pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git
 # Optional: starter .no-slop-pr.yml + safe git pre-push hook
 no-slop-pr init --hook
 
-# 1. Agent review (runs check too, unless --skip-check)
-no-slop-pr review --base origin/main --author-model <your-model>
-
-# 2. Zero-token hard gate before git push
+# 1. Zero-token floor first: a diff that fails here never costs agent tokens
 no-slop-pr check
 no-slop-pr check --draft pr-body.md --json
+
+# 2. Core agent review (check already ran, so skip it here)
+no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 ```
 
 No local reviewer CLI? Run `no-slop-pr review --print-prompt` and paste the prompt into any model.
 
 | Command | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `review` | `SHIP` and verify/check pass | `FIX_FIRST`, `DROP`, or a verify/check failure | Missing CLI, timeout, malformed JSON, config/git/usage error |
+| `review` | `SHIP` and verify/check pass | `FIX_FIRST`, `DROP`, or a verify/check failure | Missing CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config/git/usage error |
 | `check` / `verify` | `PASS` | Gate `FAIL` | CLI usage, config, or git error |
 
 **Trust boundary:** the reviewer's JSON is self-declared by the reviewer model. It is not cryptographically attested. Treat `review` as a strong judgment filter and `check` as the deterministic floor.
@@ -63,14 +63,14 @@ No local reviewer CLI? Run `no-slop-pr review --print-prompt` and paste the prom
 ```text
 Read https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt first.
 Before pushing or opening a PR:
-1. Run review. Pass your own model id as --author-model so review picks a
-   reviewer CLI from a different model family than yours:
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --base origin/main --author-model <your-model-id>
-   FIX_FIRST: fix every finding, commit, and run review again.
-   DROP: do not open the PR. Tell the user why.
-2. Run the hard gate:
+1. Run the zero-token hard gate first, so no agent tokens go to a diff that fails it:
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
-   Fix reported errors in code, tests, commits, or drafts.
+   Fix reported errors in code, tests, commits, or drafts, then run it again.
+2. Run the agent review. Pass your own model id as --author-model so review picks a
+   reviewer CLI from a different model family than yours. check already ran, so pass --skip-check:
+     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
+   FIX_FIRST: fix every finding, commit, and run check and review again.
+   DROP: do not open the PR. Tell the user why.
 Never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to silence failures.
 
 Optional, once during setup: ask the user whether they want their public merged
@@ -105,19 +105,21 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 
 ## Core Workflow: Agent Review + Hard Gate
 
-### 1. `no-slop-pr review` — agent judgment (primary)
+`review` is the core judgment engine. `check` is the floor, and it runs first: it costs zero tokens, so a diff that fails objective rules never reaches the agent.
 
-- **Runs a reviewer you already have**: a local `claude`, `codex`, or `gemini` CLI, or your own `--cmd`, in read-only non-interactive mode. `--agent auto` picks the first one on `PATH`. With `--author-model`, it prefers a CLI from a different model family.
-- **Or paste it anywhere**: `--print-prompt` prints the review prompt for any reviewer you like.
-- **Checks what static rules cannot**: the 4 judgment failures above, plus test honesty. The reviewer answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and a fix for each.
-- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family (when `--author-model` is set), freshness, cold-path cap, and `check` unless `--skip-check`.
-
-### 2. `no-slop-pr check` — hard floor (zero tokens)
+### 1. `no-slop-pr check` — hard floor (zero tokens, runs first)
 
 - **Test integrity**: weakened assertions, new skips, test files renamed out of discovery, aliased sleeps.
 - **Config lock**: rules load from `<base>`, and a PR that edits `.no-slop-pr.yml` fails.
 - **Leaks**: secrets, local home paths, and AI trailers in diffs, commits, and drafts.
 - **Diff budgets**: caps `prod` and `test` sprawl, skipping lockfiles and pure renames.
+
+### 2. `no-slop-pr review` — agent judgment (core)
+
+- **Runs a reviewer you already have**: a local `claude`, `codex`, or `gemini` CLI, or your own `--cmd`, non-interactively. `codex` and `claude` get CLI-level read-only flags, and every adapter is held to a before/after `git status` check. `--agent auto` picks the first one on `PATH`. With `--author-model`, it prefers a CLI from a different model family.
+- **Or paste it anywhere**: `--print-prompt` prints the review prompt for any reviewer you like.
+- **Checks what static rules cannot**: the 4 judgment failures above, plus test honesty. The reviewer answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and a fix for each.
+- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family (when `--author-model` is set), freshness, cold-path cap, and `check` unless `--skip-check` (pass it when `check` already ran in step 1).
 
 ### Underneath: `no-slop-pr verify`
 
@@ -140,16 +142,19 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 - `--head` defaults to `HEAD`. `--agent` defaults to `auto`. `--timeout` defaults to `180` seconds.
 - `--model` picks the reviewer model (ignored for `custom`). `--author-model` is the model that wrote the change.
-- `--out` sets the receipt path. Paths inside the worktree are refused. Without `--out`, the receipt goes to a temp file outside the repo.
+- `--model` must be a non-empty id without whitespace that does not start with `-`.
+- `--out` sets the receipt path. Paths inside the worktree, or with a missing parent directory, are refused before the reviewer runs. Without `--out`, the receipt goes to a temp file outside the repo; if the system temp dir is inside the repo, `review` exits `2` and asks for `--out`.
 
 **How each reviewer is called.** The diff never goes into argv.
 
 | `--agent` | Invocation |
 | --- | --- |
-| `claude` | `claude -p`, prompt on stdin |
+| `claude` | `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`, prompt on stdin |
 | `codex` | `codex exec --sandbox read-only -`, prompt on stdin |
 | `gemini` | `gemini -p` with a fixed short instruction, diff on stdin |
 | `custom` | `--cmd` split with `shlex` (never a shell), prompt on stdin |
+
+**Read-only enforcement.** `codex` runs in its CLI sandbox (`--sandbox read-only`). `claude` runs with `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`. `gemini` and `custom` get no CLI-level read-only flag; they rely on the prompt plus the post-run check. For every adapter, `review` snapshots `git status` (tracked changes and untracked files) before and after the reviewer runs and exits `2` if anything changed.
 
 **What the reviewer must return.** One JSON object. A fenced `json` code block is also accepted.
 
@@ -167,9 +172,9 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 Malformed output, empty output, or missing fields exit `2`.
 
-**Receipt.** `review_source` `"cli"`, `adapter`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`).
+**Receipt.** `review_source` `"cli"`, `adapter`, `summary`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`).
 
-**Refusals.** A dirty tracked worktree with `--head HEAD` is refused. If the reviewer changes tracked files, the run fails. On timeout the reviewer process is killed.
+**Refusals (exit `2`).** Before the reviewer runs: a dirty tracked worktree with `--head HEAD`, unbalanced `--cmd` quoting, an invalid `--model`, a system temp dir inside the repo without `--out`, or an `--out` whose parent directory does not exist. After it runs: any file changed or created during review, whatever the `--head` spelling. On timeout the reviewer process is killed.
 
 </details>
 
@@ -305,9 +310,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run no-slop-pr check
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
           pipx run --spec git+https://github.com/Ethan-Wang-dev/no-slop-pr.git \
-            no-slop-pr check --profile internal-dev --base origin/${{ github.base_ref }}
+            no-slop-pr check --profile internal-dev --base "origin/$BASE_REF"
 ```
 
 </details>

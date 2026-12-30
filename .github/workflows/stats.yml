@@ -8,7 +8,10 @@ on:
 permissions:
   contents: write
 
-# Shared with opt-in.yml so the two workflows never push at the same time.
+# Serializes stats runs only. opt-in.yml uses its own per-issue group so its
+# queued runs are never evicted by this one; both workflows retry pushes with
+# pull --rebase. Pushes go directly to the default branch as
+# github-actions[bot], so a protected default branch must allow that push.
 concurrency:
   group: stats-files
   cancel-in-progress: false

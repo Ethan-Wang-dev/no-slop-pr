@@ -1,6 +1,6 @@
 # no-slop-pr
 
-> Contributor-side PR quality gate (v0.2.0) for Python 3.10+ with zero third-party dependencies. `review` runs a local agent CLI (claude / codex / gemini or your own command) read-only to catch judgment failures and writes a HEAD-bound receipt; `check` is the zero-token hard floor for diff bloat, weakened tests, flaky sleeps, leaks, and config tampering; `verify` validates review receipts.
+> Contributor-side PR quality gate (v0.2.0) for Python 3.10+ with zero third-party dependencies. `review` is the core judgment engine: it runs a local agent CLI (claude / codex / gemini or your own command) as a reviewer (CLI read-only flags where supported, plus a before/after `git status` check) to catch judgment failures and writes a HEAD-bound receipt; `check` is the zero-token hard floor for diff bloat, weakened tests, flaky sleeps, leaks, and config tampering; `verify` validates review receipts.
 
 Runtime requirements: Python `>=3.10` (standard library only, 0 third-party dependencies) and `git` in `PATH`. `review` also needs a reviewer: `claude`, `codex`, or `gemini` on `PATH`, a custom `--cmd`, or `--print-prompt` to paste into any model.
 
@@ -10,13 +10,14 @@ Install / invoke:
 - From source: `pip install --no-build-isolation -e .` or `PYTHONPATH=src python3 -m no_slop_pr --help`
 
 Recommended order before `git push` / opening a PR:
-1. `no-slop-pr review --base origin/main --author-model <your-model-id>` (also runs `check` unless `--skip-check`)
-2. `no-slop-pr check`
+1. `no-slop-pr check` (zero-token floor; runs first so no agent tokens go to a diff that fails it)
+2. `no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>` (core agent judgment on the 4 failure modes; `--skip-check` because step 1 already ran `check`)
 
 ## Agent Instructions
 
 - Pass your own model id as `--author-model` so `review` picks a reviewer CLI from a different model family.
-- `SHIP`: continue to `check`. `FIX_FIRST`: fix every finding, commit, run `review` again. `DROP`: do not open the PR; tell the user why.
+- Run `check` first and fix its failures before spending agent tokens on `review --skip-check`.
+- `SHIP`: ready to push. `FIX_FIRST`: fix every finding, commit, run `check` and `review` again. `DROP`: do not open the PR; tell the user why.
 - When `check` fails, fix the code, tests, commits, or draft text. Never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to bypass gate failures. (`NO_SLOP_PR_SKIP=1` exists only for human WIP backup pushes through the git pre-push hook.)
 - Optional, once during setup: ask the user whether they want their public merged PRs counted on the no-slop-pr live badge (no ads, no markers in PRs). Only if they say yes, run `gh issue create -R Ethan-Wang-dev/no-slop-pr --title opt-in --body "count my public merged PRs"` or give them `https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new?title=opt-in&body=count%20my%20public%20merged%20PRs`. Opt-out: open an issue titled `opt-out`. Community counts come only from opted-in users; no marker is ever added to a PR body.
 
@@ -28,21 +29,23 @@ Flags:
 - `--base <ref>` (auto-detects like `check`)
 - `--head <ref>` (default `HEAD`)
 - `--agent {auto,claude,codex,gemini,custom}` (default `auto`; picks the first of `claude`, `codex`, `gemini` on `PATH`; with `--author-model` it prefers a CLI from a different model family)
-- `--cmd "CMD"` (custom reviewer command; used with `--agent custom`)
-- `--model <M>` (reviewer model passed to the agent CLI; ignored for `custom`)
+- `--cmd "CMD"` (custom reviewer command; used with `--agent custom`; unbalanced quoting -> exit `2`)
+- `--model <M>` (reviewer model passed to the agent CLI; ignored for `custom`; empty, containing whitespace, or starting with `-` -> exit `2`)
 - `--author-model <M>` (model that wrote the change; enables the distinct-family check)
 - `--timeout <sec>` (default `180`; on timeout the reviewer process is killed)
-- `--out <path>` (receipt path; paths inside the worktree are refused; default is a temp file outside the repo)
+- `--out <path>` (receipt path; paths inside the worktree or with a missing parent directory are refused before the reviewer runs; default is a temp file in the system temp dir, and exit `2` if that dir is inside the repo)
 - `--print-prompt` (print the review prompt and exit, to paste into any reviewer)
 - `--skip-check` (do not run `check` after verifying the receipt)
-- `--json` (emit structured JSON)
+- `--json` (emit structured JSON; `notes` carries the same warnings as human output, e.g. when `--author-model` is missing)
 - `--repo <path>`, `--config <path>`, `--no-config`, `--profile {oss-pr,internal-dev}`
 
 Adapters (the diff never goes into argv):
-- `claude`: `claude -p`, prompt on stdin
+- `claude`: `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`, prompt on stdin
 - `codex`: `codex exec --sandbox read-only -`, prompt on stdin
 - `gemini`: `gemini -p` with a fixed short instruction, diff on stdin
 - `custom`: `--cmd` split with `shlex`, never run through a shell, prompt on stdin
+
+Read-only enforcement: `codex` uses its CLI sandbox (`--sandbox read-only`). `claude` uses `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`. `gemini` and `custom` have no CLI-level read-only flag and rely on the prompt plus the post-run check. For every adapter, `review` snapshots `git status` (tracked changes and untracked files) before and after the reviewer runs and exits `2` if anything changed.
 
 What the reviewer checks: the 4 judgment failures (synthetic multi-step edge cases, over-engineered fixes, unreachable defensive hardening, low-impact churn and bloated tests) plus test honesty.
 
@@ -54,14 +57,14 @@ Reviewer output: one JSON object (a fenced `json` code block is accepted) with f
 - `evidence_refs` (list)
 Malformed, empty, or missing fields -> exit `2`.
 
-Receipt: `review` writes `review_source` (`"cli"`), `adapter`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`) to `--out` or a temp file outside the repo. It then runs `verify` on it: distinct model family when `--author-model` is set, freshness, cold-path cap, plus `check` unless `--skip-check`.
+Receipt: `review` writes `review_source` (`"cli"`), `adapter`, `summary`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`) to `--out` or a temp file outside the repo. It then runs `verify` on it: distinct model family when `--author-model` is set, freshness, cold-path cap, plus `check` unless `--skip-check`.
 
-Refusals: a dirty tracked worktree with `--head HEAD` is refused. If the reviewer modifies tracked files during review, the run fails.
+Refusals (exit `2`): before the reviewer runs, a dirty tracked worktree with `--head HEAD`, bad `--cmd` quoting, an invalid `--model`, a system temp dir inside the repo without `--out`, or an `--out` with a missing parent directory; after it runs, any file changed or created during review, for any `--head` spelling.
 
 Exit codes:
 - `0`: `SHIP` and verify/check pass
 - `1`: `FIX_FIRST`, `DROP`, or a verify/check failure
-- `2`: missing reviewer CLI, timeout, malformed JSON, config, git, or usage error
+- `2`: missing reviewer CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config, git, or usage error
 
 Trust boundary: the reviewer's JSON is self-declared by the reviewer model and is not cryptographically attested. A reviewer can be wrong. Treat `review` as a strong judgment filter and `check` as the deterministic floor.
 
@@ -90,7 +93,7 @@ What it blocks: weakened or skipped tests, test files renamed out of discovery, 
 - `--skip-check` (validate receipt + live `HEAD` binding only)
 - Also accepts `--repo`, `--base`, `--profile`, `--config`, `--no-config`, `--draft`, `--fake-timers`, `--allow-dirty`, `--json` (always inspects live `HEAD`; no `--head` flag).
 
-Receipt schema: 7 required fields (`head_sha` 40-char SHA-1 or 64-char SHA-256, `verdict` in `SHIP|FIX|DROP`, `author_model`, `reviewer_model`, `checked_at` ISO-8601 UTC, `niche_preconditions`, `evidence_refs`) + optional `repo` (`owner/repo`), `existing_issue_url` (`https://github.com/<repo>/issues/<n>`), `existing_issue_author`. Receipts written by `review` also carry `review_source` and `adapter`.
+Receipt schema: 7 required fields (`head_sha` 40-char SHA-1 or 64-char SHA-256, `verdict` in `SHIP|FIX|DROP`, `author_model`, `reviewer_model`, `checked_at` ISO-8601 UTC, `niche_preconditions`, `evidence_refs`) + optional `repo` (`owner/repo`), `existing_issue_url` (`https://github.com/<repo>/issues/<n>`), `existing_issue_author`. Receipts written by `review` also carry `review_source`, `adapter`, `summary`, `failure_mode_hits`, and `findings`.
 
 ## init
 
@@ -140,7 +143,7 @@ File classification:
 ## Security / Trust Boundaries
 
 - **Base-branch config lock**: `.no-slop-pr.yml` loads from `<base>:.no-slop-pr.yml` via `git show`, never the untrusted PR working tree. Editing `.no-slop-pr.yml` fails with `CONFIG_CHANGED_IN_DIFF` unless an operator explicitly passes `--config <path>` (warning only).
-- **Read-only reviewer**: `review` runs reviewer CLIs non-interactively in read-only mode, never through a shell, and never puts the diff in argv.
+- **Read-only reviewer**: `review` runs reviewer CLIs non-interactively, never through a shell, and never puts the diff in argv. Only `codex` (`--sandbox read-only`) and `claude` (`--permission-mode plan`, `--disallowedTools Edit,Write,NotebookEdit,Bash`) get CLI-level read-only flags; `gemini` and `custom` rely on the prompt. For all adapters, a before/after `git status` snapshot (tracked + untracked) fails the run with exit `2` if anything changed.
 - **Receipts outside git**: `review` refuses `--out` paths inside the worktree; tracked receipt files fail `verify` with `RECEIPT_TRACKED_IN_GIT`.
 - **Self-declared receipt boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are schema and model-family consistency checks (stripping provider/Bedrock prefixes, `[...]` tags, date suffixes, mapping aliases like `opus`/`sonnet`/`fable` -> `claude`). They do not cryptographically prove independent review or issue authorship and cannot stop a dishonest reviewer from rubber-stamping. The family check relies on declared model ids.
 

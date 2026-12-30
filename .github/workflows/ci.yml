@@ -35,4 +35,5 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           PYTHONPATH: src
-        run: python3 -m no_slop_pr check --profile internal-dev --base origin/${{ github.base_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 -m no_slop_pr check --profile internal-dev --base "origin/$BASE_REF"

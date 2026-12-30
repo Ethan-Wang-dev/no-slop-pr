@@ -24,8 +24,11 @@ _HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _CONTEXT_TAG_RE = re.compile(r"\[[^\]]*\]")
 _DATE_SUFFIX_RE = re.compile(r"(?:-?\d{4}-\d{2}-\d{2}|-\d{8})$")
+_BEDROCK_PREFIX_RE = re.compile(
+    r"^(?:(?:us|eu|ap|global)\.)?(?:anthropic|openai|google|meta|mistral|deepseek|cohere|amazon)\."
+)
 _FAMILY_ALIASES: dict[str, str] = {
-    "claude": "claude", "anthropic": "claude", "opus": "claude", "sonnet": "claude", "haiku": "claude",
+    "claude": "claude", "anthropic": "claude", "opus": "claude", "sonnet": "claude", "haiku": "claude", "fable": "claude",
     "gemini": "gemini", "gpt": "openai", "openai": "openai", "codex": "openai",
     "o1": "openai", "o3": "openai", "o4": "openai", "deepseek": "deepseek",
     "qwen": "qwen", "llama": "llama", "mistral": "mistral", "grok": "grok",
@@ -49,10 +52,11 @@ def receipt_template() -> dict[str, Any]:
 
 
 def normalize_model_id(name: str) -> str:
-    """Normalize model ID: strip provider prefix, `[...]` context tags, and date suffixes."""
+    """Normalize model ID: strip provider/Bedrock prefixes, `[...]` tags, and date suffixes."""
     cleaned = _CONTEXT_TAG_RE.sub("", name.strip().lower())
     if "/" in cleaned:
         cleaned = cleaned.rsplit("/", 1)[-1]
+    cleaned = _BEDROCK_PREFIX_RE.sub("", cleaned)
     cleaned = re.sub(r"-+", "-", re.sub(r"[\s_]+", "-", cleaned)).strip("-")
     return _DATE_SUFFIX_RE.sub("", cleaned).strip("-")
 

@@ -44,9 +44,9 @@ Inspects rename-aware `git diff --numstat -M`, `git diff -U0 -M`, commit message
 
 - **Tamper-resistant config loading**: `.no-slop-pr.yml` is read from `<base>:.no-slop-pr.yml` via `git show`, never from the untrusted PR branch; modifying `.no-slop-pr.yml` in a PR fails with `CONFIG_CHANGED_IN_DIFF` (unless an operator explicitly passes `--config <path>`, which downgrades it to a warning).
 - **File classification & diff budgets**: separates `prod`, `test`, `doc`, and excluded `meta` files (common lockfiles such as `package-lock.json`/`Cargo.lock`/`go.sum` and `.github/workflows/*.yml`). Pure `R100` renames are excluded from budgets and weakened-test checks; rename+edit diffs inspect only the edited lines.
-- **Obvious weakened-test detection**: uses a hunk-line-counted diff parser to catch deleted assertions without replacement, assertions hidden under newly added `if` branches (e.g. `if False:`), obvious strict-to-weak downgrades (`toBe(...)` -> `not.toBeNull()`/`toBeDefined()`, `assertEqual` -> `assertIsNotNone`, self-comparisons), deleted test files with assertions, and newly added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]` directives.
+- **Obvious weakened-test detection**: uses a hunk-line-counted diff parser to catch deleted assertions without replacement, assertions hidden under newly added `if` branches (e.g. `if False:`), obvious strict-to-weak downgrades (`toBe(...)` -> `not.toBeNull()`/`toBeDefined()`, `assertEqual` -> `assertIsNotNone`/`assertTrue(ident)`, self-comparisons), deleted test files with assertions, test files renamed out of test discovery (e.g. `test_a.py` -> `disabled_a.py`, `a.test.ts.bak`), and newly added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]` directives. Note: guarding an existing assertion with a platform/env `if` (e.g. `if sys.platform != "win32":`) also triggers `WEAKENED_EXISTING_TEST` conservatively by design.
 - **Flaky sleeps in tests**: flags newly added `time.Sleep`, `time.sleep`, non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respecting `--fake-timers` and non-comment fake-timer setup in `HEAD`).
-- **Secret, local-path, and AI-trailer scans**: generic defaults for `/Users/<name>/`, `/home/<name>/` (excluding standard container paths like `/home/node/` and `/home/runner/`), `C:\Users\<name>\`, common token prefixes (`ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox*`, private keys), AI `Co-Authored-By` / `Generated with` trailers (without blocking `dependabot[bot]` or UI comments like `created by cursor drag`), plus user-configured `extra_blocked_patterns`.
+- **Secret, local-path, and AI-trailer scans**: generic defaults for `/Users/<name>/`, `/home/<name>/` (excluding standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), `C:\Users\<name>\`, common token prefixes (`ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox*`, private keys), AI `Co-Authored-By` / `Generated with` trailers (without blocking `dependabot[bot]` or UI comments like `created by cursor drag`), plus user-configured `extra_blocked_patterns`.
 
 ### 2. `no-slop-pr verify` (optional independent cross-review gate)
 
@@ -54,7 +54,7 @@ Validates a slim JSON receipt (7 required fields + 3 optional fields, no numeric
 
 - Required fields: `head_sha` (40-char SHA-1 or 64-char SHA-256 matching live `HEAD`), `verdict` (`SHIP` | `FIX` | `DROP`), `author_model`, `reviewer_model`, `checked_at` (ISO-8601 UTC), `niche_preconditions`, `evidence_refs`.
 - Optional fields: `repo` (`owner/repo`), `existing_issue_url` (must match `^https://github\.com/<repo>/issues/\d+$`), `existing_issue_author`.
-- Enforces exact `HEAD` binding, `verdict == "SHIP"`, distinct normalized model family (strips `[...]` context tags and date suffixes; maps shorthand aliases like `opus`/`sonnet` -> `claude`), freshness (`<= max_receipt_age_hours`, default `6h`), cold-path cap (`len(niche_preconditions) <= 1` unless backed by a matching GitHub issue URL with a non-self author), non-empty `evidence_refs`, receipt not tracked in git, and runs `check` automatically unless `--skip-check` is passed.
+- Enforces exact `HEAD` binding, `verdict == "SHIP"`, distinct normalized model family (strips provider/Bedrock prefixes like `us.anthropic.`, `[...]` context tags, and date suffixes; maps shorthand aliases like `opus`/`sonnet`/`fable` -> `claude`), freshness (`<= max_receipt_age_hours`, default `6h`), cold-path cap (`len(niche_preconditions) <= 1` unless backed by a matching GitHub issue URL with a non-self author), non-empty `evidence_refs`, receipt not tracked in git, and runs `check` automatically unless `--skip-check` is passed.
 - **Trust boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are self-declared consistency checks, **not** cryptographic proof of independent review or issue authorship. `verify` ensures a valid `SHIP` receipt exists for this exact `HEAD`; it cannot stop a dishonest reviewer from rubber-stamping.
 
 ## Profiles & `.no-slop-pr.yml`
@@ -74,14 +74,19 @@ PYTHONPATH=src python3 eval/run_replay.py
 ```
 
 - **Unit tests (`tests/`)**: deterministic `unittest` suite on real temporary git repositories (zero `sleep`), covering config loading, tamper prevention, renames, non-ASCII paths, diff-header spoofing, weakened-test heuristics, leak false positives, SHA-256 repos, strict GitHub issue URLs, and CLI exit codes.
-- **Synthetic static rule regression suite (`eval/`, 9 fixtures)**: hand-written fixtures asserting exact expected error codes for each static rule — all 9 match exact expected codes.
+- **Synthetic static rule regression suite (`eval/`, 10 fixtures)**: hand-written fixtures asserting exact expected error codes for each static rule — all 10 match exact expected codes.
 - **Receipt checker policy suite (`eval/`, 6 fixtures)**: confirms `verify` rejects `FIX`/`DROP` verdicts, mismatched `HEAD`, same model family (`opus-5` vs `sonnet-5`), stale receipts/empty evidence, and `>1` niche precondition with an invalid issue URL. `no-slop-pr` does **not** detect over-engineering or public-contract regressions itself — the reviewer does; `verify` checks receipt consistency against `HEAD`.
 - **Clean control fixtures (`eval/`, 8 fixtures)**: 8 hand-written clean fixtures (including pure `git mv` renames, `/home/node/app`, `dependabot[bot]`, lockfiles, fake timers, and `internal-dev` `SLICE_SUGGESTED` warning) — 0 false positives.
-- **Explicit known misses (`eval/`, 4 expected-PASS fixtures)**: kept openly in `eval/cases.py` to document static blind spots:
+- **Explicit known misses (`eval/`, 9 expected-PASS fixtures)**: kept openly in `eval/cases.py` to document static blind spots:
   1. Early `return` inserted before existing assertions in a test
-  2. Semantically weaker replacement written with strict assertion syntax (e.g. `assert f(21) == 42` -> `assert len(str(f(21))) >= 1`)
+  2. Semantically weaker replacement written with strict assertion syntax (e.g. `assert f(21) == 42` -> `assert len(str(f(21))) >= 1` or `toBe(5)` -> `toBeGreaterThan(-1)`)
   3. Unqualified imported sleep (`from time import sleep; sleep(0.1)`)
   4. Multi-line `new Promise((r) => { setTimeout(r, 200); })`
+  5. Wrapping an existing assertion in `while False:`
+  6. Wrapping an existing assertion in an empty loop (`for _ in []:`)
+  7. Swallowing failures via `try: ... except AssertionError: pass`
+  8. Moving an existing assertion into an uncalled nested helper (`def _x():`)
+  9. Renaming a test function out of discovery (`def test_b` -> `def _test_b`) without deleting assertions
 
 > These `eval/` fixtures were written alongside the rules as regression and contract checks; they are **not** an empirical detection-rate measurement on unseen external PRs.
 

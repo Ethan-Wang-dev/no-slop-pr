@@ -73,7 +73,10 @@ class TestVerifyReceipt(unittest.TestCase):
                 ("claude-opus-5", "claude-opus-5[1m]", "SAME_REVIEWER_MODEL"),
                 ("gpt-5", "gpt-5-2026-01-01", "SAME_REVIEWER_MODEL"),
                 ("anthropic/claude-sonnet-4", "Claude_Sonnet_4", "SAME_REVIEWER_MODEL"),
+                ("anthropic/claude-sonnet-5", "us.anthropic.claude-sonnet-5", "SAME_REVIEWER_MODEL"),
                 ("claude-3.5", "claude-opus-5", "SAME_REVIEWER_MODEL_FAMILY"),
+                ("anthropic/claude-opus-5", "eu.anthropic.claude-sonnet-5", "SAME_REVIEWER_MODEL_FAMILY"),
+                ("anthropic.claude-3-5-sonnet", "fable-5", "SAME_REVIEWER_MODEL_FAMILY"),
                 ("opus-5", "sonnet-5", "SAME_REVIEWER_MODEL_FAMILY"),
                 ("gpt-4o", "o3-mini", "SAME_REVIEWER_MODEL_FAMILY"),
             ]

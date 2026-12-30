@@ -34,7 +34,7 @@ _LOCKFILES = frozenset(
 _CI_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$", re.IGNORECASE)
 _DOC_EXT_RE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 _DOC_DIR_RE = re.compile(r"(?:^|/)docs?/", re.IGNORECASE)
-_TEST_FILE_RE = re.compile(r"(?:^|/)__tests__/|(?:\.|_)(?:test|spec)\.[^/]+$|_test\.[^/]+$|(?:^|/)test_[^/]+\.py$", re.IGNORECASE)
+_TEST_FILE_RE = re.compile(r"(?:^|/)__tests__/|(?:\.|_)(?:test|spec)\.[^/.]+$|_test\.[^/.]+$|(?:^|/)test_[^/]+\.py$", re.IGNORECASE)
 _TEST_DIR_RE = re.compile(r"(?:^|/)tests?/", re.IGNORECASE)
 
 
@@ -197,7 +197,7 @@ _FAKE_TIMER_RE = re.compile(
 )
 _LOCAL_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9_])/Users/[A-Za-z0-9._-]+/"), "macOS local home path"),
-    (re.compile(r"(?<![A-Za-z0-9_])/home/(?!node/|runner/|vscode/|ubuntu/|app/|user/)[A-Za-z0-9._-]+/"), "Linux local home path"),
+    (re.compile(r"(?<![A-Za-z0-9_])/home/(?!node/|runner/|vscode/|app/)[A-Za-z0-9._-]+/"), "Linux local home path"),
     (re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\"), "Windows local home path"),
 )
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -483,6 +483,13 @@ def _check_budgets(metrics: DiffMetrics, config: Config, findings: list[Finding]
         warn(findings, "SLICE_SUGGESTED", f"Large change ({', '.join(reasons)}); consider splitting into smaller slices")
 
 
+def _renamed_out_of_tests(old_path: str, new_path: str) -> bool:
+    old_n, new_n = old_path.replace("\\", "/"), new_path.replace("\\", "/")
+    if _TEST_FILE_RE.search(old_n) and not _TEST_FILE_RE.search(new_n):
+        return True
+    return classify_file(old_n) == "test" and classify_file(new_n) != "test"
+
+
 def run_check(
     repo_root: str,
     config: Config,
@@ -512,7 +519,11 @@ def run_check(
                 f"Diff modifies {DEFAULT_CONFIG_FILENAME}; gate rules load from {resolved_base} (pass --config explicitly for intentional config PRs)",
                 DEFAULT_CONFIG_FILENAME,
             )
-        if _is_ignored(st.path, config.checks.ignore_paths) or st.is_pure_rename:
+        if _is_ignored(st.path, config.checks.ignore_paths):
+            continue
+        if st.old_path is not None and config.checks.block_weakened_tests and _renamed_out_of_tests(st.old_path, st.path):
+            err(findings, "WEAKENED_EXISTING_TEST", f"Test file renamed out of test discovery: {st.old_path} -> {st.path}", st.path)
+        if st.is_pure_rename:
             continue
         if st.is_binary:
             metrics.binary_files.append(st.path)

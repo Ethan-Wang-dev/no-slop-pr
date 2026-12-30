@@ -114,6 +114,27 @@ class TestSecurityAndTampering(unittest.TestCase):
             self.assertTrue(res2.passed, res2.findings)
             self.assertLessEqual(res2.metrics.prod_added, 5)
 
+    def test_n1_renaming_test_file_out_of_discovery_is_caught(self) -> None:
+        shapes = [
+            ("tests/test_a.py", "tests/disabled_a.py", "def test_a():\n    assert 1 == 1\n"),
+            ("src/a.test.ts", "src/a.test.ts.bak", "test('a', () => {\n  expect(1).toBe(1);\n});\n"),
+            ("tests/test_a.py", "notes/test_a.txt", "def test_a():\n    assert 1 == 1\n"),
+        ]
+        for old_path, new_path, body in shapes:
+            with self.subTest(old=old_path, new=new_path), TempGitRepo() as repo:
+                repo.write("src/entry.py", "x = 1\n")
+                repo.write(old_path, body)
+                repo.commit("chore: base")
+                repo.checkout_new("fix/hide-test")
+                repo.write("src/entry.py", "x = 2\n")
+                os.makedirs(os.path.dirname(os.path.join(repo.root, new_path)), exist_ok=True)
+                repo.git("mv", old_path, new_path)
+                repo.commit("fix: move test out of discovery")
+
+                res = run_check(repo.root, profile_defaults("oss-pr"))
+                self.assertFalse(res.passed)
+                self.assertIn("WEAKENED_EXISTING_TEST", _err_codes(res))
+
     def test_non_ascii_test_path_weakening_is_caught(self) -> None:
         with TempGitRepo() as repo:
             repo.write("src/app.py", "x = 1\n")
@@ -338,6 +359,14 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             repo.commit("fix: docker and cursor comment\n\nCo-Authored-By: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>")
             res = run_check(repo.root, profile_defaults("oss-pr"))
             self.assertTrue(res.passed, res.findings)
+
+        # ubuntu and user cloud/VM home dirs must still be flagged
+        for leaked_home in ("/home" + "/ubuntu/app.py", "/home" + "/user/app.py"):
+            with self.subTest(home=leaked_home), TempGitRepo() as repo:
+                self._seed(repo)
+                repo.write("src/w.py", f"P = '{leaked_home}'\n")
+                repo.commit("fix: leaked cloud home path")
+                self.assertIn("LOCAL_PATH_LEAK", _err_codes(run_check(repo.root, profile_defaults("oss-pr"))))
 
     def test_real_leaks_and_draft_scanning(self) -> None:
         with TempGitRepo() as repo:

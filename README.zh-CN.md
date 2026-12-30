@@ -52,13 +52,26 @@ no-slop-pr check --base <from-ref> --head <to-ref>
 加 `--no-config` 或设置 `NO_SLOP_PR_SKIP=1`。
 ```
 
-## 拦截前后（Before / After）
+## 为什么 AI 提的 PR 会被关掉
 
-| 拦截前（Agent 绕过） | 拦截后（`no-slop-pr` 闸门） |
+在真实开源仓库里，AI 写的 PR 很少栽在语法上，通常死在四类判断失误上：
+
+- **读源码拼出罕见条件链** — 串联 3–4 个几乎没人撞到的开关或故障态，还要往业务里塞重写复杂度。
+- **把 1 行修复改肥** — 既有监听器加一个条件就能解，AI 偏要新增字段、抽方法、耦合构造函数（有时连审稿模型也会反向建议这么改）。
+- **真入口到不了的“防御硬化”** — 只盯着中层函数收紧校验，应用实际走不到，反而可能弄坏用户现有的软链或本地配置。
+- **低体感补洞与冗余测试** — 修用户根本看不到的缺口，顺手改动共享语义契约，或堆一堆拖慢 CI 的重复用例。
+
+**代价谁来扛：**
+- **开源维护者**：花时间审那些乍看像样、实际只加复杂度的补丁，最后只能关单、收紧队列，甚至拒收外部 PR。
+- **提交者自己**：透支维护者信任，关单记录越积越多，以后真挖到好 Bug 也更难合入。
+
+**`no-slop-pr` 改变了什么（按分工讲清楚）：**
+
+| 受益方 | 实际结果 |
 | --- | --- |
-| 修改 `.no-slop-pr.yml` 企图消音报错 | `CONFIG_CHANGED_IN_DIFF` 拦截；规则仍从 `<base>` 加载 |
-| 将 `tests/test_auth.py` 重命名为 `disabled_auth.py` | 纯重命名也会触发 `WEAKENED_EXISTING_TEST` |
-| 在测试里藏入 `import time as _t; _t.sleep(0.05)` | Python AST 解析器直接判为 `FLAKY_SLEEP_IN_TEST` |
+| **PR 本身** | 靠 `check` 在 `git push` 前守住最小 diff、诚实测试和零泄露的硬底线 |
+| **维护者** | 队列更干净，少收罕见拼凑、过度设计和夹带私货的补丁 |
+| **提交者** | 靠 `verify` 在提上 GitHub 前拦住冷门前提和敷衍自审；这套做法沉淀自 [9 个开源仓库的 80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（2026-12-30 核验） |
 
 ## 为什么不用其他工具？
 
@@ -110,7 +123,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ## 来源与真实自测
 
-这套规则来自 [**9** 个开源仓库的 **80** 个已合并外部代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（GitHub 实时查询，2026-12-30 核验）与跨模型对抗审查。在一个常驻运行 Bot 仓库的历史提交上回放 `no-slop-pr check --base <prev> --head <commit>` 时，暴露出两个 v0.1.0 缺口，已在 v0.1.1 中修补：
+这套规则总结自真实的开源 PR 提交实践与跨模型对抗审查。在一个常驻运行 Bot 仓库的历史提交上回放 `no-slop-pr check --base <prev> --head <commit>` 时，暴露出两个 v0.1.0 缺口，已在 v0.1.1 中修补：
 
 - **别名 sleep 绕过**：`import time as _t; _t.sleep(0.05)` 躲过了行级正则，v0.1.1 改为用标准库 `ast` 解析 Python 测试里的导入绑定。
 - **密钥与本机路径拆开控制**：单机私有仓的合法本机路径会误触单一开关，v0.1.1 将其拆为独立的 `block_secrets` 与 `block_local_paths`。

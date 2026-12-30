@@ -52,13 +52,26 @@ Fix any reported errors in code, tests, commits, or drafts. Never edit `.no-slop
 pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to silence failures.
 ```
 
-## Before / After
+## Why AI-written PRs get closed
 
-| Before (agent shortcut) | After (`no-slop-pr` gate) |
+Across real open-source repositories, AI-generated PRs rarely fail on syntax. They get closed for four judgment failures:
+
+- **Synthetic multi-step edge cases** — chaining 3–4 rare flags or failure states no real user hits, then adding rewrite complexity to patch them.
+- **Over-engineered fixes** — adding class fields, helpers, or constructor coupling when a single condition in an existing listener solves it (review models sometimes push for this bloat too).
+- **Unreachable "defensive hardening"** — tightening checks at a mid-layer helper the app never reaches, risking breakage of working user symlinks or local configs.
+- **Low-impact churn & bloated tests** — patching rare faults users never see, bundling unasked semantic changes, or adding redundant test cases that slow down CI.
+
+**Who pays for it:**
+- **Maintainers** lose review hours triaging plausible-looking patches that add complexity without real value, eventually locking queues or rejecting outside PRs.
+- **Contributors** burn maintainer trust and rack up closed PRs, making even genuine bug fixes harder to merge later.
+
+**What `no-slop-pr` changes (and which layer handles it):**
+
+| For | Outcome |
 | --- | --- |
-| Edits `.no-slop-pr.yml` to silence errors | `CONFIG_CHANGED_IN_DIFF` blocks it; rules load from `<base>` |
-| Renames `tests/test_auth.py` → `disabled_auth.py` | `WEAKENED_EXISTING_TEST` catches it on a pure rename |
-| Hides `import time as _t; _t.sleep(0.05)` | Python AST resolver catches it as `FLAKY_SLEEP_IN_TEST` |
+| **The PR** | Minimal diff, focused tests, zero leaks — `check` enforces the hard floor before `git push` |
+| **Maintainers** | Cleaner queue with fewer synthetic, bloated, or unasked patches |
+| **Contributors** | Catches niche preconditions and weak review habits via `verify` before hitting GitHub — built from [80 merged external code PRs across 9 open-source repos](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) (checked 2026-12-30) |
 
 ## Why not X?
 
@@ -110,7 +123,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ## Origin & Real Dogfood
 
-These rules come from shipping [**80** merged external code PRs across **9** open-source repos](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) (live GitHub query, checked 2026-12-30) and adversarial cross-model review. Replaying `no-slop-pr check --base <prev> --head <commit>` across historical commits of an always-on bot repo exposed two v0.1.0 gaps fixed in v0.1.1:
+These rules grew out of real upstream PR submissions and adversarial cross-model review. Replaying `no-slop-pr check --base <prev> --head <commit>` across historical commits of an always-on bot repo exposed two v0.1.0 gaps fixed in v0.1.1:
 
 - **Aliased sleep bypass**: `import time as _t; _t.sleep(0.05)` slipped past regex matching, so v0.1.1 added stdlib `ast` import resolution for Python tests.
 - **Secrets vs. local paths**: legitimate machine paths in a single-machine private repo clashed with secret checks, so v0.1.1 split `block_secrets` and `block_local_paths`.

@@ -6,6 +6,8 @@
 
 **Maintainers block AI slop PRs. We ship PRs with zero AI slop.**
 
+A zero-dependency **Code CLI + Agent Skill** toolkit for shipping genuinely useful pull requests from first bug idea through pre-push verification.
+
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)
@@ -21,16 +23,25 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="How no-slop-pr works: AI coding agent -> no-slop-pr check (0-token floor: tests and sleeps, secrets and leaks, diff budget; fails to fix locally) -> no-slop-pr review (agent CLI: Claude, Codex or Gemini; 4 judgment checks and a HEAD-bound receipt; fails to fix first or drop) -> clean PR ready to review and merge on GitHub" src="assets/demo-light.svg" width="820">
+  <img alt="How no-slop-pr works: 01 Discover and Triage (no-slop-pr triage plus Agent Skill: real bugs only, 7-question kill-gate, reachability and tier; fails to drop before coding) -> 02 Minimal Fix and Check (no-slop-pr check, 0-token floor: diff budget, tests and sleeps, secrets and leaks; fails to fix locally) -> 03 Cross-Model Review (no-slop-pr review, agent CLI: Claude, Codex or Gemini, 4 judgment checks and HEAD-bound receipt; fails to fix first or drop) -> PASS Clean PR for contributors (upstream PR) and maintainers (self-audit PR)" src="assets/demo-light.svg" width="860">
 </picture>
 
-<sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries.</sub>
+<sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries, or install the bundled <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>.</sub>
 
 </div>
 
+## Built for Two Audiences
+
+One **Code CLI + Agent Skill** loop works on both sides of open source:
+
+- **For Contributors**: hunt real bugs instead of synthetic edge cases, kill weak ideas before writing code (`no-slop-pr triage --mode contributor`), write a minimal origin fix with deterministic tests (Agent Skill), pass the zero-token floor (`no-slop-pr check`), and run cross-model review (`no-slop-pr review`) before `git push`.
+- **For Maintainers**: run the exact same Skill + CLI on **your own repository** (`no-slop-pr triage --mode maintainer`) to proactively surface real bugs you have not spotted yet — async races, silent failures, state leaks, boundary crashes — and produce tiny, review-ready PRs without outside-PR friction.
+
 ## Quick Start
 
-Requires Python 3.10+ (standard library only, zero third-party runtime dependencies) and `git` in `PATH`. `review` also needs one reviewer: a local `claude`, `codex`, or `gemini` CLI, your own command, or any chat model you paste a prompt into.
+Requires Python 3.10+ (standard library only, zero third-party runtime dependencies) and `git` in `PATH`. `triage` and `review` also use a local `claude`, `codex`, or `gemini` CLI, your own `--cmd`, or `--print-prompt` to paste into any chat model.
+
+### 1. Install the Code CLI
 
 ```sh
 # Run directly with uvx (zero install): prefix any command below
@@ -41,33 +52,60 @@ pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git
 
 # Optional: starter .no-slop-pr.yml + safe git pre-push hook
 no-slop-pr init --hook
+```
 
-# 1. Zero-token floor first: a diff that fails here never costs agent tokens
-no-slop-pr check
-no-slop-pr check --draft pr-body.md --json
+### 2. Install the Agent Skill (for Claude Code, Codex, Gemini CLI, Cursor, etc.)
 
-# 2. Core agent review (check already ran, so skip it here)
+```sh
+# Via skills CLI (installs skills/no-slop-pr/ directly from GitHub)
+npx skills add Ethan-Wang-dev/no-slop-pr
+
+# Or offline via the bundled Python package (writes .agents/skills/no-slop-pr/)
+no-slop-pr init --skill
+
+# Print a copy-pasteable AGENTS.md / CLAUDE.md workflow block
+no-slop-pr init --agent
+```
+
+### 3. Run the 4-Stage Loop
+
+```sh
+# Stage 1 (pre-code): kill weak or unreachable ideas BEFORE branching or coding
+no-slop-pr triage --mode contributor --idea "parse_config crashes on empty env value via cli.py:48"
+# Maintainers auditing their own repo:
+no-slop-pr triage --mode maintainer --idea "temp lockfile leaks when worker cancels in runner.py:112"
+
+# Stage 2 (minimal fix + deterministic tests, guided by the Skill) -> Stage 3 (zero-token floor)
+no-slop-pr check --base origin/main
+no-slop-pr check --base origin/main --draft pr-body.md --json
+
+# Stage 4 (cross-model review; check already ran, so pass --skip-check)
 no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 ```
 
-No local reviewer CLI? Run `no-slop-pr review --print-prompt` and paste the prompt into any model.
+No local agent CLI? Pass `--print-prompt` to `triage` or `review` and paste the prompt into any model.
 
 | Command | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `review` | `SHIP` and verify/check pass | `FIX_FIRST`, `DROP`, or a verify/check failure | Missing or placeholder `--author-model` (checked before any agent runs), missing CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config/git/usage error |
+| `triage` | `GO` (all policy guards pass) | `ISSUE_FIRST`, `DROP`, or a policy contradiction block | Empty/missing idea, invalid `--issue-url`, missing CLI, timeout, malformed JSON, bad `--cmd`/`--model`, files changed during triage, config/git/usage error |
 | `check` / `verify` | `PASS` | Gate `FAIL` | CLI usage, config, or git error |
+| `review` | `SHIP` and verify/check pass | `FIX_FIRST`, `DROP`, or a verify/check failure | Missing or placeholder `--author-model` (checked before any agent runs), missing CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config/git/usage error |
 
-**Trust boundary:** the reviewer's JSON is self-declared by the reviewer model. It is not cryptographically attested. Treat `review` as a strong judgment filter and `check` as the deterministic floor.
+**Trust boundary:** `triage` and `review` JSON outputs are self-declared by the model CLI. They are not cryptographically attested. Treat `triage` and `review` as skeptical judgment filters and `check` as the deterministic floor.
 
 **Or paste this into your agent:**
 
 ```text
 Read https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt first.
-Before pushing or opening a PR:
-1. Run the zero-token hard gate first, so no agent tokens go to a diff that fails it:
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
+Follow the 4-stage loop:
+1. Pre-code triage (before branching or editing files; DROP / zero-ship is a valid win):
+     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr triage --mode contributor --idea "<bug hypothesis and caller path>"
+   (Use --mode maintainer when auditing your own repository.)
+   DROP: stop without coding. ISSUE_FIRST: open an issue first. GO: write the minimal origin fix + deterministic tests.
+2. Run the zero-token hard gate first, so no review tokens go to a diff that fails it:
+     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check --base origin/main
    Fix reported errors in code, tests, commits, or drafts, then run it again.
-2. Run the agent review. Pass your own model id as --author-model (required: without it
+3. Run the cross-model review. Pass your own model id as --author-model (required: without it
    review exits 2 before calling any agent) so review picks a reviewer CLI from a different
    model family than yours. check already ran, so pass --skip-check:
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
@@ -101,28 +139,36 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 
 | For | Outcome |
 | --- | --- |
-| **The PR** | Minimal diff, focused tests, zero leaks — `check` enforces the hard floor before `git push` |
-| **Maintainers** | Cleaner queue with fewer synthetic, bloated, or unasked patches |
-| **Contributors** | Catches niche preconditions and over-built fixes via `review` before hitting GitHub. Built from [80 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (657k★ combined), checked 2026-12-30 |
+| **Before coding** | `triage` + the Agent Skill kill synthetic, unreachable, or `L3` ideas before line 1 is written (returning `DROP` is a win) |
+| **The PR** | Minimal diff, focused deterministic tests, zero leaks — `check` enforces the zero-token floor before `git push` |
+| **Contributors** | Catches niche preconditions, unreachable hardening, and over-built fixes via `review` before hitting GitHub. Built from [80 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (657k★ combined), checked 2026-12-30 |
+| **Maintainers** | Cleaner incoming queue, plus `--mode maintainer` to self-audit your own codebase for unnoticed races, silent failures, and leaks |
 
-## Core Workflow: Agent Review + Hard Gate
+## End-to-End Workflow: Skill + CLI
 
-`review` is the core judgment engine. `check` is the floor, and it runs first: it costs zero tokens, so a diff that fails objective rules never reaches the agent.
+`no-slop-pr` pairs a bundled Agent Skill (`skills/no-slop-pr/`) with four CLI commands (`triage`, `check`, `review`, `verify`).
 
-### 1. `no-slop-pr check` — hard floor (zero tokens, runs first)
+### 1. `no-slop-pr triage` + Agent Skill — discover & kill bad ideas before coding
+
+- **Runs the Pre-Code 7-Question Kill-Switch**: checks real user pain, AND-chained niche preconditions (one step per list item, never collapsed into one compound string), outermost-to-sink caller reachability on live `HEAD`, user-visible impact, infection-origin fix direction and size tier (`L1` <=35 / `L2` 36-70 / `L3` >70 net prod lines or public contract change), maintenance tax, and deterministic test plan.
+- **Two modes**: `--mode contributor` (default) applies full upstream-PR skepticism; `--mode maintainer` removes outside-PR social friction for auditing your own repo while keeping identical reachability, impact, and simplicity standards.
+- **Code-level policy guards**: even if a model says `GO`, `triage` exits `1` on `UNREACHABLE_GO_CONTRADICTION`, `COLD_PATH_PRECONDITIONS` (>1 niche precondition without `--issue-url`), or `L3_REQUIRES_ISSUE_FIRST`, and warns `CALLER_REACHABILITY_UNVERIFIED` when callers were not checked.
+- **Read-only guarantee**: snapshots `git status` before and after running the agent CLI and exits `2` if any file changed.
+- **Bundled Skill references**: [SKILL.md](skills/no-slop-pr/SKILL.md), [bug-discovery-and-triage.md](skills/no-slop-pr/references/bug-discovery-and-triage.md) (including the Maintainer Self-Audit Playbook), and [minimal-fix-and-tests.md](skills/no-slop-pr/references/minimal-fix-and-tests.md) (Invariant Ledger + 6 reverse-edge checks + honest deterministic tests).
+
+### 2. `no-slop-pr check` — hard floor (zero tokens, runs before `review`)
 
 - **Test integrity**: weakened assertions, new skips (conditional runtime skips only warn), test files renamed out of discovery, aliased sleeps.
 - **Config lock**: rules load from `<base>`, and a PR that edits `.no-slop-pr.yml` fails.
 - **Leaks**: secrets, local home paths, and AI trailers in diffs, commits, and drafts.
 - **Diff budgets**: caps `prod` and `test` sprawl, skipping lockfiles and pure renames.
 
-### 2. `no-slop-pr review` — agent judgment (core)
+### 3. `no-slop-pr review` — cross-model agent judgment
 
 - **Runs a reviewer you already have**: a local `claude`, `codex`, or `gemini` CLI, or your own `--cmd`, non-interactively. `codex` and `claude` get CLI-level read-only flags, and every adapter is held to a before/after `git status` check. `--agent auto` picks the first one on `PATH`. With `--author-model`, it prefers a CLI from a different model family.
-- **Sees the context a maintainer sees**: the diff, full commit messages (subject and body), and optionally the PR description (`--pr-body`) and the linked issue (`--issue-url`).
-- **Or paste it anywhere**: `--print-prompt` prints the review prompt for any reviewer you like.
-- **Checks what static rules cannot**: first the preconditions needed to hit the bug and whether real callers reach the changed code, then regression risk, complexity vs. user impact, and correctness bugs, then the 4 judgment failures above plus test honesty. The reviewer answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and a fix for each.
-- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family, freshness, cold-path cap, and `check` unless `--skip-check` (pass it when `check` already ran in step 1). `--author-model` is required: without it (or with a placeholder such as `unspecified`), `review` exits `2` before calling any agent, so no tokens are spent, unless you pass `--allow-unspecified-author`.
+- **Sees the context a maintainer sees**: the diff, full commit messages (subject and body), and optionally the PR description (`--pr-body`) and linked issue (`--issue-url`).
+- **Checks what static rules cannot**: precondition extraction (one chained step per list item), caller reachability, regression risk, complexity vs. user impact, correctness bugs, and the 4 judgment failures plus test honesty. Answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and fixes.
+- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family, freshness, cold-path cap, and `check` unless `--skip-check`. `--author-model` is required unless `--allow-unspecified-author` is explicitly passed.
 
 ### Underneath: `no-slop-pr verify`
 
@@ -132,6 +178,45 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 no-slop-pr verify --template > /tmp/review-receipt.json
 no-slop-pr verify --receipt /tmp/review-receipt.json
 ```
+
+<details>
+<summary><code>triage</code> flags, JSON schema &amp; policy guards</summary>
+
+```text
+no-slop-pr triage [--idea TEXT | --idea-file FILE] [--mode contributor|maintainer]
+                  [--issue-url URL] [--agent auto|claude|codex|gemini|custom]
+                  [--cmd "CMD"] [--model M] [--timeout SEC]
+                  [--print-prompt] [--json] [--repo PATH] [--config PATH] [--no-config]
+```
+
+- Provide the candidate bug hypothesis via `--idea`, `--idea-file`, or piped stdin. Passing both `--idea` and `--idea-file`, or an empty idea, exits `2`.
+- `--mode` defaults to `contributor`. Pass `--mode maintainer` when self-auditing your own repository.
+- Reads bounded, in-repo guidance snippets (`CONTRIBUTING.md`, `AGENTS.md`, `.github/pull_request_template.md`) plus current branch and short `HEAD` SHA. Symlinks pointing outside the repo are skipped.
+- Uses the same safe non-shell adapters as `review` (`claude`, `codex`, `gemini`, `custom` with stdin or `{prompt_file}`) and enforces a before/after `git status --porcelain -z` snapshot (any worktree change -> exit `2`).
+
+**Strict JSON schema returned by the triage agent:**
+
+```json
+{
+  "verdict": "GO | ISSUE_FIRST | DROP",
+  "reviewer_model": "...",
+  "summary": "...",
+  "caller_reachability": "verified | unverified | unreachable",
+  "complexity_tier": "L1 | L2 | L3",
+  "niche_preconditions": ["<one AND-chained non-default step per item>"],
+  "risk_flags": ["synthetic_edge_case", "unreachable_path"],
+  "minimal_fix_plan": "...",
+  "evidence_refs": ["src/app.py:42 -> src/parser.py:18"]
+}
+```
+
+**Code-level contradiction & policy guards:**
+- `UNREACHABLE_GO_CONTRADICTION` (exit `1`): `verdict == "GO"` with `caller_reachability == "unreachable"`.
+- `COLD_PATH_PRECONDITIONS` (exit `1`): `verdict == "GO"` with `len(niche_preconditions) > verify.max_niche_preconditions_without_issue` (default `1`) and no valid `--issue-url`.
+- `L3_REQUIRES_ISSUE_FIRST` (exit `1`): `verdict == "GO"` with `complexity_tier == "L3"`.
+- `CALLER_REACHABILITY_UNVERIFIED` (warning): emitted whenever `caller_reachability == "unverified"`.
+
+</details>
 
 <details>
 <summary><code>review</code> flags &amp; reviewer contract</summary>
@@ -153,13 +238,13 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 - `--model` must be a non-empty id without whitespace that does not start with `-`.
 - `--out` sets the receipt path. Paths inside the worktree, or with a missing parent directory, are refused before the reviewer runs. Without `--out`, the receipt goes to a temp file outside the repo; if the system temp dir is inside the repo, `review` exits `2` and asks for `--out`.
 
-**How each reviewer is called.** The diff never goes into argv.
+**How each reviewer is called.** Untrusted input never goes into argv.
 
 | `--agent` | Invocation |
 | --- | --- |
 | `claude` | `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`, prompt on stdin |
 | `codex` | `codex exec --sandbox read-only -`, prompt on stdin |
-| `gemini` | `gemini -p` with a fixed short instruction, diff on stdin |
+| `gemini` | `gemini -p` with a fixed short instruction, prompt on stdin |
 | `custom` | `--cmd` split with `shlex` (never a shell), prompt on stdin, or only in a temp file with `{prompt_file}` |
 
 `--cmd` accepts a `{prompt_file}` placeholder, e.g. `--agent custom --cmd "mycli --prompt-file {prompt_file}"`. The prompt is written to a private temp file outside the repo, the placeholder inside the argv token is replaced with that path (no shell), stdin is left empty (the prompt is only in the file), and the file is deleted afterwards.
@@ -172,7 +257,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 **Review order.** The prompt asks the reviewer to work through, in order:
 
-1. Precondition extraction, always, even when leaning `SHIP`: for the single narrowest bug the change targets, `niche_preconditions` lists only the non-default flags, config, states, platforms, or multi-step sequences that must all hold at once to hit it. No OR-scenarios from a multi-fix PR, and no ordinary runtime events (transient lock contention, network hiccups, normal restarts).
+1. Precondition extraction, always, even when leaning `SHIP`: for the single narrowest bug the change targets, `niche_preconditions` lists only the non-default flags, config, states, platforms, or multi-step sequences that must all hold at once to hit it, with each required chained condition as its own separate array item. No OR-scenarios from a multi-fix PR, and no ordinary runtime events (transient lock contention, network hiccups, normal restarts).
 2. Caller reachability: `verified`, `unverified`, or `unreachable`. Never assume reachability when callers are not visible.
 3. Regression risk for existing user setups.
 4. Complexity vs. real user impact.
@@ -229,7 +314,7 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 | `peakoss/anti-slop` | Maintainer-side GitHub Action | Rejects low-signal PRs after arrival (size, templates, metadata, contributor history) |
 | `duriantaco/skylos` | Local CLI & PR gate | Multi-language AST scanner for dead code, deleted/skipped tests, security issues, hallucinated packages, and secrets |
 | `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent rulebook / TS Oxlint rules | Filters generic AI UI/copy (`miqdadbadjuber`) or low-signal TS/JS AST patterns (`dmmulroy`) |
-| **`no-slop-pr`** | **Contributor-side agent review + pre-push gate** | Judgment review through your local `claude` / `codex` / `gemini` CLI with a `HEAD`-bound receipt; zero-dep static floor (Python stdlib only) for diff budgets, weakened tests, aliased sleeps, leaks, and base-branch config lock |
+| **`no-slop-pr`** | **End-to-end Code CLI + Agent Skill (contributors & maintainers)** | Pre-code bug `triage` (7-question kill-switch + policy guards), bundled Agent Skill for discovery and minimal fixes, zero-dep static floor (`check`), and cross-model `review` via local `claude` / `codex` / `gemini` CLIs with a `HEAD`-bound receipt |
 
 ## Origin & Real Dogfood
 
@@ -240,9 +325,9 @@ These rules grew out of real upstream PR submissions and adversarial cross-model
 
 ## Known Limitations
 
-- Static checks cannot judge intent or necessity. That is why `review` exists.
-- Review output is self-declared by the reviewer model. It is not cryptographically attested.
-- A reviewer can be wrong. It can pass slop or flag a fine change. In early live trials, the agent reviewer stamped `SHIP` on real PRs that maintainers closed without merging, because it lacked context. That is why the prompt now forces precondition extraction and caller reachability first. Review is a judgment aid, not a guarantee.
+- Static checks cannot judge intent or necessity. That is why `triage` and `review` exist.
+- `triage` and `review` outputs are self-declared by the model CLI. They are not cryptographically attested.
+- An agent reviewer can be wrong. It can pass slop or flag a fine change. In early live trials, the agent reviewer stamped `SHIP` on real PRs that maintainers closed without merging, because it lacked context. That is why both prompts now force step-by-step precondition extraction and caller reachability first. Judgment CLIs are filters, not guarantees.
 - The model family check relies on declared model ids (`--author-model` and the reviewer's `reviewer_model`).
 - `check` has known static blind spots. They are listed below and kept as tests.
 - Repos that require a doc file in every diff (e.g. a test registry markdown) fail with `UNALLOWED_DOC_CHANGES` under `oss-pr`. Use `checks.ignore_paths` or `budget.allow_doc_changes`.
@@ -313,6 +398,15 @@ verify:
 </details>
 
 <details>
+<summary>Agent Skill &amp; <code>AGENTS.md</code> setup</summary>
+
+- Install directly via skills CLI: `npx skills add Ethan-Wang-dev/no-slop-pr`
+- Or install from the bundled Python wheel / checkout: `no-slop-pr init --skill` (default target: `.agents/skills/no-slop-pr`, override with `--skill-dir PATH`). Never overwrites existing files or broken symlinks without `--force`, and refuses symlinked directories or relative paths that escape the repo.
+- Print a concise `AGENTS.md` / `CLAUDE.md` workflow block: `no-slop-pr init --agent` (pipe to append, e.g. `no-slop-pr init --agent >> AGENTS.md`).
+
+</details>
+
+<details>
 <summary>Pre-push hook</summary>
 
 Run `no-slop-pr init --hook` or copy [hooks/pre-push.example](hooks/pre-push.example) to `.git/hooks/pre-push`. `init` never overwrites existing files or broken symlinks without `--force`. Set `NO_SLOP_PR_SKIP=1` only to bypass WIP backup pushes.
@@ -374,7 +468,7 @@ If your agent slips past a check, [open an issue](https://github.com/Ethan-Wang-
 
 ## Roadmap
 
-Shipped in `v0.2.0`: `no-slop-pr review` with local agent CLIs and `HEAD`-bound receipts.
+Shipped in `v0.3.0`: `no-slop-pr triage` (pre-code 7-question kill-switch + `--mode contributor|maintainer`), bundled open-source Agent Skill (`skills/no-slop-pr/`), and `no-slop-pr init --skill` / `--agent`.
 
 Next:
 

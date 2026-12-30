@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 320" width="880" height="320" role="img" aria-labelledby="title desc">
-  <title id="title">How no-slop-pr works</title>
-  <desc id="desc">Four-stage pipeline: an AI coding agent writes a branch and draft PR; no-slop-pr check is the 0-token floor for tests and sleeps, secrets and leaks, and diff budget (failures are fixed locally); no-slop-pr review runs an agent CLI such as Claude, Codex or Gemini for 4 judgment checks and writes a HEAD-bound receipt (failures mean fix first or drop); passing branches ship as a clean PR ready to review and merge on GitHub.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" role="img" aria-labelledby="title desc">
+  <title id="title">How no-slop-pr works — end-to-end CLI and Agent Skill pipeline</title>
+  <desc id="desc">Four-stage end-to-end pipeline: 01 Discover and Triage (no-slop-pr triage plus Agent Skill: real bugs only, 7-question kill-gate, reachability and tier; failing ideas drop before coding); 02 Minimal Fix and Check (no-slop-pr check, 0-token floor: diff budget, tests and sleeps, secrets and leaks; failures fix locally); 03 Cross-Model Review (no-slop-pr review, Agent CLI: Claude, Codex or Gemini, 4 judgment checks and HEAD-bound receipt; failures fix first or drop); PASS Clean PR for contributors (upstream PR) and maintainers (self-audit PR).</desc>
   <defs>
     <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="1" cy="1" r="0.85" fill="#21262d"/>
@@ -10,20 +10,22 @@
       <stop offset="55%" stop-color="#a371f7" stop-opacity="0.04"/>
       <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
     </radialGradient>
-    <clipPath id="c1"><rect x="23" y="48" width="172" height="158" rx="12"/></clipPath>
-    <clipPath id="c2"><rect x="225" y="48" width="200" height="158" rx="12"/></clipPath>
-    <clipPath id="c3"><rect x="455" y="48" width="200" height="158" rx="12"/></clipPath>
-    <clipPath id="c4"><rect x="685" y="48" width="172" height="158" rx="12"/></clipPath>
+    <clipPath id="c1"><rect x="22" y="48" width="210" height="168" rx="12"/></clipPath>
+    <clipPath id="c2"><rect x="256" y="48" width="210" height="168" rx="12"/></clipPath>
+    <clipPath id="c3"><rect x="490" y="48" width="210" height="168" rx="12"/></clipPath>
+    <clipPath id="c4"><rect x="724" y="48" width="214" height="168" rx="12"/></clipPath>
   </defs>
   <style>
     .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .eyebrow { font-size: 10.5px; font-weight: 600; letter-spacing: 1.8px; fill: #8b949e; }
     .eyebrow-brand { letter-spacing: 0.4px; fill: #c9d1d9; }
-    .card-title { font-size: 13.5px; font-weight: 650; fill: #e6edf3; }
-    .card-cmd { font-size: 12.5px; font-weight: 650; fill: #e6edf3; }
-    .sub { font-size: 11.5px; font-weight: 450; fill: #8b949e; }
-    .item { font-size: 12px; font-weight: 450; fill: #c9d1d9; }
+    .card-title { font-size: 13px; font-weight: 650; fill: #e6edf3; }
+    .card-cmd { font-size: 11px; font-weight: 550; }
+    .sub { font-size: 11px; font-weight: 450; fill: #8b949e; }
+    .item { font-size: 11.5px; font-weight: 450; fill: #c9d1d9; }
+    .aud-em { font-size: 11px; font-weight: 650; fill: #56d364; }
+    .aud-txt { font-size: 11px; font-weight: 450; fill: #c9d1d9; }
     .chip-txt { font-size: 10.5px; font-weight: 550; }
     .footer { font-size: 11px; font-weight: 450; fill: #8b949e; }
     .footer-em { font-weight: 600; fill: #c9d1d9; }
@@ -40,106 +42,131 @@
     }
   </style>
 
-  <rect x="1" y="1" width="878" height="318" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-  <rect x="2" y="2" width="876" height="316" rx="13" fill="url(#grid)" opacity="0.7"/>
-  <rect x="2" y="2" width="876" height="316" rx="13" fill="url(#glow)"/>
+  <rect x="1" y="1" width="958" height="328" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <rect x="2" y="2" width="956" height="326" rx="13" fill="url(#grid)" opacity="0.7"/>
+  <rect x="2" y="2" width="956" height="326" rx="13" fill="url(#glow)"/>
 
-  <text x="440" y="30" text-anchor="middle" class="sans eyebrow">HOW <tspan class="mono eyebrow-brand">no-slop-pr</tspan> WORKS</text>
+  <text x="480" y="30" text-anchor="middle" class="sans eyebrow">HOW <tspan class="mono eyebrow-brand">no-slop-pr</tspan> WORKS&#160;&#160;·&#160;&#160;CLI + AGENT SKILL</text>
 
   <g fill="none" stroke-linecap="round">
-    <line x1="198" y1="127" x2="217" y2="127" stroke="#30363d" stroke-width="1.6"/>
-    <line x1="198" y1="127" x2="217" y2="127" stroke="#58a6ff" stroke-width="1.6" class="flow"/>
-    <polygon points="223,127 215,123 215,131" fill="#58a6ff"/>
-    <line x1="428" y1="127" x2="447" y2="127" stroke="#30363d" stroke-width="1.6"/>
-    <line x1="428" y1="127" x2="447" y2="127" stroke="#a371f7" stroke-width="1.6" class="flow"/>
-    <polygon points="453,127 445,123 445,131" fill="#a371f7"/>
-    <line x1="658" y1="127" x2="677" y2="127" stroke="#30363d" stroke-width="1.6"/>
-    <line x1="658" y1="127" x2="677" y2="127" stroke="#3fb950" stroke-width="1.6" class="flow"/>
-    <polygon points="683,127 675,123 675,131" fill="#3fb950"/>
+    <line x1="235" y1="132" x2="249" y2="132" stroke="#30363d" stroke-width="1.6"/>
+    <line x1="235" y1="132" x2="249" y2="132" stroke="#58a6ff" stroke-width="1.6" class="flow"/>
+    <polygon points="255,132 247,128 247,136" fill="#58a6ff"/>
+    <line x1="469" y1="132" x2="483" y2="132" stroke="#30363d" stroke-width="1.6"/>
+    <line x1="469" y1="132" x2="483" y2="132" stroke="#a371f7" stroke-width="1.6" class="flow"/>
+    <polygon points="489,132 481,128 481,136" fill="#a371f7"/>
+    <line x1="703" y1="132" x2="717" y2="132" stroke="#30363d" stroke-width="1.6"/>
+    <line x1="703" y1="132" x2="717" y2="132" stroke="#3fb950" stroke-width="1.6" class="flow"/>
+    <polygon points="723,132 715,128 715,136" fill="#3fb950"/>
+  </g>
+
+  <!-- 01 Discover & Triage -->
+  <g>
+    <rect x="22" y="48" width="210" height="168" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="22" y="48" width="210" height="3" fill="#d29922" clip-path="url(#c1)"/>
+    <rect x="22" y="48" width="210" height="168" rx="12" fill="none" stroke="#d29922" stroke-width="1.5" class="g1"/>
+    <rect x="36" y="62" width="110" height="20" rx="10" fill="#2d220c" stroke="#9e6a03" stroke-width="1"/>
+    <text x="91" y="75.5" text-anchor="middle" class="mono chip-txt" fill="#e3b341">triage + Skill</text>
+    <text x="218" y="76" text-anchor="end" class="mono chip-txt" fill="#d29922" opacity="0.8">01</text>
+    <text x="36" y="102" class="sans card-title">Discover &amp; Triage</text>
+    <text x="36" y="117" class="mono card-cmd" fill="#e3b341">no-slop-pr triage</text>
+    <line x1="36" y1="126" x2="218" y2="126" stroke="#21262d" stroke-width="1"/>
+    <circle cx="42" cy="144" r="5" fill="#2d220c" stroke="#d29922" stroke-width="1.2"/>
+    <path d="M39.8 144 L41.4 145.6 L44.5 142.4" fill="none" stroke="#e3b341" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="54" y="148" class="sans item">Real bugs only</text>
+    <circle cx="42" cy="167" r="5" fill="#2d220c" stroke="#d29922" stroke-width="1.2"/>
+    <path d="M39.8 167 L41.4 168.6 L44.5 165.4" fill="none" stroke="#e3b341" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="54" y="171" class="sans item">7-question kill-gate</text>
+    <circle cx="42" cy="190" r="5" fill="#2d220c" stroke="#d29922" stroke-width="1.2"/>
+    <path d="M39.8 190 L41.4 191.6 L44.5 188.4" fill="none" stroke="#e3b341" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="54" y="194" class="sans item">Reachability &amp; tier</text>
   </g>
 
   <g>
-    <rect x="23" y="48" width="172" height="158" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="23" y="48" width="172" height="3" fill="#6e7681" clip-path="url(#c1)"/>
-    <rect x="23" y="48" width="172" height="158" rx="12" fill="none" stroke="#8b949e" stroke-width="1.4" class="g1"/>
-    <rect x="37" y="62" width="24" height="24" rx="6" fill="#21262d" stroke="#30363d" stroke-width="1"/>
-    <path d="M44 71 L48 74 L44 77 M50 77 L54 77" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="181" y="77" text-anchor="end" class="mono chip-txt" fill="#6e7681">01</text>
-    <text x="37" y="111" class="sans card-title">AI coding agent</text>
-    <text x="37" y="131" class="sans sub">Writes branch &amp; draft PR</text>
-    <rect x="37" y="166" width="144" height="24" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="109" y="181.5" text-anchor="middle" class="mono chip-txt" fill="#8b949e">any agent / CLI</text>
+    <line x1="127" y1="216" x2="127" y2="235" stroke="#f85149" stroke-width="1.4" stroke-dasharray="3 3"/>
+    <polygon points="127,240 123.5,233.5 130.5,233.5" fill="#f85149"/>
+    <rect x="51" y="243" width="152" height="24" rx="12" fill="#2c1619" stroke="#6e2b2e" stroke-width="1"/>
+    <path d="M64 252 L70 258 M70 252 L64 258" fill="none" stroke="#f85149" stroke-width="1.5" stroke-linecap="round"/>
+    <text x="78" y="258.5" class="mono chip-txt" fill="#ff7b72">drop before coding</text>
+  </g>
+
+  <!-- 02 Minimal Fix & Check -->
+  <g>
+    <rect x="256" y="48" width="210" height="168" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="256" y="48" width="210" height="3" fill="#58a6ff" clip-path="url(#c2)"/>
+    <rect x="256" y="48" width="210" height="168" rx="12" fill="none" stroke="#58a6ff" stroke-width="1.5" class="g2"/>
+    <rect x="270" y="62" width="104" height="20" rx="10" fill="#13233a" stroke="#1f6feb" stroke-width="1"/>
+    <text x="322" y="75.5" text-anchor="middle" class="mono chip-txt" fill="#79c0ff">0-token floor</text>
+    <text x="452" y="76" text-anchor="end" class="mono chip-txt" fill="#58a6ff" opacity="0.8">02</text>
+    <text x="270" y="102" class="sans card-title">Minimal Fix &amp; Check</text>
+    <text x="270" y="117" class="mono card-cmd" fill="#79c0ff">no-slop-pr check</text>
+    <line x1="270" y1="126" x2="452" y2="126" stroke="#21262d" stroke-width="1"/>
+    <circle cx="276" cy="144" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
+    <path d="M273.8 144 L275.4 145.6 L278.5 142.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="288" y="148" class="sans item">Diff budget</text>
+    <circle cx="276" cy="167" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
+    <path d="M273.8 167 L275.4 168.6 L278.5 165.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="288" y="171" class="sans item">Tests &amp; sleeps</text>
+    <circle cx="276" cy="190" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
+    <path d="M273.8 190 L275.4 191.6 L278.5 188.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="288" y="194" class="sans item">Secrets &amp; leaks</text>
   </g>
 
   <g>
-    <rect x="225" y="48" width="200" height="158" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="225" y="48" width="200" height="3" fill="#58a6ff" clip-path="url(#c2)"/>
-    <rect x="225" y="48" width="200" height="158" rx="12" fill="none" stroke="#58a6ff" stroke-width="1.5" class="g2"/>
-    <rect x="239" y="63" width="104" height="20" rx="10" fill="#13233a" stroke="#1f6feb" stroke-width="1"/>
-    <text x="291" y="76.5" text-anchor="middle" class="mono chip-txt" fill="#79c0ff">0-token floor</text>
-    <text x="411" y="77" text-anchor="end" class="mono chip-txt" fill="#58a6ff" opacity="0.75">02</text>
-    <text x="239" y="106" class="mono card-cmd">no-slop-pr check</text>
-    <line x1="239" y1="118" x2="411" y2="118" stroke="#21262d" stroke-width="1"/>
-    <circle cx="245" cy="135" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
-    <path d="M242.8 135 L244.4 136.6 L247.5 133.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="257" y="139" class="sans item">Tests &amp; sleeps</text>
-    <circle cx="245" cy="159" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
-    <path d="M242.8 159 L244.4 160.6 L247.5 157.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="257" y="163" class="sans item">Secrets &amp; leaks</text>
-    <circle cx="245" cy="183" r="5" fill="#13233a" stroke="#58a6ff" stroke-width="1.2"/>
-    <path d="M242.8 183 L244.4 184.6 L247.5 181.4" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="257" y="187" class="sans item">Diff budget</text>
+    <line x1="361" y1="216" x2="361" y2="235" stroke="#f85149" stroke-width="1.4" stroke-dasharray="3 3"/>
+    <polygon points="361,240 357.5,233.5 364.5,233.5" fill="#f85149"/>
+    <rect x="306" y="243" width="110" height="24" rx="12" fill="#2c1619" stroke="#6e2b2e" stroke-width="1"/>
+    <path d="M320 252 L326 258 M326 252 L320 258" fill="none" stroke="#f85149" stroke-width="1.5" stroke-linecap="round"/>
+    <text x="334" y="258.5" class="mono chip-txt" fill="#ff7b72">fix locally</text>
+  </g>
+
+  <!-- 03 Cross-Model Review -->
+  <g>
+    <rect x="490" y="48" width="210" height="168" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="490" y="48" width="210" height="3" fill="#a371f7" clip-path="url(#c3)"/>
+    <rect x="490" y="48" width="210" height="168" rx="12" fill="none" stroke="#a371f7" stroke-width="1.5" class="g3"/>
+    <rect x="504" y="62" width="80" height="20" rx="10" fill="#231934" stroke="#8957e5" stroke-width="1"/>
+    <text x="544" y="75.5" text-anchor="middle" class="mono chip-txt" fill="#d2a8ff">agent CLI</text>
+    <text x="686" y="76" text-anchor="end" class="mono chip-txt" fill="#a371f7" opacity="0.8">03</text>
+    <text x="504" y="102" class="sans card-title">Cross-Model Review</text>
+    <text x="504" y="117" class="mono card-cmd" fill="#d2a8ff">no-slop-pr review</text>
+    <line x1="504" y1="126" x2="686" y2="126" stroke="#21262d" stroke-width="1"/>
+    <circle cx="510" cy="144" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
+    <path d="M508.6 141.6 L511.2 144 L508.6 146.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="522" y="148" class="sans item">Claude / Codex / Gemini</text>
+    <circle cx="510" cy="167" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
+    <path d="M507.8 167 L509.4 168.6 L512.5 165.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="522" y="171" class="sans item">4 judgment checks</text>
+    <circle cx="510" cy="190" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
+    <path d="M507.8 190 L509.4 191.6 L512.5 188.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="522" y="194" class="sans item">HEAD-bound receipt</text>
   </g>
 
   <g>
-    <line x1="325" y1="206" x2="325" y2="225" stroke="#f85149" stroke-width="1.4" stroke-dasharray="3 3"/>
-    <polygon points="325,230 321.5,223.5 328.5,223.5" fill="#f85149"/>
-    <rect x="270" y="233" width="110" height="24" rx="12" fill="#2c1619" stroke="#6e2b2e" stroke-width="1"/>
-    <path d="M284 242 L290 248 M290 242 L284 248" fill="none" stroke="#f85149" stroke-width="1.5" stroke-linecap="round"/>
-    <text x="298" y="248.5" class="mono chip-txt" fill="#ff7b72">fix locally</text>
+    <line x1="595" y1="216" x2="595" y2="235" stroke="#f85149" stroke-width="1.4" stroke-dasharray="3 3"/>
+    <polygon points="595,240 591.5,233.5 598.5,233.5" fill="#f85149"/>
+    <rect x="523" y="243" width="144" height="24" rx="12" fill="#2c1619" stroke="#6e2b2e" stroke-width="1"/>
+    <path d="M537 252 L543 258 M543 252 L537 258" fill="none" stroke="#f85149" stroke-width="1.5" stroke-linecap="round"/>
+    <text x="551" y="258.5" class="mono chip-txt" fill="#ff7b72">fix first / drop</text>
   </g>
 
+  <!-- PASS Clean PR -->
   <g>
-    <rect x="455" y="48" width="200" height="158" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="455" y="48" width="200" height="3" fill="#a371f7" clip-path="url(#c3)"/>
-    <rect x="455" y="48" width="200" height="158" rx="12" fill="none" stroke="#a371f7" stroke-width="1.5" class="g3"/>
-    <rect x="469" y="63" width="76" height="20" rx="10" fill="#231934" stroke="#8957e5" stroke-width="1"/>
-    <text x="507" y="76.5" text-anchor="middle" class="mono chip-txt" fill="#d2a8ff">agent CLI</text>
-    <text x="641" y="77" text-anchor="end" class="mono chip-txt" fill="#a371f7" opacity="0.75">03</text>
-    <text x="469" y="106" class="mono card-cmd">no-slop-pr review</text>
-    <line x1="469" y1="118" x2="641" y2="118" stroke="#21262d" stroke-width="1"/>
-    <circle cx="475" cy="135" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
-    <path d="M473.6 132.6 L476.2 135 L473.6 137.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="487" y="139" class="sans item">Claude / Codex / Gemini</text>
-    <circle cx="475" cy="159" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
-    <path d="M472.8 159 L474.4 160.6 L477.5 157.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="487" y="163" class="sans item">4 judgment checks</text>
-    <circle cx="475" cy="183" r="5" fill="#231934" stroke="#a371f7" stroke-width="1.2"/>
-    <path d="M472.8 183 L474.4 184.6 L477.5 181.4" fill="none" stroke="#d2a8ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="487" y="187" class="sans item">HEAD-bound receipt</text>
+    <rect x="724" y="48" width="214" height="168" rx="12" fill="#101f19" stroke="#238636" stroke-width="1.2"/>
+    <rect x="724" y="48" width="214" height="3" fill="#3fb950" clip-path="url(#c4)"/>
+    <rect x="724" y="48" width="214" height="168" rx="12" fill="none" stroke="#3fb950" stroke-width="1.6" class="g4"/>
+    <circle cx="749" cy="72" r="11" fill="#12261e" stroke="#3fb950" stroke-width="1.4"/>
+    <path d="M744.5 72.2 L747.8 75.4 L754.2 68.8" fill="none" stroke="#56d364" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="924" y="76" text-anchor="end" class="mono chip-txt" fill="#3fb950">PASS</text>
+    <text x="738" y="102" class="sans card-title">Clean PR</text>
+    <text x="738" y="117" class="sans sub">Ready to review &amp; merge</text>
+    <line x1="738" y1="126" x2="924" y2="126" stroke="#1e3a29" stroke-width="1"/>
+    <rect x="738" y="138" width="186" height="28" rx="6" fill="#12261e" stroke="#2ea043" stroke-width="1"/>
+    <text x="831" y="155.5" text-anchor="middle" class="sans"><tspan class="aud-em">Contributors</tspan><tspan class="aud-txt"> → upstream PR</tspan></text>
+    <rect x="738" y="174" width="186" height="28" rx="6" fill="#12261e" stroke="#2ea043" stroke-width="1"/>
+    <text x="831" y="191.5" text-anchor="middle" class="sans"><tspan class="aud-em">Maintainers</tspan><tspan class="aud-txt"> → self-audit PR</tspan></text>
   </g>
 
-  <g>
-    <line x1="555" y1="206" x2="555" y2="225" stroke="#f85149" stroke-width="1.4" stroke-dasharray="3 3"/>
-    <polygon points="555,230 551.5,223.5 558.5,223.5" fill="#f85149"/>
-    <rect x="483" y="233" width="144" height="24" rx="12" fill="#2c1619" stroke="#6e2b2e" stroke-width="1"/>
-    <path d="M497 242 L503 248 M503 242 L497 248" fill="none" stroke="#f85149" stroke-width="1.5" stroke-linecap="round"/>
-    <text x="511" y="248.5" class="mono chip-txt" fill="#ff7b72">fix first / drop</text>
-  </g>
-
-  <g>
-    <rect x="685" y="48" width="172" height="158" rx="12" fill="#101f19" stroke="#238636" stroke-width="1.2"/>
-    <rect x="685" y="48" width="172" height="3" fill="#3fb950" clip-path="url(#c4)"/>
-    <rect x="685" y="48" width="172" height="158" rx="12" fill="none" stroke="#3fb950" stroke-width="1.6" class="g4"/>
-    <circle cx="711" cy="74" r="12" fill="#12261e" stroke="#3fb950" stroke-width="1.4"/>
-    <path d="M706 74.2 L709.5 77.7 L716.5 70.5" fill="none" stroke="#56d364" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="843" y="77" text-anchor="end" class="mono chip-txt" fill="#3fb950">PASS</text>
-    <text x="699" y="111" class="sans card-title">Clean PR</text>
-    <text x="699" y="131" class="sans sub">Ready to review &amp; merge</text>
-    <rect x="699" y="166" width="144" height="24" rx="6" fill="#12261e" stroke="#2ea043" stroke-width="1"/>
-    <text x="771" y="181.5" text-anchor="middle" class="mono chip-txt" fill="#56d364">git push → GitHub</text>
-  </g>
-
-  <line x1="23" y1="276" x2="857" y2="276" stroke="#21262d" stroke-width="1"/>
-  <text x="440" y="300" text-anchor="middle" class="sans footer">Built from <tspan class="footer-em">80 merged external code PRs</tspan> across <tspan class="footer-em">9 open-source repos</tspan> (<tspan class="footer-em">657k&#9733;</tspan> combined)&#160;&#160;·&#160;&#160;Zero deps&#160;&#160;·&#160;&#160;MIT</text>
+  <line x1="22" y1="286" x2="938" y2="286" stroke="#21262d" stroke-width="1"/>
+  <text x="480" y="310" text-anchor="middle" class="sans footer">Built from <tspan class="footer-em">80 merged external code PRs</tspan> across <tspan class="footer-em">9 open-source repos</tspan> (<tspan class="footer-em">657k&#9733;</tspan> combined)&#160;&#160;·&#160;&#160;CLI + Skill&#160;&#160;·&#160;&#160;MIT</text>
 </svg>

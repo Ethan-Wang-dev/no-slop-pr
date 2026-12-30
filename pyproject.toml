@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "no-slop-pr"
-version = "0.2.0"
-description = "Lightweight zero-dependency pre-push quality gate for AI-assisted pull requests"
+version = "0.3.0"
+description = "Zero-dependency CLI and Agent Skill toolkit for triaging, fixing, checking, and reviewing zero-slop pull requests"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -15,7 +15,13 @@ dependencies = []
 no-slop-pr = "no_slop_pr.cli:main"
 
 [tool.setuptools]
-package-dir = { "" = "src" }
+packages = ["no_slop_pr", "no_slop_pr._skill_data", "no_slop_pr._skill_data.references"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools.package-dir]
+"" = "src"
+"no_slop_pr._skill_data" = "skills/no-slop-pr"
+"no_slop_pr._skill_data.references" = "skills/no-slop-pr/references"
+
+[tool.setuptools.package-data]
+"no_slop_pr._skill_data" = ["*.md"]
+"no_slop_pr._skill_data.references" = ["*.md"]

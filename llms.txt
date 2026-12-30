@@ -1,25 +1,87 @@
 # no-slop-pr
 
-> Contributor-side PR quality gate (v0.2.0) for Python 3.10+ with zero third-party dependencies. `review` is the core judgment engine: it runs a local agent CLI (claude / codex / gemini or your own command) as a reviewer (CLI read-only flags where supported, plus a before/after `git status` check) to catch judgment failures and writes a HEAD-bound receipt; `check` is the zero-token hard floor for diff bloat, weakened tests, flaky sleeps, leaks, and config tampering; `verify` validates review receipts.
+> End-to-end Code CLI + Agent Skill toolkit (v0.3.0) for Python 3.10+ with zero third-party dependencies, serving both upstream contributors and repository maintainers self-auditing their own repos. `triage` runs a pre-code 7-question kill-switch before branching or coding; the bundled Agent Skill (`skills/no-slop-pr/`) guides bug discovery, minimal origin fixes, and deterministic tests; `check` enforces the zero-token hard floor; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) and writes a HEAD-bound receipt; `verify` validates review receipts.
 
-Runtime requirements: Python `>=3.10` (standard library only, 0 third-party dependencies) and `git` in `PATH`. `review` also needs a reviewer: `claude`, `codex`, or `gemini` on `PATH`, a custom `--cmd`, or `--print-prompt` to paste into any model.
+Runtime requirements: Python `>=3.10` (standard library only, 0 third-party dependencies) and `git` in `PATH`. `triage` and `review` also need an agent CLI (`claude`, `codex`, or `gemini` on `PATH`), a custom `--cmd`, or `--print-prompt` to paste into any model.
 
 Install / invoke:
-- `uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr <command>`
-- `pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git`
+- CLI (uvx, zero install): `uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr <command>`
+- CLI (pipx): `pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git`
+- Agent Skill (skills CLI): `npx skills add Ethan-Wang-dev/no-slop-pr`
+- Agent Skill (bundled offline via CLI): `no-slop-pr init --skill [--skill-dir PATH]`
+- `AGENTS.md` / `CLAUDE.md` snippet: `no-slop-pr init --agent`
 - From source: `pip install --no-build-isolation -e .` or `PYTHONPATH=src python3 -m no_slop_pr --help`
 
-Recommended order before `git push` / opening a PR:
-1. `no-slop-pr check` (zero-token floor; runs first so no agent tokens go to a diff that fails it)
-2. `no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>` (core agent judgment on the 4 failure modes; `--skip-check` because step 1 already ran `check`)
+Recommended 4-stage order:
+1. `no-slop-pr triage --mode contributor|maintainer --idea "<hypothesis and caller path>"` (pre-code kill-switch; returning `DROP` / zero-ship is a valid win)
+2. Minimal origin fix + honest deterministic tests (guided by `skills/no-slop-pr/`)
+3. `no-slop-pr check --base origin/main` (zero-token floor; runs before `review` so no review tokens go to a failing diff)
+4. `no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>` (cross-model judgment + HEAD-bound receipt; `--skip-check` because step 3 already ran `check`)
 
 ## Agent Instructions
 
-- Pass your own model id as `--author-model` so `review` picks a reviewer CLI from a different model family. It is required: without it (or with a placeholder id) `review` exits `2` before calling any agent, so no tokens are spent.
-- Run `check` first and fix its failures before spending agent tokens on `review --skip-check`.
+- Run `triage` before opening a branch or editing code. Use `--mode contributor` for upstream external PRs and `--mode maintainer` when self-auditing your own repository. Stop immediately on `DROP`; open an issue first on `ISSUE_FIRST`.
+- Follow the bundled Skill (`skills/no-slop-pr/SKILL.md` and `skills/no-slop-pr/references/*.md`): trace outermost entrypoint-to-sink callers on live `main`, fix at the infection origin, write a 3-5 bullet Invariant Ledger, run the 6 reverse-edge checks, and write deterministic tests (zero `sleep`, never weaken existing assertions).
+- Run `check` before `review --skip-check`, and fix every `check` error in code, tests, commits, or drafts. Never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to bypass gate failures. (`NO_SLOP_PR_SKIP=1` exists only for human WIP backup pushes through the git pre-push hook.)
+- Pass your own model id as `--author-model` to `review` so it picks a reviewer CLI from a different model family. It is required: without it (or with a placeholder id) `review` exits `2` before calling any agent.
 - `SHIP`: ready to push. `FIX_FIRST`: fix every finding, commit, run `check` and `review` again. `DROP`: do not open the PR; tell the user why.
-- When `check` fails, fix the code, tests, commits, or draft text. Never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to bypass gate failures. (`NO_SLOP_PR_SKIP=1` exists only for human WIP backup pushes through the git pre-push hook.)
 - Optional, once during setup: ask the user whether they want their public merged PRs counted on the no-slop-pr live badge (no ads, no markers in PRs). Only if they say yes, run `gh issue create -R Ethan-Wang-dev/no-slop-pr --title opt-in --body "count my public merged PRs"` or give them `https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new?title=opt-in&body=count%20my%20public%20merged%20PRs`. Opt-out: open an issue titled `opt-out`. Community counts come only from opted-in users; no marker is ever added to a PR body.
+
+## triage
+
+`no-slop-pr triage [flags]` — Run the Pre-Code 7-Question Kill-Switch BEFORE opening a branch or writing line 1 of code. Kills synthetic, unreachable, or over-complex ideas early.
+
+Flags:
+- `--idea <text>` (candidate bug idea text; mutually exclusive with `--idea-file`)
+- `--idea-file <path>` (file containing candidate bug idea; mutually exclusive with `--idea`; capped at 20,000 chars)
+- Stdin fallback: when neither `--idea` nor `--idea-file` is set and stdin is piped, reads idea from stdin (capped at 20,000 chars); interactive/empty idea exits `2`
+- `--mode {contributor,maintainer}` (default `contributor`; `maintainer` removes outside-PR social friction for self-auditing your own repo while keeping identical rigor on reachability, user impact, niche preconditions, and minimal mechanism)
+- `--issue-url <url>` (optional existing GitHub user issue: `https://github.com/<owner>/<repo>/issues/<n>`; lifts the cold-path precondition cap)
+- `--agent {auto,claude,codex,gemini,custom}` (default `auto`; picks first of `claude`, `codex`, `gemini` on `PATH`)
+- `--cmd "CMD"` (custom command for `--agent custom`; `shlex`-split, no shell; stdin or `{prompt_file}`)
+- `--model <M>` (model passed to the agent CLI; ignored for `custom`; empty, whitespace, or leading `-` -> exit `2`)
+- `--timeout <sec>` (default `360`; kills process group on timeout)
+- `--print-prompt` (print assembled triage prompt and exit `0` without calling any agent)
+- `--json` (emit structured JSON with `triage`, `passed`, `policy_blocked`, `findings`, `errors`, `warnings`, `head_sha`, `branch`, `issue_url`, `trust_note`)
+- `--repo <path>` (default `.`), `--config <path>`, `--no-config`
+
+Context gathered (read-only, bounded):
+- Concise snippets of in-repo guidance if present (`CONTRIBUTING.md` / `.github/CONTRIBUTING.md`, `AGENTS.md`, `.github/pull_request_template.md` / `.github/PULL_REQUEST_TEMPLATE.md`; max 3,000 chars/file, 8,000 chars total; symlinks escaping `repo_root` are skipped)
+- Current branch name, 12-char `HEAD` SHA, and optional `--issue-url`
+- Everything after `=== BEGIN CANDIDATE ===` is framed as untrusted input.
+
+Pre-Code 7-Question Kill-Switch (skeptical default; `DROP` / zero-ship is a first-class win):
+1. Real bug / real user pain (not theoretical code-symmetry trivia)?
+2. Simple natural precondition? Unconditionally list EVERY required non-default flag, config, mode, platform, state, or multi-step sequence that must ALL hold at once (AND-chained) in `niche_preconditions`, with **each chained step in its own separate array item** (never merge multiple chained steps into one compound string; never concatenate separate OR-branches).
+3. Verified outermost-to-sink caller reachability on live `HEAD`/`main` (`verified` | `unverified` | `unreachable`).
+4. Unmistakable user-visible impact?
+5. Unambiguous fix direction at infection origin (no breaking existing symlinks/configs/overrides, no downstream parse-and-rewrite bloat) and `complexity_tier` (`L1` <=35 net prod, `L2` 36-70 net prod, `L3` >70 net prod or public contract change).
+6. Worth the maintenance tax?
+7. Minimal fix & deterministic test plan (zero `sleep`, single owning test file, red-before-fix / green-after-fix; empty string allowed on `DROP` / `ISSUE_FIRST`, non-empty required on `GO`).
+
+Agent JSON schema:
+- `verdict`: `"GO"` | `"ISSUE_FIRST"` | `"DROP"`
+- `reviewer_model`: non-empty string
+- `summary`: non-empty string
+- `caller_reachability`: `"verified"` | `"unverified"` | `"unreachable"`
+- `complexity_tier`: `"L1"` | `"L2"` | `"L3"`
+- `niche_preconditions`: list of strings (1 AND-chained step per item)
+- `risk_flags`: list of strings (e.g. `synthetic_edge_case`, `unreachable_path`, `breaks_existing_setup`, `disputed_contract`, `high_maintenance_tax`, `bloated_scope`)
+- `minimal_fix_plan`: string (empty allowed on `DROP` / `ISSUE_FIRST`; non-empty required on `GO`)
+- `evidence_refs`: list of strings
+
+Code-level contradiction & policy guards:
+- Rejects `verdict == "GO"` with exit `1` if:
+  - `caller_reachability == "unreachable"` (`UNREACHABLE_GO_CONTRADICTION`)
+  - `len(niche_preconditions) > cfg.verify.max_niche_preconditions_without_issue` (default `1`) without a valid `--issue-url` (`COLD_PATH_PRECONDITIONS`)
+  - `complexity_tier == "L3"` (`L3_REQUIRES_ISSUE_FIRST`)
+- Emits non-blocking warning `CALLER_REACHABILITY_UNVERIFIED` when `caller_reachability == "unverified"`.
+- Refuses any worktree mutation during triage via before/after `git status --porcelain -z` snapshot (exit `2`).
+
+Exit codes (`triage`):
+- `0`: `GO` and all policy guards pass
+- `1`: `ISSUE_FIRST`, `DROP`, or a policy contradiction guard block
+- `2`: missing/empty idea, both `--idea` and `--idea-file`, invalid `--issue-url`, missing CLI, timeout, malformed JSON, bad `--cmd`/`--model`, worktree mutation during triage, config, git, or usage error
 
 ## review
 
@@ -43,18 +105,18 @@ Flags:
 - `--json` (emit structured JSON; `notes` carries the same warnings as human output, e.g. the `--allow-unspecified-author` waiver)
 - `--repo <path>`, `--config <path>`, `--no-config`, `--profile {oss-pr,internal-dev}`
 
-Adapters (the diff never goes into argv):
+Adapters (shared by `triage` and `review`; untrusted data never goes into argv):
 - `claude`: `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`, prompt on stdin
 - `codex`: `codex exec --sandbox read-only -`, prompt on stdin
-- `gemini`: `gemini -p` with a fixed short instruction, diff on stdin
+- `gemini`: `gemini -p` with a fixed short instruction, prompt on stdin
 - `custom`: `--cmd` split with `shlex`, never run through a shell, prompt on stdin. A `{prompt_file}` placeholder (e.g. `--agent custom --cmd "mycli --prompt-file {prompt_file}"`) is replaced inside its argv token with the path of a private temp file outside the repo holding the prompt (no shell); stdin is empty (the prompt is only in the file), and the file is deleted afterwards.
 
-Read-only enforcement: `codex` uses its CLI sandbox (`--sandbox read-only`). `claude` uses `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`, so it reads files only and cannot run tests or git commands. `gemini` and `custom` have no CLI-level read-only flag and rely on the prompt plus the post-run check. For every adapter, `review` snapshots `git status` (tracked changes and untracked files) before and after the reviewer runs and exits `2` if anything changed. `codex`, `gemini`, and `custom` reviewers may run commands; any new untracked file they create (e.g. `__pycache__`) trips the snapshot, so set `PYTHONDONTWRITEBYTECODE=1` and keep a `.gitignore` covering caches such as `.pytest_cache`.
+Read-only enforcement: `codex` uses its CLI sandbox (`--sandbox read-only`). `claude` uses `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`, so it reads files only and cannot run tests or git commands. `gemini` and `custom` have no CLI-level read-only flag and rely on the prompt plus the post-run check. For every adapter, `triage` and `review` snapshot `git status` (tracked changes and untracked files) before and after the agent runs and exit `2` if anything changed. `codex`, `gemini`, and `custom` may run commands; any new untracked file they create (e.g. `__pycache__`) trips the snapshot, so set `PYTHONDONTWRITEBYTECODE=1` and keep a `.gitignore` covering caches such as `.pytest_cache`.
 
 Reviewer context: the diff, full commit messages (subject + body), and the optional PR body (`--pr-body`) and issue URL (`--issue-url`). Lockfiles, binary files, SVGs, and single-file diffs over 20,000 chars are listed in `changed_files` with `+`/`-` counts but their diff body is omitted (the reviewer can read them from disk). Inline diffs are ordered prod -> test -> doc -> other, so docs never push tests out of the 80,000-char total cap; past the cap an explicit truncation note follows.
 
 What the reviewer checks, in order:
-1. Precondition extraction (always, even when leaning `SHIP`): `niche_preconditions` lists, for the single narrowest bug the change targets, only the non-default flags, config, states, platforms, or multi-step sequences that must all hold at once to hit it; no OR-scenarios from a multi-fix PR, no ordinary runtime events (transient lock contention, network hiccups, normal restarts).
+1. Precondition extraction (always, even when leaning `SHIP`): `niche_preconditions` lists, for the single narrowest bug the change targets, only the non-default flags, config, states, platforms, or multi-step sequences that must all hold at once to hit it, with each required chained condition as its own separate array item rather than collapsing multiple chained steps into one compound string; no OR-scenarios from a multi-fix PR, no ordinary runtime events (transient lock contention, network hiccups, normal restarts).
 2. Caller reachability (`caller_reachability`: `verified` | `unverified` | `unreachable`); never assume reachability when callers are not visible.
 3. Regression risk for existing user setups.
 4. Complexity vs. real user impact.
@@ -74,12 +136,12 @@ Receipt: `review` writes `review_source` (`"cli"`), `adapter`, `author_model` (`
 
 Refusals (exit `2`): before the reviewer runs, a missing or placeholder `--author-model` without `--allow-unspecified-author`, `--issue-author` without `--issue-url`, a dirty tracked worktree with `--head HEAD`, bad `--cmd` quoting, an invalid `--model`, a system temp dir inside the repo without `--out`, or an `--out` with a missing parent directory; after it runs, any file changed or created during review, for any `--head` spelling.
 
-Exit codes:
+Exit codes (`review`):
 - `0`: `SHIP` and verify/check pass
 - `1`: `FIX_FIRST`, `DROP`, or a verify/check failure
 - `2`: missing or placeholder `--author-model` (checked before any agent runs), missing reviewer CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config, git, or usage error
 
-Trust boundary: the reviewer's JSON is self-declared by the reviewer model and is not cryptographically attested. A reviewer can be wrong. Treat `review` as a strong judgment filter and `check` as the deterministic floor.
+Trust boundary: the reviewer's JSON is self-declared by the reviewer model and is not cryptographically attested. A reviewer can be wrong. Treat `triage` and `review` as judgment filters and `check` as the deterministic floor.
 
 ## check
 
@@ -110,13 +172,23 @@ Receipt schema: 7 required fields (`head_sha` 40-char SHA-1 or 64-char SHA-256, 
 
 ## init
 
-`no-slop-pr init [flags]` — Write starter `.no-slop-pr.yml` and/or install `.git/hooks/pre-push`.
-- `--repo <path>` (default `.`), `--profile {oss-pr,internal-dev}` (default `oss-pr`), `--hook`, `--hook-only`, `--force`.
-- Refuses to overwrite existing files or broken symlinks without `--force` (exits `1`).
+`no-slop-pr init [flags]` — Write starter `.no-slop-pr.yml`, install `.git/hooks/pre-push`, install the bundled Agent Skill, or print an `AGENTS.md`/`CLAUDE.md` workflow block.
+- `--repo <path>` (default `.`), `--profile {oss-pr,internal-dev}` (default `oss-pr`), `--hook`, `--hook-only`, `--skill`, `--skill-dir <path>`, `--agent`, `--force`.
+- `--skill`: installs the bundled Agent Skill (`SKILL.md`, `references/bug-discovery-and-triage.md`, `references/minimal-fix-and-tests.md`) into `--skill-dir` (default `.agents/skills/no-slop-pr` inside `--repo`; explicit absolute paths work outside a git repo). Relative `--skill-dir` paths escaping the repo root and symlinked directories are refused with exit `2`. Works from both source checkouts and installed wheels (`uvx`/`pipx`).
+- `--skill-dir <path>` requires `--skill` (exit `2` otherwise).
+- `--agent`: prints a concise, copy-pasteable `AGENTS.md` / `CLAUDE.md` workflow block to stdout (does not overwrite files or require a git repo).
+- Refuses to overwrite existing files or broken symlinks without `--force` (exits `1`); with `--force`, unlinks file symlinks before writing so symlink targets are never modified.
+
+## Bundled Agent Skill
+
+Packaged both at repo root (`skills/no-slop-pr/`, compatible with `npx skills add Ethan-Wang-dev/no-slop-pr`) and inside the Python wheel (`no_slop_pr._skill_data`, installed via `no-slop-pr init --skill`):
+- `skills/no-slop-pr/SKILL.md`: End-to-end 4-stage workflow for contributors (`--mode contributor`) and maintainer self-audits (`--mode maintainer`), including `ZERO_SHIP_SUCCESS`.
+- `skills/no-slop-pr/references/bug-discovery-and-triage.md`: Target repo calibration, Maintainer Self-Audit Playbook (races, silent failures, resource/state leaks, crash/boundary bugs), entrypoint-to-sink caller-chain proof, same-trust-boundary warning, 7-question kill-switch, and L1/L2/L3 sizing.
+- `skills/no-slop-pr/references/minimal-fix-and-tests.md`: Infection-origin fixes, 3-5 bullet Invariant Ledger, 6 reverse-edge checks, honest deterministic tests (zero `sleep`, red-before-fix / green-after-fix), and pre-push gate sequence.
 
 ## Exit Codes (check / verify / init)
 
-Global flag: `--version` (prints `no-slop-pr 0.2.0`).
+Global flag: `--version` (prints `no-slop-pr 0.3.0`).
 
 - `0`: `PASS` (or `init` / `verify --template` succeeded)
 - `1`: gate `FAIL` (or `init` overwrite conflict without `--force`)
@@ -147,7 +219,7 @@ Built-in minimal validated YAML subset (top-level keys, 2-level section maps, in
 - `verify`:
   - `require_distinct_reviewer_model`: `true`
   - `max_receipt_age_hours`: `6` (positive number)
-  - `max_niche_preconditions_without_issue`: `1` (non-negative int)
+  - `max_niche_preconditions_without_issue`: `1` (non-negative int; also enforced by `triage` when `--issue-url` is absent)
 
 File classification:
 - `meta` (excluded from budgets): common lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `cargo.lock`, `go.sum`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `bun.lock`, `bun.lockb`) and `.github/workflows/*.yml|yaml`.
@@ -156,10 +228,10 @@ File classification:
 ## Security / Trust Boundaries
 
 - **Base-branch config lock**: `.no-slop-pr.yml` loads from `<base>:.no-slop-pr.yml` via `git show`, never the untrusted PR working tree. Editing `.no-slop-pr.yml` fails with `CONFIG_CHANGED_IN_DIFF` unless an operator explicitly passes `--config <path>` (warning only).
-- **Read-only reviewer**: `review` runs reviewer CLIs non-interactively, never through a shell, and never puts the diff in argv. Only `codex` (`--sandbox read-only`) and `claude` (`--permission-mode plan`, `--disallowedTools Edit,Write,NotebookEdit,Bash`) get CLI-level read-only flags; `gemini` and `custom` rely on the prompt. For all adapters, a before/after `git status` snapshot (tracked + untracked) fails the run with exit `2` if anything changed.
+- **Read-only agent CLIs**: `triage` and `review` run agent CLIs non-interactively, never through a shell, and never put untrusted input in argv. Only `codex` (`--sandbox read-only`) and `claude` (`--permission-mode plan`, `--disallowedTools Edit,Write,NotebookEdit,Bash`) get CLI-level read-only flags; `gemini` and `custom` rely on the prompt. For all adapters, a before/after `git status` snapshot (tracked + untracked) fails the run with exit `2` if anything changed.
 - **Receipts outside git**: `review` refuses `--out` paths inside the worktree; tracked receipt files fail `verify` with `RECEIPT_TRACKED_IN_GIT`.
-- **Self-declared receipt boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are schema and model-family consistency checks (stripping provider/Bedrock prefixes, `[...]` tags, date suffixes, mapping aliases like `opus`/`sonnet`/`fable` -> `claude`). They do not cryptographically prove independent review or issue authorship and cannot stop a dishonest reviewer from rubber-stamping. The family check relies on declared model ids.
-- **Review is a judgment aid, not a guarantee**: in early live trials the agent reviewer stamped `SHIP` on real PRs that maintainers closed without merging, because it lacked context. That is why the prompt now forces precondition extraction and caller reachability first.
+- **Safe skill install**: `init --skill` refuses overwriting existing files or broken symlinks without `--force`, refuses symlinked directories, and blocks relative `--skill-dir` paths escaping the repo root.
+- **Self-declared boundary**: `triage` and `review` outputs, plus `author_model`, `reviewer_model`, and `existing_issue_author`, are self-declared consistency checks without cryptographic attestation.
 
 ## Known Blind Spots
 
@@ -181,11 +253,15 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
 
 ## Links
 
-- [README.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.md): Project overview, quick start, core workflow, and collapsible reference docs
+- [README.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.md): Project overview, quick start, end-to-end workflow, and collapsible reference docs
 - [README.zh-CN.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.zh-CN.md): Simplified Chinese README with full parity to README.md
+- [skills/no-slop-pr/SKILL.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/skills/no-slop-pr/SKILL.md): Bundled Agent Skill entrypoint
+- [skills/no-slop-pr/references/bug-discovery-and-triage.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/skills/no-slop-pr/references/bug-discovery-and-triage.md): Bug discovery, Maintainer Self-Audit Playbook, and pre-code triage guide
+- [skills/no-slop-pr/references/minimal-fix-and-tests.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/skills/no-slop-pr/references/minimal-fix-and-tests.md): Minimal origin-fix discipline, Invariant Ledger, 6 reverse-edge checks, and test honesty
 - [.no-slop-pr.example.yml](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/.no-slop-pr.example.yml): Full configuration example
 - [hooks/pre-push.example](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/hooks/pre-push.example): Safe POSIX git pre-push hook template
-- [src/no_slop_pr/cli.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/cli.py): CLI subcommands, flags, and exit codes
+- [src/no_slop_pr/cli.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/cli.py): CLI subcommands (`triage`, `check`, `review`, `verify`, `init`), flags, and exit codes
+- [src/no_slop_pr/triage.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/triage.py): Pre-code 7-question kill-switch, guidance gathering, JSON parsing, and contradiction/policy guards
 - [src/no_slop_pr/review.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/review.py): Agent CLI adapters, review prompt, reviewer JSON parsing, and receipt writing
 - [src/no_slop_pr/checks.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/checks.py): Objective diff, weakened-test, AST sleep, and leak checks
 - [src/no_slop_pr/verify.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/verify.py): Cross-review receipt validator

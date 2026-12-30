@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from importlib import resources
 import json
 import os
 import stat
@@ -13,8 +14,43 @@ from no_slop_pr import __version__
 from no_slop_pr.checks import CheckResult, Finding, run_check
 from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, VALID_PROFILES, ConfigError, load_config, render_config_yaml
 from no_slop_pr.git_ops import GitError, detect_base_ref, get_hook_path, get_repo_root
-from no_slop_pr.review import AGENT_CHOICES, run_review_command
+from no_slop_pr.review import AGENT_CHOICES, is_inside_repo, run_review_command
+from no_slop_pr.triage import TRIAGE_MODES, run_triage_command
 from no_slop_pr.verify import VerifyResult, receipt_template, verify_receipt
+
+DEFAULT_SKILL_DIR = os.path.join(".agents", "skills", "no-slop-pr")
+SKILL_REL_FILES = (
+    "SKILL.md",
+    "references/bug-discovery-and-triage.md",
+    "references/minimal-fix-and-tests.md",
+)
+
+AGENT_WORKFLOW_BLOCK = """\
+## Pull Request Discipline (no-slop-pr)
+
+Use `no-slop-pr` from idea triage through pre-push verification (docs: https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt).
+
+1. **Triage before branching or writing code** (zero-ship / `DROP` is a valid win):
+   ```sh
+   no-slop-pr triage --mode contributor --idea "<bug hypothesis and entrypoint-to-sink path>"
+   # Self-auditing your own repo as a maintainer:
+   no-slop-pr triage --mode maintainer --idea "<bug hypothesis and entrypoint-to-sink path>"
+   ```
+   - `DROP`: stop without branching. `ISSUE_FIRST`: open an issue before coding (`L3` scope, contract change, or >1 chained precondition). `GO`: proceed with the minimal origin fix.
+2. **Write the minimal origin fix and honest deterministic tests**:
+   - Fix at the infection origin; avoid downstream band-aids, speculative abstractions, or unasked churn.
+   - Prove the test fails before your fix and passes after, in the single owning test file (zero `sleep` waits; never weaken, skip, or delete existing assertions).
+3. **Run the zero-token hard floor first** (before spending review tokens):
+   ```sh
+   no-slop-pr check --base origin/main
+   ```
+   Fix reported errors in code, tests, commits, or drafts. Never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to silence failures.
+4. **Run cross-model review before `git push`** (pass your own model id as `--author-model`):
+   ```sh
+   no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
+   ```
+   - `SHIP`: ready to push. `FIX_FIRST`: fix every finding, commit, and re-run `check` and `review`. `DROP`: do not open the PR; explain why.
+"""
 
 _FALLBACK_HOOK = (
     "#!/usr/bin/env sh\nset -eu\n[ \"${NO_SLOP_PR_SKIP:-0}\" = \"1\" ] && exit 0\n"
@@ -33,6 +69,78 @@ def _load_hook_template() -> str:
             return fh.read()
     except OSError:
         return _FALLBACK_HOOK
+
+
+def load_bundled_skill_files() -> list[tuple[str, str]]:
+    """Load bundled Agent Skill files from package data (wheel) or source checkout."""
+    try:
+        pkg_root = resources.files("no_slop_pr").joinpath("_skill_data")
+        loaded: list[tuple[str, str]] = []
+        for rel in SKILL_REL_FILES:
+            node = pkg_root.joinpath(*rel.split("/"))
+            if not node.is_file():
+                loaded = []
+                break
+            loaded.append((rel, node.read_text(encoding="utf-8")))
+        if len(loaded) == len(SKILL_REL_FILES):
+            return loaded
+    except (OSError, ModuleNotFoundError, AttributeError):
+        pass
+
+    src_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "skills", "no-slop-pr"))
+    loaded = []
+    for rel in SKILL_REL_FILES:
+        full = os.path.join(src_root, *rel.split("/"))
+        if not os.path.isfile(full):
+            raise ConfigError(f"Bundled skill file not found: {rel}")
+        try:
+            with open(full, "r", encoding="utf-8") as fh:
+                loaded.append((rel, fh.read()))
+        except OSError as exc:
+            raise ConfigError(f"Unable to read bundled skill file {rel}: {exc}") from exc
+    return loaded
+
+
+def _check_safe_dir_chain(base: str | None, target_dir: str, subdirs: set[str]) -> None:
+    """Refuse symlinked or non-directory components inside the target skill directory tree."""
+    to_check: list[str] = []
+    if base is not None:
+        rel_parts = os.path.relpath(target_dir, base).split(os.sep)
+        cur = base
+        for part in rel_parts:
+            cur = os.path.join(cur, part)
+            to_check.append(cur)
+    else:
+        to_check.append(target_dir)
+    for sub in sorted(subdirs):
+        if sub:
+            cur = target_dir
+            for part in sub.split("/"):
+                cur = os.path.join(cur, part)
+                to_check.append(cur)
+    for d in dict.fromkeys(to_check):
+        if os.path.islink(d):
+            raise ConfigError(f"Refusing to follow symlinked directory in skill path: {d}")
+        if os.path.exists(d) and not os.path.isdir(d):
+            raise ConfigError(f"Skill directory path component is not a directory: {d}")
+
+
+def _resolve_skill_dir(repo_arg: str, raw_skill_dir: str | None) -> tuple[str, str | None]:
+    if raw_skill_dir is not None:
+        if not raw_skill_dir.strip() or "\x00" in raw_skill_dir:
+            raise ConfigError(f"Invalid --skill-dir {raw_skill_dir!r}: expected a non-empty path")
+        expanded = os.path.expanduser(raw_skill_dir)
+        if os.path.isabs(expanded):
+            return os.path.normpath(expanded), None
+        repo_root = get_repo_root(repo_arg)
+        candidate = os.path.normpath(os.path.join(repo_root, expanded))
+        if not is_inside_repo(repo_root, candidate) or candidate == repo_root:
+            raise ConfigError(
+                f"--skill-dir relative path {raw_skill_dir!r} escapes repository root; pass an explicit absolute path to install outside the repo"
+            )
+        return candidate, repo_root
+    repo_root = get_repo_root(repo_arg)
+    return os.path.join(repo_root, DEFAULT_SKILL_DIR), repo_root
 
 
 def _format_finding(prefix: str, f: Finding) -> str:
@@ -83,9 +191,24 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="no-slop-pr", description="Pre-push quality gate for AI-assisted PRs.")
+    parser = argparse.ArgumentParser(prog="no-slop-pr", description="End-to-end CLI and Agent Skill toolkit for zero-slop PRs.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    tp = sub.add_parser("triage", help="Run pre-code 7-question kill-switch on a bug idea before branching")
+    tp.add_argument("--idea", default=None, help="Candidate bug-fix idea text (alternative to --idea-file or piped stdin)")
+    tp.add_argument("--idea-file", default=None, help="File containing the candidate bug-fix idea")
+    tp.add_argument("--mode", choices=TRIAGE_MODES, default="contributor", help="Audience framing: contributor (default) or maintainer self-audit")
+    tp.add_argument("--issue-url", default=None, help="Optional linked GitHub issue (https://github.com/<owner>/<repo>/issues/<n>)")
+    tp.add_argument("--agent", choices=AGENT_CHOICES, default="auto", help="Agent CLI adapter (default: auto = first of claude, codex, gemini on PATH)")
+    tp.add_argument("--cmd", default=None, help="Command for --agent custom (shlex-split, no shell; prompt on stdin or via {prompt_file})")
+    tp.add_argument("--model", default=None, help="Model passed to the agent CLI (ignored for custom)")
+    tp.add_argument("--timeout", type=int, default=360, help="Agent CLI timeout in seconds (default: 360)")
+    tp.add_argument("--print-prompt", action="store_true", help="Print the assembled triage prompt and exit without running an agent")
+    tp.add_argument("--json", action="store_true", help="Emit JSON output")
+    tp.add_argument("--repo", default=".", help="Path inside git repository (default: .)")
+    tp.add_argument("--config", default=None, help="Explicit path to .no-slop-pr.yml")
+    tp.add_argument("--no-config", action="store_true", help="Ignore base-branch .no-slop-pr.yml")
 
     cp = sub.add_parser("check", help="Run objective diff, commit, and draft checks")
     _add_common_flags(cp)
@@ -119,22 +242,43 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--no-config", action="store_true", help="Ignore base-branch .no-slop-pr.yml")
     rp.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    ip = sub.add_parser("init", help="Write starter .no-slop-pr.yml and/or install pre-push hook")
+    ip = sub.add_parser("init", help="Write starter config, install pre-push hook or Agent Skill, or print agent instructions")
     ip.add_argument("--repo", default=".", help="Path inside git repository (default: .)")
     ip.add_argument("--profile", choices=VALID_PROFILES, default="oss-pr", help="Starter profile")
     ip.add_argument("--hook", action="store_true", help="Also install .git/hooks/pre-push")
     ip.add_argument("--hook-only", action="store_true", help="Install hook without writing config")
-    ip.add_argument("--force", action="store_true", help="Overwrite existing config or hook")
+    ip.add_argument("--skill", action="store_true", help="Install bundled no-slop-pr Agent Skill (SKILL.md + references)")
+    ip.add_argument("--skill-dir", default=None, help=f"Target directory for --skill (default: {DEFAULT_SKILL_DIR} inside repo)")
+    ip.add_argument("--agent", action="store_true", help="Print a copy-pasteable AGENTS.md / CLAUDE.md workflow block")
+    ip.add_argument("--force", action="store_true", help="Overwrite existing config, hook, or skill files")
     return parser
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
-    repo_root = get_repo_root(args.repo)
+    if args.skill_dir is not None and not args.skill:
+        raise ConfigError("--skill-dir requires --skill")
+
+    write_config = not (args.hook_only or args.skill or args.agent)
+    write_hook = args.hook or args.hook_only
     targets: list[tuple[str, str, bool]] = []
-    if not args.hook_only:
-        targets.append((os.path.join(repo_root, DEFAULT_CONFIG_FILENAME), render_config_yaml(args.profile), False))
-    if args.hook or args.hook_only:
-        targets.append((get_hook_path(repo_root, "pre-push"), _load_hook_template(), True))
+
+    if write_config or write_hook:
+        repo_root = get_repo_root(args.repo)
+        if write_config:
+            targets.append((os.path.join(repo_root, DEFAULT_CONFIG_FILENAME), render_config_yaml(args.profile), False))
+        if write_hook:
+            targets.append((get_hook_path(repo_root, "pre-push"), _load_hook_template(), True))
+
+    if args.skill:
+        skill_dir, anchor_root = _resolve_skill_dir(args.repo, args.skill_dir)
+        skill_files = load_bundled_skill_files()
+        subdirs = {os.path.dirname(rel) for rel, _ in skill_files if os.path.dirname(rel)}
+        _check_safe_dir_chain(anchor_root, skill_dir, subdirs)
+        for rel, content in skill_files:
+            dest = os.path.normpath(os.path.join(skill_dir, *rel.split("/")))
+            if not is_inside_repo(skill_dir, dest):
+                raise ConfigError(f"Bundled skill path escapes target directory: {rel}")
+            targets.append((dest, content, False))
 
     conflicts = [path for path, _, _ in targets if os.path.lexists(path) and not args.force]
     if conflicts:
@@ -151,6 +295,9 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if make_exec:
             os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         print(f"Wrote {path}")
+
+    if args.agent:
+        sys.stdout.write(AGENT_WORKFLOW_BLOCK)
     return 0
 
 
@@ -163,6 +310,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "init":
             return _cmd_init(args)
+        if args.command == "triage":
+            return run_triage_command(args)
         if args.command == "review":
             return run_review_command(args)
         if args.command == "verify" and args.template:

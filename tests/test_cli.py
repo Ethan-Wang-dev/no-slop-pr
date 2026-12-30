@@ -7,13 +7,16 @@ import datetime
 import io
 import json
 import os
+import pathlib
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.helpers import TempGitRepo, make_receipt
 
-from no_slop_pr.cli import build_parser, main
+from no_slop_pr import __version__
+from no_slop_pr.cli import SKILL_REL_FILES, build_parser, load_bundled_skill_files, main
 from no_slop_pr.verify import REQUIRED_RECEIPT_FIELDS
 
 
@@ -68,6 +71,86 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(code3, 0, err3)
             self.assertFalse(os.path.islink(hook_path))
             self.assertFalse(os.path.exists(target_outside))
+
+    def test_init_skill_and_agent_safe_install(self) -> None:
+        self.assertEqual(__version__, "0.3.0")
+        loaded = dict(load_bundled_skill_files())
+        self.assertEqual(set(loaded), set(SKILL_REL_FILES))
+        self.assertIn("name: no-slop-pr", loaded["SKILL.md"])
+
+        with TempGitRepo() as repo:
+            repo.write("README.md", "# Demo\n")
+            repo.commit("chore: init")
+
+            # Fresh install writes all 3 skill files without writing .no-slop-pr.yml
+            code, out, err = _run_cli(["init", "--repo", repo.root, "--skill"])
+            self.assertEqual(code, 0, err)
+            skill_root = os.path.join(repo.root, ".agents", "skills", "no-slop-pr")
+            self.assertFalse(os.path.exists(os.path.join(repo.root, ".no-slop-pr.yml")))
+            for rel in SKILL_REL_FILES:
+                self.assertTrue(os.path.isfile(os.path.join(skill_root, *rel.split("/"))))
+            self.assertIn("SKILL.md", out)
+
+            # Re-run without --force refuses overwrite
+            code2, _, err2 = _run_cli(["init", "--repo", repo.root, "--skill"])
+            self.assertEqual(code2, 1)
+            self.assertIn("Refusing to overwrite", err2)
+
+            # Broken symlink at SKILL.md must NOT be followed without --force
+            skill_md = os.path.join(skill_root, "SKILL.md")
+            os.unlink(skill_md)
+            target_outside = os.path.join(repo.external_dir, "should_not_exist.md")
+            os.symlink(target_outside, skill_md)
+            code3, _, err3 = _run_cli(["init", "--repo", repo.root, "--skill"])
+            self.assertEqual(code3, 1)
+            self.assertIn("Refusing to overwrite", err3)
+            self.assertFalse(os.path.exists(target_outside))
+
+            # With --force, broken symlink is unlinked and replaced safely (target untouched!)
+            code4, _, err4 = _run_cli(["init", "--repo", repo.root, "--skill", "--force"])
+            self.assertEqual(code4, 0, err4)
+            self.assertFalse(os.path.islink(skill_md))
+            self.assertFalse(os.path.exists(target_outside))
+
+            # Symlinked directory inside skill target is refused with exit 2
+            refs_dir = os.path.join(skill_root, "references")
+            for name in os.listdir(refs_dir):
+                os.unlink(os.path.join(refs_dir, name))
+            os.rmdir(refs_dir)
+            os.symlink(repo.external_dir, refs_dir)
+            code5, _, err5 = _run_cli(["init", "--repo", repo.root, "--skill", "--force"])
+            self.assertEqual(code5, 2)
+            self.assertIn("symlinked directory", err5)
+
+            # Relative path escaping repo root and --skill-dir without --skill exit 2
+            code6, _, err6 = _run_cli(["init", "--repo", repo.root, "--skill", "--skill-dir", "../escape"])
+            self.assertEqual((code6, "escapes repository root" in err6), (2, True))
+            code7, _, err7 = _run_cli(["init", "--repo", repo.root, "--skill-dir", "custom"])
+            self.assertEqual((code7, "--skill-dir requires --skill" in err7), (2, True))
+
+        # Absolute --skill-dir and --agent work even outside a git repository
+        with tempfile.TemporaryDirectory() as non_git:
+            abs_dir = os.path.join(non_git, "my-skill")
+            code_abs, _, err_abs = _run_cli(["init", "--repo", non_git, "--skill", "--skill-dir", abs_dir])
+            self.assertEqual(code_abs, 0, err_abs)
+            self.assertTrue(os.path.isfile(os.path.join(abs_dir, "SKILL.md")))
+
+            code_ag, out_ag, err_ag = _run_cli(["init", "--repo", non_git, "--agent"])
+            self.assertEqual(code_ag, 0, err_ag)
+            for token in ("no-slop-pr triage", "no-slop-pr check", "no-slop-pr review", "--mode maintainer"):
+                self.assertIn(token, out_ag)
+            self.assertFalse(os.path.exists(os.path.join(non_git, ".no-slop-pr.yml")))
+
+            # Packaged wheel resource lookup (`_skill_data`) takes precedence over source checkout
+            fake_pkg = pathlib.Path(non_git) / "wheel_pkg"
+            for rel in SKILL_REL_FILES:
+                target = fake_pkg / "_skill_data" / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"WHEEL:{rel}\n", encoding="utf-8")
+            with mock.patch("no_slop_pr.cli.resources.files", return_value=fake_pkg):
+                pkg_loaded = dict(load_bundled_skill_files())
+            self.assertEqual(pkg_loaded["SKILL.md"], "WHEEL:SKILL.md\n")
+            self.assertEqual(len(pkg_loaded), len(SKILL_REL_FILES))
 
     def test_check_and_verify_exit_codes_json_and_missing_draft(self) -> None:
         with TempGitRepo() as repo:

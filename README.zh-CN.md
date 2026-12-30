@@ -6,6 +6,8 @@
 
 **仓库维护者阻拦 AI slop PR，我们专门创造 no AI slop PR。**
 
+一套零依赖的 **Code CLI + Agent Skill** 工具箱，覆盖从 Bug 发现、写前筛选到最小修复、硬闸门与跨模型审查的完整流程。
+
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)
@@ -21,16 +23,25 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr 工作流程：AI 编码 Agent -> no-slop-pr check（零 Token 底线：测试与 sleep、密钥与泄露、diff 预算，不通过则本地修复）-> no-slop-pr review（Agent CLI：Claude、Codex 或 Gemini；4 项判断检查并生成绑定 HEAD 的回执，不通过则先修或放弃）-> 干净的 PR 推上 GitHub，等待审查与合入" src="assets/demo-light.svg" width="820">
+  <img alt="no-slop-pr 工作流程：01 发现与写前筛选（no-slop-pr triage 加 Agent Skill：只挖真 Bug、7 问止损门、可达性与分级，不过则在写代码前直接放弃）-> 02 最小修复与硬闸门（no-slop-pr check 零 Token 底线：diff 预算、测试与 sleep、密钥与泄露，不通过则本地修复）-> 03 跨模型审查（no-slop-pr review，Agent CLI：Claude、Codex 或 Gemini，4 项判断检查与绑定 HEAD 的回执，不通过则先修或放弃）-> PASS 干净的 PR，同时服务外部贡献者（上游 PR）与仓库维护者（自查 PR）" src="assets/demo-light.svg" width="860">
 </picture>
 
-<sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a> 获取完整参数、配置键、退出码与信任边界。</sub>
+<sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a> 获取完整参数、配置键、退出码与信任边界，或安装内置 <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>。</sub>
 
 </div>
 
+## 同时服务两类使用者
+
+同一套 **Code CLI + Agent Skill** 闭环，覆盖开源协作的两端：
+
+- **外部贡献者**：在写第一行代码前先用 `no-slop-pr triage --mode contributor` 毙掉拼凑或不可达的想法，按 Skill 写出最小源头修复和确定性测试，先过零 Token 硬闸门 `no-slop-pr check`，再跑跨模型 `no-slop-pr review` 后推上 GitHub。
+- **仓库维护者**：把同一套 Skill + CLI 跑在**自己的仓库**上（`no-slop-pr triage --mode maintainer`），主动挖出平时没注意到的真实 Bug——异步竞态、静默失败、状态与资源泄露、边界崩溃——并直接产出短小、随时可审的 PR。
+
 ## 快速开始
 
-需要 Python 3.10+（仅用标准库，零第三方运行时依赖）和 `PATH` 中的 `git`。`review` 还需要一个审查者：本机的 `claude`、`codex` 或 `gemini` CLI，你自己的命令，或者任何能粘贴提示词的聊天模型。
+需要 Python 3.10+（仅用标准库，零第三方运行时依赖）和 `PATH` 中的 `git`。`triage` 和 `review` 还会调用本机的 `claude`、`codex` 或 `gemini` CLI，或你自己的 `--cmd`，也可以用 `--print-prompt` 把提示词贴给任意模型。
+
+### 1. 安装 Code CLI
 
 ```sh
 # 用 uvx 直接运行（免安装）：下面任意命令前加上这段前缀
@@ -41,33 +52,60 @@ pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git
 
 # 可选：生成初始 .no-slop-pr.yml 并安装安全 pre-push 钩子
 no-slop-pr init --hook
+```
 
-# 1. 先跑零 Token 底线：这里不过的 diff 不会花掉任何 Agent Token
-no-slop-pr check
-no-slop-pr check --draft pr-body.md --json
+### 2. 安装 Agent Skill（支持 Claude Code、Codex、Gemini CLI、Cursor 等）
 
-# 2. 核心 Agent 审查（check 已经跑过，这里跳过）
+```sh
+# 用 skills CLI 直接从 GitHub 安装 skills/no-slop-pr/
+npx skills add Ethan-Wang-dev/no-slop-pr
+
+# 或直接从内置 Python 包离线安装到 .agents/skills/no-slop-pr/
+no-slop-pr init --skill
+
+# 打印可直接粘贴到 AGENTS.md / CLAUDE.md 的工作流指令块
+no-slop-pr init --agent
+```
+
+### 3. 跑完四段闭环
+
+```sh
+# 第 1 步（写代码前）：在开分支之前毙掉站不住脚或不可达的想法
+no-slop-pr triage --mode contributor --idea "cli.py:48 传入空环境变量时 parse_config 崩溃"
+# 维护者自查自己的仓库：
+no-slop-pr triage --mode maintainer --idea "runner.py:112 任务取消时临时锁文件未清理导致泄露"
+
+# 第 2 步（按 Skill 完成最小源头修复和确定性测试）-> 第 3 步（零 Token 硬底线）
+no-slop-pr check --base origin/main
+no-slop-pr check --base origin/main --draft pr-body.md --json
+
+# 第 4 步（跨模型审查；check 已经跑过，这里加 --skip-check）
 no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 ```
 
-本机没有审查 CLI？运行 `no-slop-pr review --print-prompt`，把提示词贴给任意模型即可。
+本机没有 Agent CLI？给 `triage` 或 `review` 加上 `--print-prompt`，把提示词贴给任意模型即可。
 
 | 命令 | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | `--author-model` 缺失或为占位值（在调用任何 Agent 前检查）、找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
+| `triage` | `GO`（策略护栏全部通过） | `ISSUE_FIRST`、`DROP`，或触发策略矛盾拦截 | 缺少/空想法、非法 `--issue-url`、找不到 CLI、超时、JSON 格式错误、`--cmd`/`--model` 不合法、筛选期间改动了文件、配置/git/参数错误 |
 | `check` / `verify` | `PASS` | 闸门 `FAIL` | CLI 参数、配置或 git 错误 |
+| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | `--author-model` 缺失或为占位值（在调用任何 Agent 前检查）、找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
 
-**信任边界：** 审查者返回的 JSON 由审查模型自行声明，没有密码学证明。`review` 是一道有力的判断过滤，`check` 是确定性的底线。
+**信任边界：** `triage` 和 `review` 返回的 JSON 由模型 CLI 自行声明，没有密码学证明。把它们当成严格的判断过滤器，把 `check` 当成确定性的底线。
 
 **或直接贴给你的 Coding Agent：**
 
 ```text
 先读：https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt
-在 push 或提 PR 之前：
-1. 先运行零 Token 硬闸门，不过关的 diff 不花任何 Agent Token：
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
+按四步流程执行：
+1. 写前筛选（开分支、改代码之前先跑；DROP / 零产出也是正常胜出）：
+     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr triage --mode contributor --idea "<Bug 假设与真实调用链>"
+   （自查自己的仓库时改为 --mode maintainer。）
+   DROP：直接停止，不开分支。ISSUE_FIRST：先开 Issue 讨论。GO：按最小方案写源头修复和确定性测试。
+2. 先运行零 Token 硬闸门，不过关的 diff 不花任何审查 Token：
+     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check --base origin/main
    所有报错都在代码、测试、commit 或 PR 草稿里修掉，然后重新运行。
-2. 运行 Agent 审查。把你自己的模型 id 传给 --author-model（必填：不传则 review
+3. 运行跨模型 Agent 审查。把你自己的模型 id 传给 --author-model（必填：不传则 review
    在调用任何 Agent 前以退出码 2 结束），让 review 选一个和你不同模型家族的审查 CLI。
    check 已经跑过，所以加 --skip-check：
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
@@ -99,30 +137,38 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 
 **`no-slop-pr` 改变了什么（按分工讲清楚）：**
 
-| 受益方 | 实际结果 |
+| 环节 / 角色 | 实际结果 |
 | --- | --- |
-| **PR 本身** | 靠 `check` 在 `git push` 前守住最小 diff、诚实测试和零泄露的硬底线 |
-| **维护者** | 队列更干净，少收罕见拼凑、过度设计和夹带私货的补丁 |
-| **提交者** | 靠 `review` 在提上 GitHub 前拦住冷门前提和过度设计；这套做法沉淀自 9 个开源仓（合计 657k★）的 [80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（2026-12-30 核验） |
+| **写代码前** | `triage` + Agent Skill 在动第一行代码前就毙掉拼凑、不可达或 `L3` 大改（返回 `DROP` 就是省时间） |
+| **PR 本身** | 靠 `check` 在 `git push` 前守住最小 diff、诚实测试和零泄露的零 Token 底线 |
+| **外部贡献者** | 靠 `review` 在提上 GitHub 前拦住冷门前提和过度设计；这套做法沉淀自 9 个开源仓（合计 657k★）的 [80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（2026-12-30 核验） |
+| **仓库维护者** | 外部队列更干净；还能用 `--mode maintainer` 自查自己的代码库，提前揪出没注意到的竞态、静默失败与资源泄露 |
 
-## 核心工作流：Agent 审查 + 硬闸门
+## 端到端工作流：Skill + CLI
 
-`review` 是核心判断引擎，`check` 是底线并且先跑：它零 Token，过不了客观规则的 diff 根本到不了 Agent。
+`no-slop-pr` 把内置 Agent Skill（`skills/no-slop-pr/`）和四个 CLI 命令（`triage`、`check`、`review`、`verify`）串成一条线。
 
-### 1. `no-slop-pr check` — 硬底线（零 Token，先跑）
+### 1. `no-slop-pr triage` + Agent Skill — 写前发现与 7 问止损门
+
+- **写前 7 问止损门**：依次核查真实用户痛点、必须同时成立的 AND 条件链（每步单独占一条列表项，禁止合并成一句长串）、主干 `HEAD` 上从最外层入口到故障点的调用链可达性、明确的用户可见影响、源头修复方向与分级（`L1` <=35 / `L2` 36-70 / `L3` >70 净增生产行或公共契约变更）、维护成本，以及最小修复与确定性测试方案。
+- **双模式**：`--mode contributor`（默认）按上游维护者审外部 PR 的标准把关；`--mode maintainer` 去掉外部 PR 沟通阻力，保留完全一致的可达性、真实影响与最小改动标准。
+- **代码级矛盾护栏**：即使模型嘴上给 `GO`，代码层仍会拦截 `UNREACHABLE_GO_CONTRADICTION`（`GO` 撞上 `unreachable`）、`COLD_PATH_PRECONDITIONS`（无 `--issue-url` 却超过 1 条冷门前提）和 `L3_REQUIRES_ISSUE_FIRST`（`L3` 必须先开 Issue），并对 `unverified` 发出 `CALLER_REACHABILITY_UNVERIFIED` 告警。
+- **只读保护**：运行前后拍 `git status` 快照，任何文件改动直接以 `2` 退出。
+- **内置 Skill 文档**：[SKILL.md](skills/no-slop-pr/SKILL.md)、[bug-discovery-and-triage.md](skills/no-slop-pr/references/bug-discovery-and-triage.md)（含维护者自查清单），以及 [minimal-fix-and-tests.md](skills/no-slop-pr/references/minimal-fix-and-tests.md)（写前不变量台账、6 项反向边界检查与诚实确定性测试规范）。
+
+### 2. `no-slop-pr check` — 硬底线（零 Token，在 `review` 之前跑）
 
 - **测试完整性**：弱化断言、新增跳过标记（运行时条件跳过只告警）、把测试重命名移出发现范围、别名 sleep。
 - **配置锁**：只从 `<base>` 读取规则，PR 里改 `.no-slop-pr.yml` 直接失败。
 - **泄露**：扫描 diff、提交说明与草稿里的密钥、本机主目录路径和 AI 尾注。
 - **Diff 预算**：约束 `prod`/`test` 改动规模，跳过锁文件与纯重命名。
 
-### 2. `no-slop-pr review` — Agent 判断（核心）
+### 3. `no-slop-pr review` — 跨模型 Agent 审查
 
 - **用你手上现成的审查者**：本机的 `claude`、`codex` 或 `gemini` CLI，或你自己的 `--cmd`，以非交互方式运行。`codex` 和 `claude` 带 CLI 层面的只读参数，所有适配器都要过运行前后的 `git status` 比对。`--agent auto` 选 `PATH` 里找到的第一个；传了 `--author-model` 时，优先选不同模型家族的 CLI。
 - **看到维护者能看到的上下文**：diff、完整提交说明（标题与正文），以及可选的 PR 描述（`--pr-body`）和关联 Issue（`--issue-url`）。
-- **也能贴到任何地方**：`--print-prompt` 打印审查提示词，交给你想用的任何审查者。
-- **查静态规则查不了的**：先列出触发 bug 所需的前提条件，确认真实调用方能否走到改动代码，再看回归风险、复杂度与真实用户影响、正确性 bug，最后是上面 4 类判断失误和测试是否诚实。审查者给出 `SHIP`、`FIX_FIRST` 或 `DROP`，每条 finding 附带修法。
-- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`；第 1 步已经跑过 `check` 时就加上它）。`--author-model` 必填：不传（或传 `unspecified` 这类占位值）时，`review` 在调用任何 Agent 前以 `2` 退出，不花 Token，除非传 `--allow-unspecified-author`。
+- **查静态规则查不了的**：前提条件提取（每步一条）、调用方可达性、回归风险、复杂度与真实用户影响、正确性 bug，以及 4 类判断失误与测试诚实度。审查者给出 `SHIP`、`FIX_FIRST` 或 `DROP`，每条 finding 附带修法。
+- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`）。`--author-model` 必填，除非显式传 `--allow-unspecified-author`。
 
 ### 底层：`no-slop-pr verify`
 
@@ -132,6 +178,45 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 no-slop-pr verify --template > /tmp/review-receipt.json
 no-slop-pr verify --receipt /tmp/review-receipt.json
 ```
+
+<details>
+<summary><code>triage</code> 参数、JSON 结构与策略护栏</summary>
+
+```text
+no-slop-pr triage [--idea TEXT | --idea-file FILE] [--mode contributor|maintainer]
+                  [--issue-url URL] [--agent auto|claude|codex|gemini|custom]
+                  [--cmd "CMD"] [--model M] [--timeout SEC]
+                  [--print-prompt] [--json] [--repo PATH] [--config PATH] [--no-config]
+```
+
+- 通过 `--idea`、`--idea-file` 或管道 stdin 传入待评估的 Bug 想法；同时传 `--idea` 和 `--idea-file`，或内容为空时，以 `2` 退出。
+- `--mode` 默认为 `contributor`；维护者自查自己的仓库时传 `--mode maintainer`。
+- 只读采集仓库内有长度上限的指引片段（`CONTRIBUTING.md`、`AGENTS.md`、`.github/pull_request_template.md`）以及当前分支和 `HEAD` 短 SHA，自动跳过指向仓库外部的软链。
+- 复用 `review` 的安全非 shell 适配器（`claude`、`codex`、`gemini`、`custom` 含 stdin 或 `{prompt_file}`），并强制执行运行前后 `git status --porcelain -z` 快照校验（任何改动 -> 退出码 `2`）。
+
+**triage 代理返回的严格 JSON 结构：**
+
+```json
+{
+  "verdict": "GO | ISSUE_FIRST | DROP",
+  "reviewer_model": "...",
+  "summary": "...",
+  "caller_reachability": "verified | unverified | unreachable",
+  "complexity_tier": "L1 | L2 | L3",
+  "niche_preconditions": ["<每条只写一个 AND 串联的非默认条件>"],
+  "risk_flags": ["synthetic_edge_case", "unreachable_path"],
+  "minimal_fix_plan": "...",
+  "evidence_refs": ["src/app.py:42 -> src/parser.py:18"]
+}
+```
+
+**代码级矛盾与策略护栏：**
+- `UNREACHABLE_GO_CONTRADICTION`（退出码 `1`）：`verdict == "GO"` 且 `caller_reachability == "unreachable"`。
+- `COLD_PATH_PRECONDITIONS`（退出码 `1`）：`verdict == "GO"` 且无合法 `--issue-url` 时，`len(niche_preconditions)` 超过 `verify.max_niche_preconditions_without_issue`（默认 `1`）。
+- `L3_REQUIRES_ISSUE_FIRST`（退出码 `1`）：`verdict == "GO"` 且 `complexity_tier == "L3"`。
+- `CALLER_REACHABILITY_UNVERIFIED`（非阻塞告警）：`caller_reachability == "unverified"` 时发出。
+
+</details>
 
 <details>
 <summary><code>review</code> 参数与审查者契约</summary>
@@ -153,13 +238,13 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 - `--model` 必须是非空、不含空白字符、不以 `-` 开头的模型 id。
 - `--out` 指定回执路径，落在工作树内或父目录不存在的路径，会在审查者运行前被拒绝。不传 `--out` 时，回执写到仓库外的临时文件；如果系统临时目录在仓库内，`review` 以 `2` 退出并要求传 `--out`。
 
-**各审查者的调用方式。** diff 永远不进 argv。
+**各审查者的调用方式。** 不可信内容永远不进 argv。
 
 | `--agent` | 调用方式 |
 | --- | --- |
 | `claude` | `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`，提示词走 stdin |
 | `codex` | `codex exec --sandbox read-only -`，提示词走 stdin |
-| `gemini` | `gemini -p` 加一句固定短指令，diff 走 stdin |
+| `gemini` | `gemini -p` 加一句固定短指令，提示词走 stdin |
 | `custom` | `--cmd` 用 `shlex` 切分（从不经过 shell），提示词走 stdin；用 `{prompt_file}` 时只写进临时文件 |
 
 `--cmd` 支持 `{prompt_file}` 占位符，例如 `--agent custom --cmd "mycli --prompt-file {prompt_file}"`。提示词会写入仓库外的私有临时文件，argv 片段里的占位符替换为该文件路径（不经过 shell），stdin 留空（提示词只在文件里），运行结束后删除该文件。
@@ -172,7 +257,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 **审查顺序。** 提示词要求审查者按以下顺序检查：
 
-1. 前提条件提取，无条件执行，即使倾向 `SHIP` 也要做：只针对改动所修的那一个最窄的 bug，`niche_preconditions` 只列必须同时成立的非默认开关、配置、状态、平台或多步操作序列。不把多处修复的 PR 里各自独立的 OR 场景拼成一张清单，也不列普通运行时事件（短暂锁竞争、网络抖动、正常重启）。
+1. 前提条件提取，无条件执行，即使倾向 `SHIP` 也要做：只针对改动所修的那一个最窄的 bug，`niche_preconditions` 只列必须同时成立的非默认开关、配置、状态、平台或多步操作序列，并把每条串联前提拆成单独数组项。不把多处修复的 PR 里各自独立的 OR 场景拼成一张清单，也不列普通运行时事件（短暂锁竞争、网络抖动、正常重启）。
 2. 调用方可达性：`verified`、`unverified` 或 `unreachable`。看不到调用方时，不得假定可达。
 3. 对用户现有配置的回归风险。
 4. 复杂度与真实用户影响是否相称。
@@ -229,7 +314,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 | `peakoss/anti-slop` | 维护者侧 GitHub Action | PR 提交后拦截低信噪比 PR（体积、模板、元数据、贡献者历史） |
 | `duriantaco/skylos` | 本地 CLI 与 PR 闸门 | 多语言 AST 扫描器，检查死代码、被删或被跳过的测试、安全漏洞、幻觉依赖包与密钥 |
 | `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent 规范手册 / TS Oxlint 规则 | 过滤泛泛的 AI 界面与文案（`miqdadbadjuber`），或低信噪比 TS/JS AST 模式（`dmmulroy`） |
-| **`no-slop-pr`** | **提交者侧 Agent 审查 + pre-push 闸门** | 通过本机 `claude` / `codex` / `gemini` CLI 做判断审查，生成绑定 `HEAD` 的回执；零依赖（仅 Python 标准库）静态底线覆盖 diff 预算、测试弱化、别名 sleep、泄露检测与基准分支配置锁定 |
+| **`no-slop-pr`** | **端到端 Code CLI + Agent Skill（贡献者与维护者通用）** | 写前 `triage`（7 问止损门 + 策略护栏）、内置 Bug 发现与最小修复 Agent Skill、零依赖静态底线（`check`），以及基于本机 `claude` / `codex` / `gemini` CLI 的跨模型 `review` 与绑定 `HEAD` 的回执 |
 
 ## 来源与真实自测
 
@@ -240,9 +325,9 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 ## 已知局限
 
-- 静态检查判断不了意图和必要性，所以才有 `review`。
-- 审查结果由审查模型自行声明，没有密码学证明。
-- 审查者也会出错：可能放过 slop，也可能误伤正常改动。早期真实试用中，Agent 审查者因为缺少上下文，给维护者最终关闭未合入的真实 PR 打过 `SHIP`。所以提示词现在强制先做前提条件提取和调用方可达性检查。审查只是辅助判断，不能当作保证。
+- 静态检查判断不了意图和必要性，所以才有 `triage` 和 `review`。
+- `triage` 和 `review` 的结果由模型 CLI 自行声明，没有密码学证明。
+- Agent 审查者也会出错：可能放过 slop，也可能误伤正常改动。早期真实试用中，Agent 审查者因为缺少上下文，给维护者最终关闭未合入的真实 PR 打过 `SHIP`。所以两套提示词现在都强制先拆出每条前提条件并核实调用方可达性。判断型 CLI 只是过滤层，不能当作保证。
 - 模型家族检查依赖声明的模型 id（`--author-model` 与审查者返回的 `reviewer_model`）。
 - `check` 有已知的静态盲区，下面逐条列出，并保留为测试用例。
 - 要求每个 diff 都改某个文档文件的仓库（例如测试登记 markdown），在 `oss-pr` 下会报 `UNALLOWED_DOC_CHANGES`。可以用 `checks.ignore_paths` 或 `budget.allow_doc_changes`。
@@ -313,6 +398,15 @@ verify:
 </details>
 
 <details>
+<summary>Agent Skill 与 <code>AGENTS.md</code> 接入</summary>
+
+- 直接通过 skills CLI 安装：`npx skills add Ethan-Wang-dev/no-slop-pr`
+- 或从内置 Python 包/源码安装：`no-slop-pr init --skill`（默认落到 `.agents/skills/no-slop-pr`，可用 `--skill-dir PATH` 指定目标路径）。不带 `--force` 时绝不覆盖已有文件或失效软链，并拒绝跟随软链目录或越出仓库根目录的相对路径。
+- 打印可直接粘贴到 `AGENTS.md` / `CLAUDE.md` 的工作流区块：`no-slop-pr init --agent`（可直接追加，例如 `no-slop-pr init --agent >> AGENTS.md`）。
+
+</details>
+
+<details>
 <summary>Pre-push 钩子</summary>
 
 运行 `no-slop-pr init --hook`，或把 [hooks/pre-push.example](hooks/pre-push.example) 复制到 `.git/hooks/pre-push`。`init` 不带 `--force` 时绝不覆盖已有文件或失效符号链接。`NO_SLOP_PR_SKIP=1` 只用于临时推 WIP 备份分支。
@@ -374,7 +468,7 @@ PYTHONPATH=src python3 eval/run_replay.py
 
 ## 路线图
 
-`v0.2.0` 已发布：`no-slop-pr review`，接入本机 Agent CLI 并生成绑定 `HEAD` 的回执。
+`v0.3.0` 已发布：`no-slop-pr triage`（写前 7 问止损门 + `--mode contributor|maintainer`）、内置开源 Agent Skill（`skills/no-slop-pr/`），以及 `no-slop-pr init --skill` / `--agent`。
 
 接下来：
 

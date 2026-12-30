@@ -172,7 +172,9 @@ class TestReview(unittest.TestCase):
     def test_prompt_requires_preconditions_reachability_and_correctness(self) -> None:
         flat = " ".join(REVIEW_PROMPT.split())
         for text in ("Preconditions (always, even when leaning SHIP): pick the single narrowest bug",
-                     "must ALL hold at the same time (AND-chained)", "Do not concatenate separate OR-scenarios",
+                     "must ALL hold at the same time (AND-chained)",
+                     "List each required chained condition as its own separate array item rather than collapsing multiple chained steps into one compound string.",
+                     "Do not concatenate separate OR-scenarios",
                      "do not list ordinary runtime events (transient lock contention, network hiccups, normal restarts)",
                      "Caller reachability:", "never assume reachability", '"caller_reachability": "verified" or "unverified" or "unreachable"',
                      "break an existing working user setup", "not worth the complexity", "report them as correctness_bug",

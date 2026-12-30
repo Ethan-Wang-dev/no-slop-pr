@@ -152,6 +152,22 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(pkg_loaded["SKILL.md"], "WHEEL:SKILL.md\n")
             self.assertEqual(len(pkg_loaded), len(SKILL_REL_FILES))
 
+    def test_init_write_oserror_exits_2_without_traceback(self) -> None:
+        real_open = open
+
+        def fail_on_write(path: object, mode: str = "r", *args: object, **kwargs: object) -> object:
+            if "w" in mode:
+                raise PermissionError("read-only filesystem")
+            return real_open(path, mode, *args, **kwargs)  # type: ignore[arg-type]
+
+        with tempfile.TemporaryDirectory() as non_git:
+            abs_dir = os.path.join(non_git, "ro-skill")
+            with mock.patch("builtins.open", side_effect=fail_on_write):
+                code, _, err = _run_cli(["init", "--repo", non_git, "--skill", "--skill-dir", abs_dir])
+            self.assertEqual(code, 2)
+            self.assertIn("Error: Unable to write", err)
+            self.assertNotIn("Traceback", err)
+
     def test_check_and_verify_exit_codes_json_and_missing_draft(self) -> None:
         with TempGitRepo() as repo:
             repo.write("src/app.py", "def f(): return 1\n")

@@ -287,13 +287,16 @@ def _cmd_init(args: argparse.Namespace) -> int:
         return 1
 
     for path, content, make_exec in targets:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if os.path.islink(path):
-            os.unlink(path)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        if make_exec:
-            os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.islink(path):
+                os.unlink(path)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            if make_exec:
+                os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        except OSError as exc:
+            raise ConfigError(f"Unable to write {path}: {exc}") from exc
         print(f"Wrote {path}")
 
     if args.agent:

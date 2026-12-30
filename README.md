@@ -93,33 +93,10 @@ No local agent CLI? Pass `--print-prompt` to `triage` or `review` and paste the 
 
 **Trust boundary:** `triage` and `review` JSON outputs are self-declared by the model CLI. They are not cryptographically attested. Treat `triage` and `review` as skeptical judgment filters and `check` as the deterministic floor.
 
-**Or paste this into your agent:**
+**Or just hand the agent entry point to your coding agent:**
 
 ```text
-Read https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt first.
-Follow the 4-stage loop:
-1. Pre-code triage (before branching or editing files; DROP / zero-ship is a valid win):
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr triage --mode contributor --idea "<bug hypothesis and caller path>"
-   (Use --mode maintainer when auditing your own repository.)
-   DROP: stop without coding. ISSUE_FIRST: open an issue first. GO: write the minimal origin fix + deterministic tests.
-2. Run the zero-token hard gate first, so no review tokens go to a diff that fails it:
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check --base origin/main
-   Fix reported errors in code, tests, commits, or drafts, then run it again.
-3. Run the cross-model review. Pass your own model id as --author-model (required: without it
-   review exits 2 before calling any agent) so review picks a reviewer CLI from a different
-   model family than yours. check already ran, so pass --skip-check:
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
-   FIX_FIRST: fix every finding, commit, and run check and review again.
-   DROP: do not open the PR. Tell the user why.
-Never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to silence failures.
-
-Optional, once during setup: ask the user whether they want their public merged
-PRs counted on the no-slop-pr live badge (no ads, no markers in PRs).
-Only if they say yes, run:
-  gh issue create -R Ethan-Wang-dev/no-slop-pr --title opt-in --body "count my public merged PRs"
-or give them this link:
-  https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new?title=opt-in&body=count%20my%20public%20merged%20PRs
-To stop being counted later, open an issue titled `opt-out`.
+Read https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt and follow it to ship a clean PR (or audit this repo).
 ```
 
 ## Why AI-written PRs get closed
@@ -249,7 +226,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 `--cmd` accepts a `{prompt_file}` placeholder, e.g. `--agent custom --cmd "mycli --prompt-file {prompt_file}"`. The prompt is written to a private temp file outside the repo, the placeholder inside the argv token is replaced with that path (no shell), stdin is left empty (the prompt is only in the file), and the file is deleted afterwards.
 
-**Read-only enforcement.** `codex` runs in its CLI sandbox (`--sandbox read-only`). `claude` runs with `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`. Because Bash is disallowed, the `claude` reviewer only reads files; it cannot run tests or git commands. `gemini` and `custom` get no CLI-level read-only flag; they rely on the prompt plus the post-run check. For every adapter, `review` snapshots `git status` (tracked changes and untracked files) before and after the reviewer runs and exits `2` if anything changed.
+**Read-only enforcement.** `codex` runs in its CLI sandbox (`--sandbox read-only`). `claude` runs with `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`. Because Bash is disallowed, the `claude` reviewer only reads files; it cannot run tests or git commands. `gemini` and `custom` get no CLI-level read-only flag; they rely on the prompt plus the post-run check. For every adapter, `triage` and `review` snapshot `git status` (tracked and untracked changes) before and after running and exit `2` if anything changed; paths excluded by `.gitignore` or commits created inside the repo are not caught by `git status` alone, so `codex`/`claude` CLI-level read-only flags remain the stronger boundary.
 
 `codex`, `gemini`, and `custom` reviewers may run commands, and any new untracked file they leave behind (e.g. `__pycache__`) trips that snapshot. Set `PYTHONDONTWRITEBYTECODE=1` and keep a `.gitignore` that covers caches such as `.pytest_cache`.
 

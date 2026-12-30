@@ -93,33 +93,10 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 
 **信任边界：** `triage` 和 `review` 返回的 JSON 由模型 CLI 自行声明，没有密码学证明。把它们当成严格的判断过滤器，把 `check` 当成确定性的底线。
 
-**或直接贴给你的 Coding Agent：**
+**或直接把 Agent 专用入口丢给你的 Coding Agent：**
 
 ```text
-先读：https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt
-按四步流程执行：
-1. 写前筛选（开分支、改代码之前先跑；DROP / 零产出也是正常胜出）：
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr triage --mode contributor --idea "<Bug 假设与真实调用链>"
-   （自查自己的仓库时改为 --mode maintainer。）
-   DROP：直接停止，不开分支。ISSUE_FIRST：先开 Issue 讨论。GO：按最小方案写源头修复和确定性测试。
-2. 先运行零 Token 硬闸门，不过关的 diff 不花任何审查 Token：
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check --base origin/main
-   所有报错都在代码、测试、commit 或 PR 草稿里修掉，然后重新运行。
-3. 运行跨模型 Agent 审查。把你自己的模型 id 传给 --author-model（必填：不传则 review
-   在调用任何 Agent 前以退出码 2 结束），让 review 选一个和你不同模型家族的审查 CLI。
-   check 已经跑过，所以加 --skip-check：
-     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
-   FIX_FIRST：逐条修掉 findings，提交后重新运行 check 和 review。
-   DROP：不要提这个 PR，并告诉用户原因。
-禁止为了消音去改 `.no-slop-pr.yml`、加 `--no-config` 或设置 `NO_SLOP_PR_SKIP=1`。
-
-可选，仅在初次配置时问一次：问用户是否愿意把自己公开且已合入的 PR
-计入 no-slop-pr 的实时徽章（没有广告，PR 里不加任何标记）。
-只有用户同意时才运行：
-  gh issue create -R Ethan-Wang-dev/no-slop-pr --title opt-in --body "count my public merged PRs"
-或者把这个链接给用户：
-  https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new?title=opt-in&body=count%20my%20public%20merged%20PRs
-以后想退出，提一个标题为 `opt-out` 的 Issue 即可。
+读取 https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt 并按里面的流程找真 Bug、提干净 PR（或自查本仓库）。
 ```
 
 ## 为什么 AI 提的 PR 会被关掉
@@ -249,7 +226,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 `--cmd` 支持 `{prompt_file}` 占位符，例如 `--agent custom --cmd "mycli --prompt-file {prompt_file}"`。提示词会写入仓库外的私有临时文件，argv 片段里的占位符替换为该文件路径（不经过 shell），stdin 留空（提示词只在文件里），运行结束后删除该文件。
 
-**只读如何保证。** `codex` 跑在自身 CLI 沙箱里（`--sandbox read-only`）。`claude` 带 `--permission-mode plan`、`--no-session-persistence` 和 `--disallowedTools Edit,Write,NotebookEdit,Bash`。由于禁用了 Bash，`claude` 审查者只能读文件，跑不了测试和 git 命令。`gemini` 和 `custom` 没有 CLI 层面的只读参数，只靠提示词加运行后检查。对所有适配器，`review` 都会在审查者运行前后各拍一次 `git status` 快照（已跟踪改动和未跟踪文件），有任何变化就以 `2` 退出。
+**只读如何保证。** `codex` 跑在自身 CLI 沙箱里（`--sandbox read-only`）。`claude` 带 `--permission-mode plan`、`--no-session-persistence` 和 `--disallowedTools Edit,Write,NotebookEdit,Bash`。由于禁用了 Bash，`claude` 审查者只能读文件，跑不了测试和 git 命令。`gemini` 和 `custom` 没有 CLI 层面的只读参数，只靠提示词加运行后检查。对所有适配器，`triage` 和 `review` 都会在运行前后各拍一次 `git status` 快照（检测已跟踪和未跟踪变更），有任何变化就以 `2` 退出；被 `.gitignore` 忽略的路径或在仓库内新产生的提交不会被 `git status` 单独捕获，因此 `codex`/`claude` 的 CLI 级只读参数仍是更强的边界。
 
 `codex`、`gemini` 和 `custom` 审查者可以执行命令，它们留下的任何新未跟踪文件（例如 `__pycache__`）都会触发这次快照比对。建议设置 `PYTHONDONTWRITEBYTECODE=1`，并在 `.gitignore` 里覆盖 `.pytest_cache` 等缓存目录。
 

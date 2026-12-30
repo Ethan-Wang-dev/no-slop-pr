@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import os
 import subprocess
 
@@ -181,3 +182,35 @@ def is_tracked_file(repo: str, file_path: str) -> bool:
     except ValueError:
         return False
     return run_git(repo, ["ls-files", "--error-unmatch", "--", os.path.relpath(real_file, real_repo)])[0] == 0
+
+
+def is_inside_repo(repo_root: str, path: str) -> bool:
+    try:
+        return os.path.commonpath([repo_root, path]) == repo_root
+    except ValueError:
+        return False
+
+
+def worktree_snapshot(repo_root: str) -> dict[str, str]:
+    """Map each `git status` entry (tracked changes + untracked files) to a hash of the file's current bytes."""
+    rc, out, err = run_git(repo_root, ["status", "--porcelain", "-z", "--untracked-files=all"])
+    if rc != 0:
+        raise GitError(f"Unable to inspect git status: {err.strip()}")
+    snap: dict[str, str] = {}
+    tokens = iter(out.split("\x00"))
+    for entry in tokens:
+        if len(entry) < 4:
+            continue
+        if "R" in entry[:2] or "C" in entry[:2]:
+            next(tokens, None)  # `-z` rename/copy: the old path follows as its own token
+        try:
+            with open(os.path.join(repo_root, entry[3:]), "rb") as fh:
+                snap[entry] = hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            snap[entry] = ""
+    return snap
+
+
+def diff_worktree_snapshots(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """Return sorted `git status` entries that changed, appeared, or disappeared between snapshots."""
+    return sorted({k for k in after if before.get(k) != after[k]} | (before.keys() - after.keys()))

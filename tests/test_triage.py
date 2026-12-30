@@ -7,18 +7,15 @@ import io
 import json
 import os
 import shlex
-import shutil
-import stat
 import sys
-import tempfile
 import unittest
 from typing import Any
 from unittest import mock
 
-from tests.helpers import TempGitRepo
+from tests.helpers import FakeAgentBin, TempGitRepo
 
 from no_slop_pr.cli import build_parser, main
-from no_slop_pr.triage import TRIAGE_GEMINI_INSTRUCTION, TRIAGE_PROMPT
+from no_slop_pr.prompts import TRIAGE_GEMINI_INSTRUCTION, TRIAGE_PROMPT
 
 
 def _triage_json(**overrides: Any) -> str:
@@ -51,31 +48,11 @@ class TestTriage(unittest.TestCase):
         self.repo.write("AGENTS.md", "Run unit tests before opening PRs.\n")
         self.repo.write(".github/pull_request_template.md", "## Summary\nDescribe root cause.\n")
         self.sha = self.repo.commit("chore: init")
-        tmp = tempfile.TemporaryDirectory(prefix="no-slop-pr-triage-bin-")
-        self.addCleanup(tmp.cleanup)
-        self.bin = tmp.name
-        os.symlink(shutil.which("git") or "git", os.path.join(self.bin, "git"))
-        env = mock.patch.dict(os.environ, {"PATH": self.bin})
-        env.start()
-        self.addCleanup(env.stop)
-
-    def stub(self, name: str, stdout: str, *, code: int = 0, pre: str = "", stderr: str = "stub stderr\n") -> str:
-        path, log = os.path.join(self.bin, name), os.path.join(self.bin, f"{name}.log")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(
-                f"#!{sys.executable}\nimport json, sys\n{pre}data = sys.stdin.read()\n"
-                f"with open({log!r}, 'w') as fh:\n    json.dump({{'argv': sys.argv[1:], 'stdin': data}}, fh)\n"
-                f"sys.stderr.write({stderr!r})\nsys.stdout.write({stdout!r})\nsys.exit({code})\n"
-            )
-        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
-        return path
-
-    def log(self, name: str) -> dict[str, Any] | None:
-        path = os.path.join(self.bin, f"{name}.log")
-        if not os.path.exists(path):
-            return None
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        self.agents = FakeAgentBin(prefix="no-slop-pr-triage-bin-")
+        self.addCleanup(self.agents.close)
+        self.bin = self.agents.path
+        self.stub = self.agents.stub
+        self.log = self.agents.log
 
     def triage(self, *extra: str, stdin_text: str | None = None, tty: bool = False) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()

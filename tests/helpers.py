@@ -5,10 +5,13 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 from typing import Any
+from unittest import mock
 
 SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
 if SRC_DIR not in sys.path:
@@ -92,3 +95,36 @@ def make_receipt(head_sha: str, **overrides: Any) -> dict[str, Any]:
     }
     receipt.update(overrides)
     return receipt
+
+
+class FakeAgentBin:
+    """Isolated temporary PATH directory containing `git` and executable stub agent CLIs."""
+
+    def __init__(self, prefix: str = "no-slop-pr-bin-") -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix=prefix)
+        self.path = self._tmp.name
+        os.symlink(shutil.which("git") or "git", os.path.join(self.path, "git"))
+        self._env = mock.patch.dict(os.environ, {"PATH": self.path})
+        self._env.start()
+
+    def close(self) -> None:
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def stub(self, name: str, stdout: str, *, code: int = 0, pre: str = "", stderr: str = "stub stderr\n") -> str:
+        path, log_path = os.path.join(self.path, name), os.path.join(self.path, f"{name}.log")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(
+                f"#!{sys.executable}\nimport json, sys\n{pre}data = sys.stdin.read()\n"
+                f"with open({log_path!r}, 'w') as fh:\n    json.dump({{'argv': sys.argv[1:], 'stdin': data}}, fh)\n"
+                f"sys.stderr.write({stderr!r})\nsys.stdout.write({stdout!r})\nsys.exit({code})\n"
+            )
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        return path
+
+    def log(self, name: str) -> dict[str, Any] | None:
+        log_path = os.path.join(self.path, f"{name}.log")
+        if not os.path.exists(log_path):
+            return None
+        with open(log_path, encoding="utf-8") as fh:
+            return json.load(fh)

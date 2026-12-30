@@ -1,0 +1,63 @@
+"""CLI handlers for deterministic gate subcommands (`no-slop-pr check` and `verify`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from no_slop_pr.checks import run_check
+from no_slop_pr.config import ConfigError, load_config
+from no_slop_pr.formatting import format_result_human
+from no_slop_pr.git_ops import GitError, detect_base_ref, get_repo_root
+from no_slop_pr.models import CheckResult, VerifyResult
+from no_slop_pr.verify import receipt_template, verify_receipt
+
+
+def _validate_drafts(draft_paths: list[str]) -> None:
+    for dp in draft_paths:
+        if not os.path.isfile(dp):
+            raise ConfigError(f"Draft file not found: {dp}")
+        if not os.access(dp, os.R_OK):
+            raise ConfigError(f"Draft file is not readable: {dp}")
+
+
+def _run_gate(args: argparse.Namespace) -> int:
+    if args.command == "verify" and args.template:
+        print(json.dumps(receipt_template(), indent=2))
+        return 0
+    if args.command == "verify" and not args.receipt:
+        print("Error: --receipt <path> is required (or pass --template)", file=sys.stderr)
+        return 2
+
+    _validate_drafts(args.draft)
+    repo_root = get_repo_root(args.repo)
+    base_ref = detect_base_ref(repo_root, args.base)
+    cfg = load_config(repo_root, base_ref=base_ref, config_path=args.config, profile_override=args.profile, no_config=args.no_config)
+    explicit_cfg = bool(args.config)
+    common = dict(base_ref=base_ref, draft_paths=args.draft, fake_timers=args.fake_timers, allow_dirty=args.allow_dirty, explicit_config=explicit_cfg)
+
+    res: CheckResult | VerifyResult = (
+        run_check(repo_root, cfg, head_ref=args.head, **common)
+        if args.command == "check"
+        else verify_receipt(repo_root, args.receipt, cfg, pr_author=args.author, skip_check=args.skip_check, **common)
+    )
+    print(json.dumps(res.to_dict(), indent=2) if args.json else format_result_human(args.command, res))
+    return 0 if res.passed else 1
+
+
+def run_check_command(args: argparse.Namespace) -> int:
+    try:
+        return _run_gate(args)
+    except (ConfigError, GitError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+
+def run_verify_command(args: argparse.Namespace) -> int:
+    try:
+        return _run_gate(args)
+    except (ConfigError, GitError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2

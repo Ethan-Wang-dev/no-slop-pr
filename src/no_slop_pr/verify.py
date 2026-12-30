@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import datetime
 import json
 import os
 import re
 from typing import Any
 
-from no_slop_pr.checks import CheckResult, Finding, GateResult, err, run_check, warn
+from no_slop_pr.checks import run_check
 from no_slop_pr.config import Config
 from no_slop_pr.git_ops import is_tracked_file, resolve_head_ref
+from no_slop_pr.models import CheckResult, Finding, GateResult, VerifyResult, err, warn
 
 VALID_VERDICTS = ("SHIP", "FIX", "DROP")
 REQUIRED_RECEIPT_FIELDS = frozenset(
@@ -116,29 +116,6 @@ def _evaluate_issue_link(
     if author.lower().lstrip("@") in disallowed:
         return False, None, f"existing_issue_author ({author!r}) is not a third-party reporter"
     return True, None, None
-
-
-@dataclass
-class VerifyResult(GateResult):
-    receipt_path: str = ""
-    check_result: CheckResult | None = None
-    verdict_in_receipt: str | None = None
-    author_model: str | None = None
-    reviewer_model: str | None = None
-    niche_preconditions_count: int | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            **self._base_dict(),
-            "receipt_path": self.receipt_path,
-            "receipt_verdict": self.verdict_in_receipt,
-            "author_model": self.author_model,
-            "reviewer_model": self.reviewer_model,
-            "niche_preconditions_count": self.niche_preconditions_count,
-        }
-        if self.check_result is not None:
-            payload["check"] = self.check_result.to_dict()
-        return payload
 
 
 def verify_receipt(

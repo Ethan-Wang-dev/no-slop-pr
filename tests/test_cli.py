@@ -16,7 +16,8 @@ from unittest import mock
 from tests.helpers import TempGitRepo, make_receipt
 
 from no_slop_pr import __version__
-from no_slop_pr.cli import SKILL_REL_FILES, build_parser, load_bundled_skill_files, main
+from no_slop_pr.cli import build_parser, main
+from no_slop_pr.commands.init import SKILL_REL_FILES, load_bundled_skill_files
 from no_slop_pr.verify import REQUIRED_RECEIPT_FIELDS
 
 
@@ -147,7 +148,7 @@ class TestCLI(unittest.TestCase):
                 target = fake_pkg / "_skill_data" / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(f"WHEEL:{rel}\n", encoding="utf-8")
-            with mock.patch("no_slop_pr.cli.resources.files", return_value=fake_pkg):
+            with mock.patch("no_slop_pr.commands.init.resources.files", return_value=fake_pkg):
                 pkg_loaded = dict(load_bundled_skill_files())
             self.assertEqual(pkg_loaded["SKILL.md"], "WHEEL:SKILL.md\n")
             self.assertEqual(len(pkg_loaded), len(SKILL_REL_FILES))

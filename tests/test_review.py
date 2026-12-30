@@ -7,18 +7,16 @@ import io
 import json
 import os
 import shlex
-import shutil
-import stat
-import sys
 import tempfile
 import unittest
 from typing import Any
 from unittest import mock
 
-from tests.helpers import TempGitRepo
+from tests.helpers import FakeAgentBin, TempGitRepo
 
 from no_slop_pr.cli import main
-from no_slop_pr.review import AUTHOR_MODEL_ERROR, GEMINI_INSTRUCTION, MAX_PR_BODY_CHARS, REVIEW_PROMPT, WAIVER_NOTE, parse_agent_output
+from no_slop_pr.commands.review import AUTHOR_MODEL_ERROR, MAX_PR_BODY_CHARS, WAIVER_NOTE, parse_agent_output
+from no_slop_pr.prompts import GEMINI_INSTRUCTION, REVIEW_PROMPT
 
 DIFF_MARKER = "(v or '').strip()"
 AUTHOR = ("--author-model", "gpt-5")
@@ -45,31 +43,11 @@ class TestReview(unittest.TestCase):
         self.repo.write("src/svc.py", "def parse(v): return (v or '').strip()\n")
         self.repo.write("tests/test_svc.py", "def test_p():\n    assert parse(' a ') == 'a'\n    assert parse(None) == ''\n")
         self.sha = self.repo.commit("fix: handle None\n\nCallers pass None when the optional field is absent.")
-        tmp = tempfile.TemporaryDirectory(prefix="no-slop-pr-bin-")
-        self.addCleanup(tmp.cleanup)
-        self.bin = tmp.name
-        os.symlink(shutil.which("git") or "git", os.path.join(self.bin, "git"))
-        env = mock.patch.dict(os.environ, {"PATH": self.bin})
-        env.start()
-        self.addCleanup(env.stop)
-
-    def stub(self, name: str, stdout: str, *, code: int = 0, pre: str = "", stderr: str = "stub stderr\n") -> str:
-        path, log = os.path.join(self.bin, name), os.path.join(self.bin, f"{name}.log")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(
-                f"#!{sys.executable}\nimport json, sys\n{pre}data = sys.stdin.read()\n"
-                f"with open({log!r}, 'w') as fh:\n    json.dump({{'argv': sys.argv[1:], 'stdin': data}}, fh)\n"
-                f"sys.stderr.write({stderr!r})\nsys.stdout.write({stdout!r})\nsys.exit({code})\n"
-            )
-        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
-        return path
-
-    def log(self, name: str) -> dict[str, Any] | None:
-        path = os.path.join(self.bin, f"{name}.log")
-        if not os.path.exists(path):
-            return None
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        self.agents = FakeAgentBin(prefix="no-slop-pr-bin-")
+        self.addCleanup(self.agents.close)
+        self.bin = self.agents.path
+        self.stub = self.agents.stub
+        self.log = self.agents.log
 
     def review(self, *extra: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()

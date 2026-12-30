@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 import fnmatch
 import os
 import re
-from typing import Any
 
 from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, Config, ConfigError
 from no_slop_pr.git_ops import (
@@ -20,17 +19,19 @@ from no_slop_pr.git_ops import (
     read_file_at_ref,
     resolve_head_ref,
 )
+from no_slop_pr.models import CheckResult, DiffMetrics, Finding, GateResult, err, warn
 
 # ---------------------------------------------------------------------------
 # File classification (excludes lockfiles & CI workflows from prod line budget)
 # ---------------------------------------------------------------------------
 
-_LOCKFILES = frozenset(
+LOCKFILES = frozenset(
     {
         "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "cargo.lock",
         "go.sum", "poetry.lock", "gemfile.lock", "composer.lock", "bun.lock", "bun.lockb",
     }
 )
+_LOCKFILES = LOCKFILES
 _CI_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$", re.IGNORECASE)
 _DOC_EXT_RE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 _DOC_DIR_RE = re.compile(r"(?:^|/)docs?/", re.IGNORECASE)
@@ -42,7 +43,7 @@ def classify_file(path: str) -> str:
     """Classify a path as `'test'`, `'doc'`, `'meta'` (lockfiles/CI), or `'prod'`."""
     norm = path.replace("\\", "/")
     base = os.path.basename(norm).lower()
-    if base in _LOCKFILES or _CI_WORKFLOW_RE.match(norm):
+    if base in LOCKFILES or _CI_WORKFLOW_RE.match(norm):
         return "meta"
     if _TEST_FILE_RE.search(norm):
         return "test"
@@ -244,108 +245,6 @@ _AI_TRAILER_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "AI attribution footer",
     ),
 )
-
-
-# ---------------------------------------------------------------------------
-# Shared result types & compact finding helpers
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Finding:
-    code: str
-    severity: str
-    message: str
-    file: str | None = None
-    line: int | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        d: dict[str, Any] = {"code": self.code, "severity": self.severity, "message": self.message}
-        if self.file is not None:
-            d["file"] = self.file
-        if self.line is not None:
-            d["line"] = self.line
-        return d
-
-
-def err(findings: list[Finding], code: str, message: str, file: str | None = None, line: int | None = None) -> None:
-    findings.append(Finding(code, "error", message, file, line))
-
-
-def warn(findings: list[Finding], code: str, message: str, file: str | None = None, line: int | None = None) -> None:
-    findings.append(Finding(code, "warning", message, file, line))
-
-
-@dataclass
-class DiffMetrics:
-    prod_files: list[str] = field(default_factory=list)
-    test_files: list[str] = field(default_factory=list)
-    doc_files: list[str] = field(default_factory=list)
-    binary_files: list[str] = field(default_factory=list)
-    prod_added: int = 0
-    prod_deleted: int = 0
-    test_added: int = 0
-    test_deleted: int = 0
-    doc_added: int = 0
-    doc_deleted: int = 0
-
-    @property
-    def prod_net(self) -> int:
-        return self.prod_added - self.prod_deleted
-
-    @property
-    def test_net(self) -> int:
-        return self.test_added - self.test_deleted
-
-    def to_dict(self) -> dict[str, Any]:
-        raw = asdict(self)
-        return {**{k: len(v) if isinstance(v, list) else v for k, v in raw.items()}, "prod_net": self.prod_net, "test_net": self.test_net}
-
-
-@dataclass
-class GateResult:
-    profile: str
-    branch: str
-    head_sha: str
-    findings: list[Finding] = field(default_factory=list)
-
-    @property
-    def errors(self) -> list[Finding]:
-        return [f for f in self.findings if f.severity == "error"]
-
-    @property
-    def warnings(self) -> list[Finding]:
-        return [f for f in self.findings if f.severity == "warning"]
-
-    @property
-    def passed(self) -> bool:
-        return not self.errors
-
-    def _base_dict(self) -> dict[str, Any]:
-        return {
-            "verdict": "PASS" if self.passed else "FAIL",
-            "profile": self.profile,
-            "branch": self.branch,
-            "head_sha": self.head_sha,
-            "error_count": len(self.errors),
-            "warning_count": len(self.warnings),
-            "findings": [f.to_dict() for f in self.findings],
-        }
-
-
-@dataclass
-class CheckResult(GateResult):
-    base_ref: str = ""
-    metrics: DiffMetrics = field(default_factory=DiffMetrics)
-    draft_files_checked: list[str] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            **self._base_dict(),
-            "base_ref": self.base_ref,
-            "metrics": self.metrics.to_dict(),
-            "draft_files_checked": self.draft_files_checked,
-        }
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,14 @@
+#!/usr/bin/env sh
+# Example git pre-push hook for no-slop-pr.
+# Copy to .git/hooks/pre-push and `chmod +x .git/hooks/pre-push`,
+# or run `no-slop-pr init --hook`.
+set -eu
+
+if command -v no-slop-pr >/dev/null 2>&1; then
+  exec no-slop-pr check
+elif command -v python3 >/dev/null 2>&1; then
+  exec python3 -m no_slop_pr check
+else
+  echo "no-slop-pr: neither 'no-slop-pr' nor 'python3' found in PATH" >&2
+  exit 2
+fi

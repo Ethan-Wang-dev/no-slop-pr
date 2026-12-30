@@ -1,18 +1,24 @@
-# Example configuration for no-slop-pr (planned v0.1 schema)
+# Example configuration for no-slop-pr (v0.1 schema)
+# Supported YAML subset: flat keys, 2-level sections, inline/block lists, scalars, `#` comments.
 profile: oss-pr # oss-pr | internal-dev
 
 budget:
   max_prod_net_lines: 35
+  max_prod_added_lines: 65
   max_test_net_lines: 90
+  max_test_added_lines: 130
   allow_doc_changes: false
+  require_prod_files: true
 
 checks:
   block_weakened_tests: true
   block_flaky_sleep_in_tests: true
+  block_secrets_and_paths: true
   block_ai_trailers: true
   extra_blocked_patterns: []
 
 verify:
   require_distinct_reviewer_model: true
+  normalize_model_family: false
   max_receipt_age_hours: 6
   max_niche_preconditions_without_issue: 1

@@ -241,16 +241,21 @@ def _check_out_path(repo_root: str, out: str | None) -> str | None:
 
 def _worktree_snapshot(repo_root: str) -> dict[str, str]:
     """Map each `git status` entry (tracked changes + untracked files) to a hash of the file's current bytes."""
-    rc, out, err = run_git(repo_root, ["status", "--porcelain", "--untracked-files=all"])
+    rc, out, err = run_git(repo_root, ["status", "--porcelain", "-z", "--untracked-files=all"])
     if rc != 0:
         raise GitError(f"Unable to inspect git status: {err.strip()}")
-    snap = {}
-    for line in out.splitlines():
+    snap: dict[str, str] = {}
+    tokens = iter(out.split("\x00"))
+    for entry in tokens:
+        if len(entry) < 4:
+            continue
+        if "R" in entry[:2] or "C" in entry[:2]:
+            next(tokens, None)  # `-z` rename/copy: the old path follows as its own token
         try:
-            with open(os.path.join(repo_root, line[3:].split(" -> ")[-1]), "rb") as fh:
-                snap[line] = hashlib.sha256(fh.read()).hexdigest()
+            with open(os.path.join(repo_root, entry[3:]), "rb") as fh:
+                snap[entry] = hashlib.sha256(fh.read()).hexdigest()
         except OSError:
-            snap[line] = ""
+            snap[entry] = ""
     return snap
 
 

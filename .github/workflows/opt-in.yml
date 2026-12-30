@@ -51,7 +51,7 @@ jobs:
       issues: write
     # Per-issue group: GitHub keeps only one pending run per concurrency group,
     # so sharing a group with stats.yml (or across issues) could cancel queued
-    # opt-in runs. Push races are handled by the pull --rebase retry below.
+    # opt-in runs. Push races are handled by the fetch/reset/re-apply retry below.
     concurrency:
       group: opt-in-${{ github.event.issue.number }}
       cancel-in-progress: false
@@ -63,38 +63,40 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Update opt-in list
+      - name: Update, commit and push opt-in list
         id: edit
         env:
           ACTION: ${{ needs.parse.outputs.action }}
           ISSUE_LOGIN: ${{ github.event.issue.user.login }}
-        run: |
-          case "$ACTION" in
-            opt-in) result="$(python3 scripts/update_stats.py --opt-in="$ISSUE_LOGIN")" ;;
-            opt-out) result="$(python3 scripts/update_stats.py --opt-out="$ISSUE_LOGIN")" ;;
-            *) echo "Unexpected action." >&2; exit 1 ;;
-          esac
-          case "$result" in
-            changed|unchanged) echo "result=$result" >> "$GITHUB_OUTPUT" ;;
-            *) echo "Unexpected script output." >&2; exit 1 ;;
-          esac
-
-      - name: Commit and push opt-in list
-        if: steps.edit.outputs.result == 'changed'
-        env:
-          ACTION: ${{ needs.parse.outputs.action }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+        # Each attempt re-applies the edit on top of the latest branch, so a
+        # concurrent opt-in run can never cause a merge conflict. If another run
+        # already applied the same change, the retry reports `unchanged`.
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add stats/opt-in.yml
-          git commit -m "chore(stats): $ACTION via issue #$ISSUE_NUMBER"
           for attempt in 1 2 3; do
-            if git push; then
+            if [ "$attempt" -gt 1 ]; then
+              git fetch origin "$GITHUB_REF_NAME"
+              git reset --hard "origin/$GITHUB_REF_NAME"
+            fi
+            case "$ACTION" in
+              opt-in) result="$(python3 scripts/update_stats.py --opt-in="$ISSUE_LOGIN")" ;;
+              opt-out) result="$(python3 scripts/update_stats.py --opt-out="$ISSUE_LOGIN")" ;;
+              *) echo "Unexpected action." >&2; exit 1 ;;
+            esac
+            case "$result" in
+              unchanged) echo "result=unchanged" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              changed) ;;
+              *) echo "Unexpected script output." >&2; exit 1 ;;
+            esac
+            git add stats/opt-in.yml
+            git commit -m "chore(stats): $ACTION via issue #$ISSUE_NUMBER"
+            if git push origin "HEAD:$GITHUB_REF_NAME"; then
+              echo "result=changed" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            echo "Push attempt $attempt failed; rebasing on the latest branch." >&2
-            git pull --rebase origin "$GITHUB_REF_NAME"
+            echo "Push attempt $attempt failed; retrying on the latest branch." >&2
           done
           echo "Could not push opt-in list after 3 attempts." >&2
           exit 1

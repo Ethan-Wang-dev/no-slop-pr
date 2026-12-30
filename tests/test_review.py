@@ -231,6 +231,13 @@ class TestReview(unittest.TestCase):
                 self.assertIn(expected, err)
                 self.repo.git("checkout", "--", "src/svc.py")
 
+    def test_agent_edit_to_untracked_file_with_quoted_name_exit_2(self) -> None:
+        path = self.repo.write('notes/my "draft" file.txt', "v1\n")  # git status quotes this name without -z
+        self.stub("gemini", _verdict(), pre=f"open({path!r}, 'a').write('v2')\n")
+        code, out, err = self.review("--agent", "gemini", "--skip-check", "--author-model", "gpt-5")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn('notes/my "draft" file.txt', err)
+
     def test_receipt_location_checked_before_agent_runs(self) -> None:
         self.stub("gemini", _verdict())
         with mock.patch.object(tempfile, "tempdir", self.repo.root):

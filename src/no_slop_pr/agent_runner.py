@@ -14,11 +14,10 @@ import tempfile
 from typing import Any, Callable, Sequence
 
 from no_slop_pr.git_ops import diff_worktree_snapshots, is_inside_repo, worktree_snapshot
-from no_slop_pr.models import AgentError
+from no_slop_pr.models import TRUST_NOTE, AgentError
 from no_slop_pr.prompts import GEMINI_INSTRUCTION
 from no_slop_pr.verify import extract_model_family
 
-TRUST_NOTE = "External CLI output is self-declared by the reviewer model, not cryptographically attested."
 PROMPT_FILE_TOKEN = "{prompt_file}"
 
 _FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)

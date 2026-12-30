@@ -25,8 +25,6 @@ def load_hook_template() -> str:
     try:
         node = resources.files("no_slop_pr").joinpath("_hook_data", "pre-push.example")
         if node.is_file():
-            if isinstance(node, os.PathLike) and os.path.islink(os.fspath(node)):
-                raise ConfigError("Refusing to follow symlinked pre-push hook template")
             return node.read_text(encoding="utf-8")
     except (OSError, ModuleNotFoundError, AttributeError, TypeError):
         pass
@@ -47,25 +45,14 @@ def _collect_traversable_md(root: Any) -> list[tuple[str, str]]:
     """Recursively collect `*.md` files under a resource `Traversable` in deterministic sorted order."""
     if not root.is_dir():
         return []
-    real_root = os.path.realpath(os.fspath(root)) if isinstance(root, os.PathLike) else None
-    if real_root is not None and os.path.islink(os.fspath(root)):
-        raise ConfigError("Refusing to follow symlinked bundled skill directory")
-
     found: list[tuple[str, str]] = []
 
     def _walk(node: Any, prefix: str) -> None:
-        children = sorted(node.iterdir(), key=lambda c: c.name)
-        for child in children:
+        for child in sorted(node.iterdir(), key=lambda c: c.name):
             name = child.name
             if name.startswith(".") or name == "__pycache__":
                 continue
             rel = f"{prefix}/{name}" if prefix else name
-            if isinstance(child, os.PathLike):
-                child_fs = os.fspath(child)
-                if os.path.islink(child_fs):
-                    raise ConfigError(f"Refusing to follow symlink in bundled skill source: {rel}")
-                if real_root is not None and not is_inside_repo(real_root, os.path.realpath(child_fs)):
-                    raise ConfigError(f"Bundled skill path escapes package root: {rel}")
             if child.is_dir():
                 _walk(child, rel)
             elif child.is_file() and name.endswith(".md"):
@@ -210,7 +197,7 @@ def _run_init(args: argparse.Namespace) -> int:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             if os.path.islink(path):
                 os.unlink(path)
-            with open(path, "w", encoding="utf-8") as fh:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(content)
             if make_exec:
                 os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

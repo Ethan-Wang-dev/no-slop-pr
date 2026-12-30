@@ -13,6 +13,7 @@ from unittest import mock
 
 import tests.helpers  # noqa: F401 - ensures src/ is on sys.path
 
+from no_slop_pr.checks import classify_file
 from no_slop_pr.commands import init as init_mod
 from no_slop_pr.config import ConfigError
 
@@ -177,6 +178,15 @@ class TestArchitectureFitness(unittest.TestCase):
         self.assertEqual(violations, [], f"Layer boundary violations: {violations}")
         self.assertNotIn("no_slop_pr.commands.review", self.graph["no_slop_pr.commands.triage"])
         self.assertNotIn("no_slop_pr.commands.triage", self.graph["no_slop_pr.commands.review"])
+        self.assertNotIn("no_slop_pr.agent_runner", self.graph["no_slop_pr.formatting"])
+
+    def test_all_src_modules_classify_as_prod(self) -> None:
+        misclassified = [
+            (rel, kind)
+            for py_file in sorted(SRC_PKG_ROOT.rglob("*.py"))
+            if (kind := classify_file(rel := py_file.relative_to(REPO_ROOT).as_posix())) != "prod"
+        ]
+        self.assertEqual(misclassified, [], f"Production modules misclassified by classify_file: {misclassified}")
 
     def test_zero_third_party_imports(self) -> None:
         allowed = set(sys.stdlib_module_names) | {"__future__", "no_slop_pr"}
@@ -229,19 +239,33 @@ class TestSingleSourcePackaging(unittest.TestCase):
                 self.assertEqual([rel for rel, _ in wheel_loaded], sorted(canonical_skills))
                 self.assertEqual({rel: body.encode("utf-8") for rel, body in wheel_loaded}, canonical_skills)
 
-    def test_dynamic_skill_loader_refuses_symlinks_in_source(self) -> None:
+    def test_dynamic_skill_loader_refuses_symlinks_in_source_and_allows_wheel_symlinks(self) -> None:
         with tempfile.TemporaryDirectory(prefix="no-slop-pr-sym-") as tmp:
             root = pathlib.Path(tmp)
             outside = root / "outside.md"
-            outside.write_text("# secret\n", encoding="utf-8")
-            pkg_root = root / "no_slop_pr"
-            skill_dir = pkg_root / "_skill_data"
-            skill_dir.mkdir(parents=True)
-            (skill_dir / "SKILL.md").write_text("# skill\n", encoding="utf-8")
-            os.symlink(outside, skill_dir / "escape.md")
+            outside.write_text("# external\n", encoding="utf-8")
+
+            # Source checkout loader must refuse symlinks (both files and dirs)
+            src_skill = root / "src_skill"
+            src_skill.mkdir()
+            (src_skill / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+            os.symlink(outside, src_skill / "escape.md")
+            with self.assertRaises(ConfigError):
+                init_mod._collect_source_md(str(src_skill))
+
+            # Installed wheel package data must allow symlink-mode installs (e.g. uv cache symlinks)
+            pkg_root = root / "wheel_pkg" / "no_slop_pr"
+            wheel_skill = pkg_root / "_skill_data"
+            wheel_hook = pkg_root / "_hook_data"
+            wheel_skill.mkdir(parents=True)
+            wheel_hook.mkdir(parents=True)
+            outside_hook = root / "outside-hook"
+            outside_hook.write_text("#!/usr/bin/env sh\nexit 0\n", encoding="utf-8")
+            os.symlink(outside, wheel_skill / "SKILL.md")
+            os.symlink(outside_hook, wheel_hook / "pre-push.example")
             with mock.patch("no_slop_pr.commands.init.resources.files", return_value=pkg_root):
-                with self.assertRaises(ConfigError):
-                    init_mod.load_bundled_skill_files()
+                self.assertEqual(init_mod.load_bundled_skill_files(), [("SKILL.md", "# external\n")])
+                self.assertEqual(init_mod.load_hook_template(), "#!/usr/bin/env sh\nexit 0\n")
 
 
 if __name__ == "__main__":

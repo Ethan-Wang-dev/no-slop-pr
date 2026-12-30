@@ -17,7 +17,6 @@ LOCKFILES = frozenset(
         "go.sum", "poetry.lock", "gemfile.lock", "composer.lock", "bun.lock", "bun.lockb",
     }
 )
-_LOCKFILES = LOCKFILES
 _CI_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$", re.IGNORECASE)
 _DOC_EXT_RE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 _DOC_DIR_RE = re.compile(r"(?:^|/)docs?/", re.IGNORECASE)
@@ -48,9 +47,6 @@ def is_ignored(path: str, ignore_paths: tuple[str, ...]) -> bool:
         fnmatch.fnmatch(norm, p.replace("\\", "/")) or norm.startswith(p.replace("\\", "/").rstrip("/") + "/")
         for p in ignore_paths
     )
-
-
-_is_ignored = is_ignored
 
 
 def renamed_out_of_tests(old_path: str, new_path: str) -> bool:

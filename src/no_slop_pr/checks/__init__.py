@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from no_slop_pr.checks.diff import (
     LOCKFILES,
-    _LOCKFILES,
-    _is_ignored,
     DiffHunk,
     DiffLine,
     FileDiff,

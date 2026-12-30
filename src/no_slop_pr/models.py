@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+TRUST_NOTE = "External CLI output is self-declared by the reviewer model, not cryptographically attested."
+
 
 class AgentError(RuntimeError):
     """Raised when an external agent CLI command cannot produce a trustworthy verdict (exit 2)."""

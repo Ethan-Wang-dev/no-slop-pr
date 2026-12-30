@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from no_slop_pr.agent_runner import TRUST_NOTE
-from no_slop_pr.models import CheckResult, Finding, VerifyResult
+from no_slop_pr.models import TRUST_NOTE, CheckResult, Finding, VerifyResult
 
 
 def _format_finding(prefix: str, f: Finding) -> str:

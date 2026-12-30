@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from no_slop_pr.checks.diff import classify_file, is_ignored, parse_unified_diff, renamed_out_of_tests
-from no_slop_pr.checks.test_hygiene import check_flaky_sleeps, check_weakened_tests
+from no_slop_pr.checks.hygiene import check_flaky_sleeps, check_weakened_tests
 from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, Config, ConfigError
 from no_slop_pr.git_ops import (
     detect_base_ref,

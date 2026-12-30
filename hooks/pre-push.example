@@ -1,8 +1,32 @@
 #!/usr/bin/env sh
 # Example git pre-push hook for no-slop-pr.
-# Copy to .git/hooks/pre-push and `chmod +x .git/hooks/pre-push`,
-# or run `no-slop-pr init --hook`.
+# Copy to .git/hooks/pre-push (`chmod +x`) or run `no-slop-pr init --hook`.
+# Set NO_SLOP_PR_SKIP=1 to bypass WIP backup pushes to a personal fork.
 set -eu
+
+[ "${NO_SLOP_PR_SKIP:-0}" = "1" ] && exit 0
+
+HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+SHOULD_CHECK=0
+
+while read -r local_ref local_sha _remote_ref _remote_sha; do
+  [ -z "${local_sha:-}" ] && continue
+  # Skip branch/tag deletions (SHA-1 and SHA-256 zero OIDs) and tag pushes.
+  case "$local_sha" in
+    0000000000000000000000000000000000000000|0000000000000000000000000000000000000000000000000000000000000000)
+      continue ;;
+  esac
+  case "$local_ref" in
+    refs/tags/*) continue ;;
+  esac
+  if [ "$local_sha" = "$HEAD_SHA" ]; then
+    SHOULD_CHECK=1
+  else
+    echo "no-slop-pr: skipping non-HEAD ref $local_ref ($local_sha)" >&2
+  fi
+done
+
+[ "$SHOULD_CHECK" = "0" ] && exit 0
 
 if command -v no-slop-pr >/dev/null 2>&1; then
   exec no-slop-pr check

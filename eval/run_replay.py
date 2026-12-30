@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Run the anonymized historical replay evaluation on real temporary git repos.
+"""Run synthetic static rule regressions, receipt checks, clean controls, and known misses.
+
+Each case asserts exact expected error and warning codes against real temporary git repos.
+This is a synthetic regression & contract suite — not a real-world detection-rate benchmark.
 
 Usage:
   python3 eval/run_replay.py
@@ -18,172 +21,120 @@ from typing import Any
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC_DIR = os.path.join(REPO_ROOT, "src")
-if SRC_DIR not in sys.path:
-    sys.path.insert(0, SRC_DIR)
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
+for p in (SRC_DIR, REPO_ROOT):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
-from eval.cases import FIXED_NOW, REPLAY_CASES, EvalRepo, ReplayCase
+from eval.cases import EVAL_CASES, FIXED_NOW, EvalCase, EvalRepo
 from no_slop_pr.checks import run_check
-from no_slop_pr.config import profile_defaults
+from no_slop_pr.config import load_config
+from no_slop_pr.git_ops import detect_base_ref
 from no_slop_pr.verify import verify_receipt
 
 
 @dataclass(frozen=True)
-class CaseOutcome:
+class CaseResult:
     case_id: str
-    kind: str
-    profile: str
+    suite: str
     summary: str
-    check_passed: bool
-    verify_passed: bool
-    expected_check_pass: bool
-    expected_verify_pass: bool
-    check_codes: tuple[str, ...]
-    verify_codes: tuple[str, ...]
+    actual_errors: tuple[str, ...]
+    actual_warnings: tuple[str, ...]
+    expected_errors: tuple[str, ...]
+    expected_warnings: tuple[str, ...]
 
     @property
-    def matched_expectation(self) -> bool:
+    def matched(self) -> bool:
         return (
-            self.check_passed == self.expected_check_pass
-            and self.verify_passed == self.expected_verify_pass
+            set(self.actual_errors) == set(self.expected_errors)
+            and set(self.actual_warnings) == set(self.expected_warnings)
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "case_id": self.case_id,
-            "kind": self.kind,
-            "profile": self.profile,
+            "suite": self.suite,
             "summary": self.summary,
-            "check_passed": self.check_passed,
-            "verify_passed": self.verify_passed,
-            "expected_check_pass": self.expected_check_pass,
-            "expected_verify_pass": self.expected_verify_pass,
-            "matched_expectation": self.matched_expectation,
-            "check_codes": list(self.check_codes),
-            "verify_codes": list(self.verify_codes),
+            "matched": self.matched,
+            "actual_errors": list(self.actual_errors),
+            "expected_errors": list(self.expected_errors),
+            "actual_warnings": list(self.actual_warnings),
+            "expected_warnings": list(self.expected_warnings),
         }
 
 
-EXPLICIT_BLIND_SPOTS: tuple[str, ...] = (
-    "Static `check` cannot judge premise validity, cold multi-precondition rarity, "
-    "over-engineering within line budgets, or unasked public-contract shifts (requires `verify`).",
-    "`verify` enforces receipt integrity (HEAD SHA, freshness, distinct model, cold-path cap, "
-    "evidence presence), but cannot stop a rubber-stamping reviewer who writes `SHIP` without inspecting code.",
-    "Diff-level test checks catch deleted assertions, `.skip`/`.only`, and naive truthiness downgrades, "
-    "but cannot semantically prove that a rewritten assertion preserves equal behavioral coverage.",
-    "Runtime correctness, subtle concurrency races, and upstream maintainer taste remain outside static gating.",
-)
-
-
-def run_single_case(case: ReplayCase) -> CaseOutcome:
+def run_case(case: EvalCase) -> CaseResult:
     with tempfile.TemporaryDirectory(prefix=f"no-slop-eval-{case.case_id}-") as tmp:
         repo = EvalRepo(tmp)
-        prepared = case.builder(repo)
-        cfg = profile_defaults(case.profile)
+        prep = case.builder(repo)
+        base_ref = detect_base_ref(repo.root)
+        cfg = load_config(repo.root, base_ref=base_ref, profile_override=case.profile)
 
-        chk = run_check(
-            repo.root,
-            cfg,
-            draft_paths=list(prepared.draft_paths),
-        )
-        ver = verify_receipt(
-            repo.root,
-            prepared.receipt_path,
-            cfg,
-            draft_paths=list(prepared.draft_paths),
-            pr_author=prepared.pr_author,
-            now_override=FIXED_NOW,
-        )
-        return CaseOutcome(
+        if case.suite in ("receipt", "clean") and prep.receipt_path:
+            res = verify_receipt(
+                repo.root,
+                prep.receipt_path,
+                cfg,
+                base_ref=base_ref,
+                draft_paths=list(prep.draft_paths),
+                pr_author=prep.pr_author,
+                now_override=FIXED_NOW,
+            )
+        else:
+            res = run_check(repo.root, cfg, base_ref=base_ref, draft_paths=list(prep.draft_paths))
+
+        return CaseResult(
             case_id=case.case_id,
-            kind=case.kind,
-            profile=case.profile,
+            suite=case.suite,
             summary=case.summary,
-            check_passed=chk.passed,
-            verify_passed=ver.passed,
-            expected_check_pass=case.expected_check_pass,
-            expected_verify_pass=case.expected_verify_pass,
-            check_codes=tuple(sorted({f.code for f in chk.errors})),
-            verify_codes=tuple(sorted({f.code for f in ver.errors})),
+            actual_errors=tuple(sorted({f.code for f in res.errors})),
+            actual_warnings=tuple(sorted({f.code for f in res.warnings})),
+            expected_errors=tuple(sorted(case.expected_errors)),
+            expected_warnings=tuple(sorted(case.expected_warnings)),
         )
 
 
 def run_all() -> dict[str, Any]:
-    outcomes = [run_single_case(case) for case in REPLAY_CASES]
-    failures = [o for o in outcomes if o.kind == "failure"]
-    goods = [o for o in outcomes if o.kind == "good"]
-
-    caught_check_only = sum(1 for o in failures if not o.check_passed)
-    caught_verify_only = sum(1 for o in failures if o.check_passed and not o.verify_passed)
-    caught_total = sum(1 for o in failures if not o.verify_passed)
-    missed_total = len(failures) - caught_total
-
-    fp_check_only = sum(1 for o in goods if not o.check_passed)
-    fp_verify = sum(1 for o in goods if not o.verify_passed)
-    mismatches = [o.case_id for o in outcomes if not o.matched_expectation]
+    results = [run_case(c) for c in EVAL_CASES]
+    by_suite: dict[str, list[CaseResult]] = {s: [] for s in ("static", "receipt", "clean", "known_miss")}
+    for r in results:
+        by_suite[r.suite].append(r)
 
     return {
-        "total_cases": len(outcomes),
-        "failure_cases": len(failures),
-        "good_cases": len(goods),
-        "caught_by_check_alone": caught_check_only,
-        "caught_only_with_verify": caught_verify_only,
-        "caught_by_check_and_verify": caught_total,
-        "missed_failures": missed_total,
-        "false_positives_check_only": fp_check_only,
-        "false_positives_check_and_verify": fp_verify,
-        "expectation_mismatches": mismatches,
-        "blind_spots": list(EXPLICIT_BLIND_SPOTS),
-        "cases": [o.to_dict() for o in outcomes],
+        "total_cases": len(results),
+        "suites": {
+            s: {"total": len(items), "matched": sum(1 for x in items if x.matched)}
+            for s, items in by_suite.items()
+        },
+        "clean_false_positives": sum(1 for x in by_suite["clean"] if x.actual_errors),
+        "mismatches": [r.case_id for r in results if not r.matched],
+        "cases": [r.to_dict() for r in results],
     }
 
 
 def _print_human(report: dict[str, Any]) -> None:
-    print("no-slop-pr Historical Replay Eval (real temp git repos)")
-    print("=" * 96)
-    print(f"{'CASE ID':<52} {'KIND':<8} {'CHECK':<8} {'VERIFY':<8} CODES")
-    print("-" * 96)
+    print("no-slop-pr Synthetic Regression, Receipt & Known-Miss Suite (real temp git repos)")
+    print("=" * 98)
+    print(f"{'CASE ID':<42} {'SUITE':<11} {'STATUS':<7} ACTUAL CODES")
+    print("-" * 98)
     for c in report["cases"]:
-        chk_lbl = "PASS" if c["check_passed"] else "BLOCK"
-        ver_lbl = "PASS" if c["verify_passed"] else "BLOCK"
-        codes = ", ".join(c["verify_codes"]) if c["verify_codes"] else "-"
-        flag = "" if c["matched_expectation"] else " [UNEXPECTED]"
-        print(f"{c['case_id']:<52} {c['kind']:<8} {chk_lbl:<8} {ver_lbl:<8} {codes}{flag}")
+        status = "OK" if c["matched"] else "FAIL"
+        codes = list(c["actual_errors"]) + [f"WARN:{w}" for w in c["actual_warnings"]]
+        label = ", ".join(codes) if codes else "PASS (0 errors)"
+        print(f"{c['case_id']:<42} {c['suite']:<11} {status:<7} {label}")
 
-    f_n = report["failure_cases"]
-    g_n = report["good_cases"]
-    print("\nSummary Matrix")
-    print("-" * 96)
-    print(
-        f"  Failure cases caught by `check` alone:         "
-        f"{report['caught_by_check_alone']}/{f_n} ({100.0 * report['caught_by_check_alone'] / f_n:.1f}%)"
-    )
-    print(
-        f"  Failure cases requiring `check + verify`:      "
-        f"{report['caught_only_with_verify']}/{f_n} ({100.0 * report['caught_only_with_verify'] / f_n:.1f}%)"
-    )
-    print(
-        f"  Failure cases caught total (`check + verify`): "
-        f"{report['caught_by_check_and_verify']}/{f_n} ({100.0 * report['caught_by_check_and_verify'] / f_n:.1f}%)"
-    )
-    print(
-        f"  False positives on good controls (`check`):    "
-        f"{report['false_positives_check_only']}/{g_n}"
-    )
-    print(
-        f"  False positives on good controls (`verify`):   "
-        f"{report['false_positives_check_and_verify']}/{g_n}"
-    )
-
-    print("\nExplicit Blind Spots (What `no-slop-pr` Cannot Prove Statically)")
-    print("-" * 88)
-    for idx, spot in enumerate(report["blind_spots"], start=1):
-        print(f"  {idx}. {spot}")
+    s = report["suites"]
+    print("\nSuite Summary (exact error & warning code assertions)")
+    print("-" * 98)
+    print(f"  Static rule regressions (synthetic):  {s['static']['matched']}/{s['static']['total']} exact matches")
+    print(f"  Receipt checker policy suite:         {s['receipt']['matched']}/{s['receipt']['total']} exact matches")
+    print(f"  Clean control fixtures:               {s['clean']['matched']}/{s['clean']['total']} exact matches ({report['clean_false_positives']} false positives)")
+    print(f"  Explicit known misses (expected PASS): {s['known_miss']['matched']}/{s['known_miss']['total']} documented blind spots")
+    print("\nNote: Synthetic fixtures written alongside the rules verify regression & receipt contracts;")
+    print("they are not an empirical detection-rate measurement on unseen external PRs.")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run no-slop-pr historical replay evaluation")
+    parser = argparse.ArgumentParser(description="Run no-slop-pr synthetic eval & known-miss suite")
     parser.add_argument("--json", action="store_true", help="Output JSON report")
     args = parser.parse_args()
 
@@ -192,15 +143,8 @@ def main() -> int:
         print(json.dumps(report, indent=2))
     else:
         _print_human(report)
-
-    if report["expectation_mismatches"]:
-        print(
-            f"\nERROR: expectation mismatches: {report['expectation_mismatches']}",
-            file=sys.stderr,
-        )
-        return 1
-    if report["false_positives_check_and_verify"] > 0:
-        print("\nERROR: non-zero false positives on good controls", file=sys.stderr)
+    if report["mismatches"]:
+        print(f"\nERROR: exact-code mismatches: {report['mismatches']}", file=sys.stderr)
         return 1
     return 0
 

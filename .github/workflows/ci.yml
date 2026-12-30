@@ -26,7 +26,7 @@ jobs:
           PYTHONPATH: src
         run: python3 -m unittest discover -s tests -v
 
-      - name: Run historical replay benchmark
+      - name: Run synthetic regression & receipt suite
         env:
           PYTHONPATH: src
         run: python3 eval/run_replay.py

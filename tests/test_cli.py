@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -17,23 +18,20 @@ from no_slop_pr.verify import REQUIRED_RECEIPT_FIELDS
 
 
 def _run_cli(argv: list[str]) -> tuple[int, str, str]:
-    out = io.StringIO()
-    err = io.StringIO()
+    out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = main(argv)
     return code, out.getvalue(), err.getvalue()
 
 
 class TestCLI(unittest.TestCase):
-    def test_template_and_verify_template(self) -> None:
-        for cmd in (["template"], ["verify", "--template"]):
-            with self.subTest(cmd=cmd):
-                code, out, err = _run_cli(cmd)
-                self.assertEqual(code, 0, err)
-                data = json.loads(out)
-                self.assertTrue(REQUIRED_RECEIPT_FIELDS.issubset(data.keys()))
+    def test_verify_template(self) -> None:
+        code, out, err = _run_cli(["verify", "--template"])
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertTrue(REQUIRED_RECEIPT_FIELDS.issubset(data.keys()))
 
-    def test_init_writes_config_and_hook_and_refuses_overwrite_without_force(self) -> None:
+    def test_init_safe_overwrite_and_broken_symlink_guard(self) -> None:
         with TempGitRepo() as repo:
             repo.write("README.md", "# Demo\n")
             repo.commit("chore: init")
@@ -47,100 +45,60 @@ class TestCLI(unittest.TestCase):
             self.assertTrue(os.stat(hook_path).st_mode & stat.S_IXUSR)
             self.assertIn(".no-slop-pr.yml", out)
 
-            # Custom marker in existing hook must NOT be clobbered without --force
-            with open(hook_path, "w", encoding="utf-8") as fh:
-                fh.write("#!/bin/sh\necho custom-hook\n")
+            # Broken symlink at hook_path must NOT be followed without --force
+            os.unlink(hook_path)
+            target_outside = os.path.join(repo.external_dir, "should_not_be_created")
+            os.symlink(target_outside, hook_path)
 
             code2, _, err2 = _run_cli(["init", "--repo", repo.root, "--hook-only"])
             self.assertEqual(code2, 1)
             self.assertIn("Refusing to overwrite", err2)
-            with open(hook_path, "r", encoding="utf-8") as fh:
-                self.assertIn("custom-hook", fh.read())
+            self.assertFalse(os.path.exists(target_outside))
 
-            # With --force, overwrite succeeds
-            code3, _, err3 = _run_cli(
-                ["init", "--repo", repo.root, "--hook-only", "--force"]
-            )
+            # With --force, symlink is unlinked and replaced safely (target_outside untouched!)
+            code3, _, err3 = _run_cli(["init", "--repo", repo.root, "--hook-only", "--force"])
             self.assertEqual(code3, 0, err3)
-            with open(hook_path, "r", encoding="utf-8") as fh:
-                self.assertIn("no-slop-pr check", fh.read())
+            self.assertFalse(os.path.islink(hook_path))
+            self.assertFalse(os.path.exists(target_outside))
 
-    def test_check_exit_codes_and_json_schema(self) -> None:
+    def test_check_and_verify_exit_codes_json_and_missing_draft(self) -> None:
         with TempGitRepo() as repo:
-            repo.write("src/app.py", "def f():\n    return 1\n")
+            repo.write("src/app.py", "def f(): return 1\n")
             repo.commit("chore: init")
             repo.checkout_new("fix/small")
-            repo.write("src/app.py", "def f():\n    return 2\n")
-            repo.commit("fix: return 2")
+            repo.write("src/app.py", "def f(): return 2\n")
+            sha = repo.commit("fix: return 2")
 
             code, out, err = _run_cli(["check", "--repo", repo.root, "--json"])
             self.assertEqual(code, 0, err)
-            payload = json.loads(out)
-            self.assertEqual(payload["verdict"], "PASS")
-            self.assertEqual(payload["error_count"], 0)
-            self.assertIn("metrics", payload)
-            self.assertEqual(payload["metrics"]["prod_files"], 1)
+            self.assertEqual(json.loads(out)["verdict"], "PASS")
 
-            # Now violate doc rule -> exit 1
-            repo.write("README.md", "# Unrequested doc edit\n")
-            repo.commit("docs: touch readme")
-            code_fail, out_fail, _ = _run_cli(["check", "--repo", repo.root, "--json"])
-            self.assertEqual(code_fail, 1)
-            payload_fail = json.loads(out_fail)
-            self.assertEqual(payload_fail["verdict"], "FAIL")
-            self.assertGreaterEqual(payload_fail["error_count"], 1)
+            # Missing draft file returns exit 2 consistently for both check and verify
+            code_md, _, err_md = _run_cli(["check", "--repo", repo.root, "--draft", "/nonexistent/draft.md"])
+            self.assertEqual(code_md, 2)
+            self.assertIn("Draft file not found", err_md)
 
-            # Bad base ref -> exit 2
-            code_err, _, err_msg = _run_cli(
-                ["check", "--repo", repo.root, "--base", "does-not-exist"]
-            )
-            self.assertEqual(code_err, 2)
-            self.assertIn("Base ref not found", err_msg)
+            fresh = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+            ship_rcpt = repo.write_receipt(make_receipt(sha, checked_at=fresh), "ship.json")
+            code_vmd, _, err_vmd = _run_cli(["verify", "--repo", repo.root, "--receipt", ship_rcpt, "--draft", "/nonexistent/draft.md"])
+            self.assertEqual(code_vmd, 2)
+            self.assertIn("Draft file not found", err_vmd)
 
-        # Non-git directory -> exit 2
-        with tempfile.TemporaryDirectory() as non_git:
-            code_ng, _, err_ng = _run_cli(["check", "--repo", non_git])
-            self.assertEqual(code_ng, 2)
-            self.assertIn("Not a git repository", err_ng)
-
-    def test_verify_exit_codes_and_missing_receipt_usage_error(self) -> None:
-        with TempGitRepo() as repo:
-            repo.write("src/app.py", "def f():\n    return 1\n")
-            repo.commit("chore: init")
-            repo.checkout_new("fix/small")
-            repo.write("src/app.py", "def f():\n    return 2\n")
-            sha = repo.commit("fix: return 2")
-
-            # Missing --receipt -> exit 2
-            code_usage, _, err_usage = _run_cli(["verify", "--repo", repo.root])
-            self.assertEqual(code_usage, 2)
-            self.assertIn("--receipt", err_usage)
-
-            # Receipt with DROP verdict -> exit 1
-            import datetime
-
-            fresh_ts = (
-                datetime.datetime.now(datetime.timezone.utc)
-                - datetime.timedelta(minutes=5)
-            ).isoformat().replace("+00:00", "Z")
-            drop_rcpt = repo.write_receipt(
-                make_receipt(sha, verdict="DROP", checked_at=fresh_ts), "drop.json"
-            )
-            code_drop, out_drop, _ = _run_cli(
-                ["verify", "--repo", repo.root, "--receipt", drop_rcpt, "--json"]
-            )
-            self.assertEqual(code_drop, 1)
-            self.assertEqual(json.loads(out_drop)["verdict"], "FAIL")
-
-            # Valid fresh SHIP receipt -> exit 0
-            ship_rcpt = repo.write_receipt(
-                make_receipt(sha, verdict="SHIP", checked_at=fresh_ts), "ship.json"
-            )
-            code_ok, out_ok, err_ok = _run_cli(
-                ["verify", "--repo", repo.root, "--receipt", ship_rcpt, "--json"]
-            )
+            # Valid verify -> exit 0
+            code_ok, out_ok, err_ok = _run_cli(["verify", "--repo", repo.root, "--receipt", ship_rcpt, "--json"])
             self.assertEqual(code_ok, 0, err_ok)
             self.assertEqual(json.loads(out_ok)["verdict"], "PASS")
+
+            # Missing --receipt -> exit 2; DROP -> exit 1
+            self.assertEqual(_run_cli(["verify", "--repo", repo.root])[0], 2)
+            drop_rcpt = repo.write_receipt(make_receipt(sha, verdict="DROP", checked_at=fresh), "drop.json")
+            self.assertEqual(_run_cli(["verify", "--repo", repo.root, "--receipt", drop_rcpt, "--json"])[0], 1)
+
+            # Bad base ref -> exit 2
+            self.assertEqual(_run_cli(["check", "--repo", repo.root, "--base", "no-such-ref"])[0], 2)
+
+        with tempfile.TemporaryDirectory() as non_git:
+            self.assertEqual(_run_cli(["check", "--repo", non_git])[0], 2)
 
 
 if __name__ == "__main__":

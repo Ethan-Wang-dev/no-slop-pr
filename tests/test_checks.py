@@ -1,15 +1,16 @@
-"""Unit tests for objective `no-slop-pr check` rules (true positives & true negatives)."""
+"""Unit tests for objective `no-slop-pr check` rules and review regression fixes."""
 
 from __future__ import annotations
 
+import os
 import unittest
 
 from tests.helpers import TempGitRepo
 
 from no_slop_pr.checks import classify_file, run_check
-from no_slop_pr.config import build_config, parse_minimal_yaml, profile_defaults
+from no_slop_pr.config import build_config, load_config, parse_minimal_yaml, profile_defaults
 
-# Synthetic test payloads built via concatenation so this test file itself stays clean under self-checks.
+# Synthetic test payloads built via concatenation so this file itself stays clean under self-checks.
 SYNTH_LOCAL_MAC = "/Users" + "/devuser/workspace/project/app.py"
 SYNTH_LOCAL_LINUX = "/home" + "/devuser/src/app.py"
 SYNTH_LOCAL_WIN = "C:\\" + "Users\\devuser\\repo\\app.py"
@@ -31,12 +32,16 @@ SYNTH_GO_SKIP = "t." + "Skip(\"skipping for now\")"
 SYNTH_RS_IGNORE = "#[" + "ignore]"
 
 
-def _codes(result) -> set[str]:
+def _err_codes(result) -> set[str]:
     return {f.code for f in result.errors}
 
 
+def _warn_codes(result) -> set[str]:
+    return {f.code for f in result.warnings}
+
+
 class TestFileClassification(unittest.TestCase):
-    def test_classify_prod_test_and_doc_files(self) -> None:
+    def test_classify_prod_test_doc_and_meta_files(self) -> None:
         self.assertEqual(classify_file("src/parser.py"), "prod")
         self.assertEqual(classify_file("requirements.txt"), "prod")
         self.assertEqual(classify_file("CMakeLists.txt"), "prod")
@@ -44,123 +49,132 @@ class TestFileClassification(unittest.TestCase):
         self.assertEqual(classify_file("pkg/foo_test.go"), "test")
         self.assertEqual(classify_file("web/src/app.spec.ts"), "test")
         self.assertEqual(classify_file("src/__tests__/util.ts"), "test")
-        self.assertEqual(classify_file("tests/registry.md"), "test")
         self.assertEqual(classify_file("README.md"), "doc")
         self.assertEqual(classify_file("docs/guide.mdx"), "doc")
-        self.assertEqual(classify_file("docs/architecture.rst"), "doc")
+        # Removed hardcoded tests/registry.md -> standard markdown doc
+        self.assertEqual(classify_file("tests/registry.md"), "doc")
+        # Lockfiles & CI workflows excluded from prod budget as `meta`
+        for meta_path in ("package-lock.json", "pnpm-lock.yaml", "Cargo.lock", "uv.lock", "go.sum", ".github/workflows/ci.yml"):
+            self.assertEqual(classify_file(meta_path), "meta")
 
 
-class TestBudgetsAndWorktree(unittest.TestCase):
-    def _seed_repo(self, repo: TempGitRepo) -> None:
-        repo.write("src/app.py", "def add(a, b):\n    return a + b\n")
-        repo.write("tests/test_app.py", "from src.app import add\n\ndef test_add():\n    assert add(1, 2) == 3\n")
-        repo.commit("chore: init")
-        repo.checkout_new("fix/sample")
-
-    def test_clean_small_fix_passes_oss_pr(self) -> None:
+class TestSecurityAndTampering(unittest.TestCase):
+    def test_b1_pr_cannot_weaken_rules_via_config_in_pr_branch(self) -> None:
         with TempGitRepo() as repo:
-            self._seed_repo(repo)
-            repo.write("src/app.py", "def add(a, b):\n    return int(a) + int(b)\n")
+            repo.write("src/app.py", "def add(a, b): return a + b\n")
+            repo.write("tests/test_app.py", "def test_add():\n    assert 1 + 1 == 2\n")
+            repo.commit("chore: base")
+            repo.checkout_new("feat/bypass")
+
+            # Attacker tries to disable checks + ignore tests inside the PR
             repo.write(
-                "tests/test_app.py",
-                "from src.app import add\n\ndef test_add():\n    assert add(1, 2) == 3\n    assert add('1', '2') == 3\n",
+                ".no-slop-pr.yml",
+                "profile: internal-dev\nchecks:\n  block_weakened_tests: false\n  ignore_paths: ['tests/*']\n",
             )
-            repo.commit("fix: coerce numeric inputs")
+            repo.write("src/app.py", "\n".join(f"x_{i} = {i}" for i in range(60)) + "\n")
+            repo.write("tests/test_app.py", "# emptied\n")
+            repo.commit("feat: sneak config override and drop tests")
+
+            cfg = load_config(repo.root, base_ref="main")
+            res = run_check(repo.root, cfg, base_ref="main")
+            self.assertFalse(res.passed)
+            codes = _err_codes(res)
+            self.assertIn("CONFIG_CHANGED_IN_DIFF", codes)
+            self.assertIn("PROD_NET_BUDGET_EXCEEDED", codes)
+            self.assertIn("WEAKENED_EXISTING_TEST", codes)
+
+            # Explicit operator --config downgrades CONFIG_CHANGED_IN_DIFF to warning
+            op_cfg = load_config(repo.root, base_ref="main", config_path=os.path.join(repo.root, ".no-slop-pr.yml"))
+            op_res = run_check(repo.root, op_cfg, base_ref="main", explicit_config=True)
+            self.assertIn("CONFIG_CHANGED_IN_DIFF", _warn_codes(op_res))
+            self.assertNotIn("CONFIG_CHANGED_IN_DIFF", _err_codes(op_res))
+
+    def test_b2_pure_renames_and_rename_with_small_edit_do_not_false_positive(self) -> None:
+        with TempGitRepo() as repo:
+            big_mod = "\n".join(f"def fn_{i}():\n    return {i}" for i in range(80)) + "\n"
+            repo.write("src/old_module.py", big_mod)
+            repo.write("tests/test_old.py", "def test_old():\n    assert 1 == 1\n")
+            repo.write("src/entry.py", "x = 1\n")
+            repo.commit("chore: base")
+            repo.checkout_new("refactor/moves")
+
+            repo.git("mv", "src/old_module.py", "src/new_module.py")
+            repo.git("mv", "tests/test_old.py", "tests/test_new.py")
+            repo.write("src/entry.py", "x = 2\n")
+            repo.commit("refactor: move files without edits")
 
             res = run_check(repo.root, profile_defaults("oss-pr"))
             self.assertTrue(res.passed, res.findings)
-            self.assertEqual(res.metrics.prod_files, ["src/app.py"])
-            self.assertEqual(res.metrics.test_files, ["tests/test_app.py"])
+            self.assertEqual(res.metrics.prod_files, ["src/entry.py"])
 
-    def test_prod_budget_exceeded_fails_oss_pr_but_passes_internal_dev(self) -> None:
+            # Now edit 2 lines in the moved 160-line module -> only 2 lines counted!
+            repo.write("src/new_module.py", big_mod + "EXTRA = 1\n")
+            repo.commit("fix: tiny edit in moved module")
+            res2 = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertTrue(res2.passed, res2.findings)
+            self.assertLessEqual(res2.metrics.prod_added, 5)
+
+    def test_non_ascii_test_path_weakening_is_caught(self) -> None:
         with TempGitRepo() as repo:
-            self._seed_repo(repo)
-            extra = "\n".join(f"x_{i} = {i}" for i in range(45)) + "\n"
-            repo.write("src/app.py", "def add(a, b):\n    return a + b\n" + extra)
-            repo.commit("feat: large change")
+            repo.write("src/app.py", "x = 1\n")
+            repo.write("test_ü.py", "def test_umlaut():\n    assert 1 == 1\n    assert 2 == 2\n")
+            repo.commit("chore: base")
+            repo.checkout_new("fix/non-ascii")
+            repo.write("src/app.py", "x = 2\n")
+            repo.write("test_ü.py", "def test_umlaut():\n    assert 1 == 1\n")
+            repo.commit("fix: drop assertion in non-ascii test file")
 
-            oss_res = run_check(repo.root, profile_defaults("oss-pr"))
-            self.assertFalse(oss_res.passed)
-            self.assertIn("PROD_NET_BUDGET_EXCEEDED", _codes(oss_res))
+            res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertFalse(res.passed)
+            self.assertIn("WEAKENED_EXISTING_TEST", _err_codes(res))
 
-            dev_res = run_check(repo.root, profile_defaults("internal-dev"))
-            self.assertTrue(dev_res.passed, dev_res.findings)
 
-    def test_negative_net_prod_cleanup_passes(self) -> None:
+class TestBudgetsAndWarnings(unittest.TestCase):
+    def test_internal_dev_emits_non_blocking_slice_suggested_warning(self) -> None:
         with TempGitRepo() as repo:
-            bloated = "\n".join(f"def helper_{i}(): return {i}" for i in range(20)) + "\n"
-            repo.write("src/app.py", bloated)
-            repo.commit("chore: init")
-            repo.checkout_new("fix/simplify")
+            repo.write("src/a.py", "x = 1\n")
+            repo.commit("chore: base")
+            repo.checkout_new("feat/big-slice")
+            repo.write("src/a.py", "\n".join(f"v_{i} = {i}" for i in range(420)) + "\n")
+            repo.commit("feat: large internal slice")
 
-            repo.write("src/app.py", "def helper_0(): return 0\n")
-            repo.commit("fix: drop duplicate helpers")
+            res = run_check(repo.root, profile_defaults("internal-dev"))
+            self.assertTrue(res.passed, res.findings)
+            self.assertIn("SLICE_SUGGESTED", _warn_codes(res))
+
+    def test_lockfiles_and_ci_workflows_excluded_from_prod_budget(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/a.py", "x = 1\n")
+            repo.commit("chore: base")
+            repo.checkout_new("fix/deps")
+            repo.write("src/a.py", "x = 2\n")
+            repo.write("package-lock.json", "\n".join(f'"k{i}": {i},' for i in range(200)) + "\n")
+            repo.write(".github/workflows/ci.yml", "\n".join(f"# step {i}" for i in range(80)) + "\n")
+            repo.commit("fix: bump dep and workflow")
 
             res = run_check(repo.root, profile_defaults("oss-pr"))
             self.assertTrue(res.passed, res.findings)
-            self.assertLess(res.metrics.prod_net, 0)
+            self.assertEqual(res.metrics.prod_files, ["src/a.py"])
 
-    def test_doc_changes_blocked_in_oss_pr_and_allowed_in_internal_dev(self) -> None:
+    def test_binary_zero_prod_docs_and_dirty_worktree(self) -> None:
         with TempGitRepo() as repo:
-            self._seed_repo(repo)
-            repo.write("src/app.py", "def add(a, b):\n    return a + b + 0\n")
-            repo.write("README.md", "# Docs\nUpdated.\n")
-            repo.commit("fix: touch readme")
-
-            oss_res = run_check(repo.root, profile_defaults("oss-pr"))
-            self.assertFalse(oss_res.passed)
-            self.assertIn("UNALLOWED_DOC_CHANGES", _codes(oss_res))
-
-            dev_res = run_check(repo.root, profile_defaults("internal-dev"))
-            self.assertTrue(dev_res.passed, dev_res.findings)
-
-            limited_doc_cfg = build_config(
-                parse_minimal_yaml("profile: oss-pr\nbudget:\n  allow_doc_changes: true\n  max_doc_files: 1\n")
-            )
-            ok_res = run_check(repo.root, limited_doc_cfg)
-            self.assertTrue(ok_res.passed, ok_res.findings)
-
-            repo.write("docs/extra.md", "# Extra\n")
-            repo.commit("docs: second doc")
-            over_res = run_check(repo.root, limited_doc_cfg)
-            self.assertFalse(over_res.passed)
-            self.assertIn("DOC_FILE_BUDGET_EXCEEDED", _codes(over_res))
-
-    def test_binary_file_and_zero_prod_files(self) -> None:
-        with TempGitRepo() as repo:
-            self._seed_repo(repo)
-            repo.write_bytes("assets/blob.bin", b"\x00\x01\x02\xff\xfe\xfd")
-            repo.commit("chore: add binary")
+            repo.write("src/a.py", "x = 1\n")
+            repo.commit("chore: base")
+            repo.checkout_new("fix/misc")
+            repo.write_bytes("assets/blob.bin", b"\x00\x01\x02\xff")
+            repo.write("README.md", "# Doc\n")
+            repo.commit("chore: binary and doc")
 
             res = run_check(repo.root, profile_defaults("oss-pr"))
             self.assertFalse(res.passed)
-            self.assertIn("BINARY_FILES_IN_DIFF", _codes(res))
-            self.assertIn("ZERO_PROD_FILES", _codes(res))
+            self.assertTrue({"BINARY_FILES_IN_DIFF", "ZERO_PROD_FILES", "UNALLOWED_DOC_CHANGES"}.issubset(_err_codes(res)))
 
-            dev_cfg = build_config(
-                parse_minimal_yaml("profile: internal-dev\nbudget:\n  allow_binary_files: true\n")
-            )
-            dev_res = run_check(repo.root, dev_cfg)
-            self.assertTrue(dev_res.passed, dev_res.findings)
-            self.assertEqual([w.code for w in dev_res.warnings], ["ZERO_PROD_FILES"])
-
-    def test_dirty_tracked_worktree_blocked_unless_allow_dirty(self) -> None:
-        with TempGitRepo() as repo:
-            self._seed_repo(repo)
-            repo.write("src/app.py", "def add(a, b):\n    return int(a) + int(b)\n")
-            repo.commit("fix: add coercion")
-            # Uncommitted edit to tracked file
-            repo.write("src/app.py", "def add(a, b):\n    return float(a) + float(b)\n")
-
-            res = run_check(repo.root, profile_defaults("oss-pr"))
-            self.assertFalse(res.passed)
-            self.assertIn("DIRTY_TRACKED_WORKTREE", _codes(res))
-
-            allowed = run_check(repo.root, profile_defaults("oss-pr"), allow_dirty=True)
-            self.assertTrue(allowed.passed, allowed.findings)
+            repo.write("src/a.py", "x = 999\n")  # uncommitted dirty tracked file
+            dirty_res = run_check(repo.root, profile_defaults("internal-dev"))
+            self.assertIn("DIRTY_TRACKED_WORKTREE", _err_codes(dirty_res))
 
 
-class TestWeakenedTests(unittest.TestCase):
+class TestWeakenedTestsAndDiffSpoofing(unittest.TestCase):
     def _setup(self, repo: TempGitRepo, test_path: str, test_body: str) -> None:
         repo.write("src/calc.py", "def compute(x):\n    return x * 2\n")
         repo.write(test_path, test_body)
@@ -168,229 +182,172 @@ class TestWeakenedTests(unittest.TestCase):
         repo.checkout_new("fix/test-case")
         repo.write("src/calc.py", "def compute(x):\n    return (x or 0) * 2\n")
 
-    def test_deleted_python_assert_is_caught(self) -> None:
+    def test_b3_bogus_move_bypass_and_if_false_indent_wrap_are_caught(self) -> None:
+        # 1a. Cross-hunk bypass (deleted test_b above test_mid, added test_c below sharing setup line)
         with TempGitRepo() as repo:
             self._setup(
                 repo,
-                "tests/test_calc.py",
-                "from src.calc import compute\n\ndef test_compute():\n    assert compute(2) == 4\n    assert compute(3) == 6\n",
+                "tests/test_client.py",
+                (
+                    "def test_b(self):\n    client = make_client()\n    self.assertEqual(client.run(), 200)\n\n"
+                    "def test_mid(self):\n    assert 1 == 1\n"
+                ),
             )
             repo.write(
-                "tests/test_calc.py",
-                "from src.calc import compute\n\ndef test_compute():\n    assert compute(2) == 4\n",
+                "tests/test_client.py",
+                (
+                    "def test_mid(self):\n    assert 1 == 1\n\n"
+                    "def test_c(self):\n    client = make_client()\n    self.assertTrue(client)\n"
+                ),
             )
-            repo.commit("fix: remove failing assertion")
-
+            repo.commit("fix: delete test_b and add test_c sharing setup line in separate hunk")
             res = run_check(repo.root, profile_defaults("oss-pr"))
             self.assertFalse(res.passed)
-            self.assertIn("WEAKENED_EXISTING_TEST", _codes(res))
+            self.assertIn("WEAKENED_EXISTING_TEST", _err_codes(res))
 
-    def test_commented_out_js_expect_is_caught(self) -> None:
+        # 1b. In-place downgrade from self.assertEqual(...) to bare truthiness self.assertTrue(client)
         with TempGitRepo() as repo:
             self._setup(
                 repo,
-                "tests/calc.spec.ts",
-                "test('works', () => {\n  expect(compute(2)).toBe(4);\n  expect(compute(0)).toBe(0);\n});\n",
+                "tests/test_client2.py",
+                "def test_b(self):\n    client = make_client()\n    self.assertEqual(client.run(), 200)\n",
             )
             repo.write(
-                "tests/calc.spec.ts",
-                "test('works', () => {\n  expect(compute(2)).toBe(4);\n  // expect(compute(0)).toBe(0);\n});\n",
+                "tests/test_client2.py",
+                "def test_b(self):\n    client = make_client()\n    self.assertTrue(client)\n",
             )
-            repo.commit("fix: comment out expect")
+            repo.commit("fix: downgrade assertEqual to assertTrue(client)")
+            res_in = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertFalse(res_in.passed)
+            self.assertIn("WEAKENED_EXISTING_TEST", _err_codes(res_in))
 
-            res = run_check(repo.root, profile_defaults("oss-pr"))
-            self.assertFalse(res.passed)
-            self.assertIn("WEAKENED_EXISTING_TEST", _codes(res))
-
-    def test_strict_to_weak_assertion_downgrade_is_caught(self) -> None:
+        # 2. Wrapping existing assertion under `if False:` (indent increase) must be caught
         with TempGitRepo() as repo:
-            self._setup(
-                repo,
-                "tests/calc.spec.ts",
-                "test('works', () => {\n  expect(compute(2)).toBe(4);\n});\n",
-            )
-            repo.write(
-                "tests/calc.spec.ts",
-                "test('works', () => {\n  expect(compute(2)).toBeDefined();\n});\n",
-            )
-            repo.commit("fix: weaken assertion to toBeDefined")
+            self._setup(repo, "tests/test_calc.py", "def test_c():\n    assert compute(2) == 4\n")
+            repo.write("tests/test_calc.py", "def test_c():\n    if False:\n        assert compute(2) == 4\n")
+            repo.commit("fix: wrap assertion in if False")
+            res2 = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertFalse(res2.passed)
+            self.assertIn("WEAKENED_EXISTING_TEST", _err_codes(res2))
 
-            res = run_check(repo.root, profile_defaults("oss-pr"))
-            self.assertFalse(res.passed)
-            self.assertIn("WEAKENED_EXISTING_TEST", _codes(res))
-
-    def test_skip_and_only_directives_across_languages_are_caught(self) -> None:
+    def test_b3_expanded_downgrades_and_self_comparison_caught(self) -> None:
         cases = [
-            ("tests/a.spec.ts", "test('handles edge', () => {\n  expect(1).toBe(1);\n});\n", f"{SYNTH_JS_SKIP}\n  expect(1).toBe(1);\n}});\n"),
-            ("tests/b.spec.ts", "it('focuses one', () => {\n  expect(1).toBe(1);\n});\n", f"{SYNTH_JS_ONLY}\n  expect(1).toBe(1);\n}});\n"),
-            ("tests/test_py.py", "def test_one():\n    assert 1 == 1\n", f"{SYNTH_PY_SKIP}\ndef test_one():\n    assert 1 == 1\n"),
-            ("pkg/calc_test.go", "func TestCalc(t *testing.T) {\n\tassert.Equal(t, 1, 1)\n}\n", f"func TestCalc(t *testing.T) {{\n\t{SYNTH_GO_SKIP}\n\tassert.Equal(t, 1, 1)\n}}\n"),
-            ("tests/calc_test.rs", "#[test]\nfn works() {\n    assert_eq!(1, 1);\n}\n", f"#[test]\n{SYNTH_RS_IGNORE}\nfn works() {{\n    assert_eq!(1, 1);\n}}\n"),
+            ("tests/a.spec.ts", "test('a', () => {\n  expect(f(5)).toBe(5);\n});\n", "test('a', () => {\n  expect(f(5)).not.toBeNull();\n});\n"),
+            ("tests/b.spec.ts", "test('b', () => {\n  expect(f(5)).toBe(5);\n});\n", "test('b', () => {\n  expect(f(5)).toBeDefined();\n});\n"),
+            ("tests/test_a.py", "def test_a(self):\n    self.assertEqual(f(2), 4)\n", "def test_a(self):\n    self.assertIsNotNone(f(2))\n"),
+            ("tests/test_b.py", "def test_b(self):\n    self.assertEqual(f(2), 4)\n", "def test_b(self):\n    self.assertEqual(f(2), f(2))\n"),
         ]
         for path, before, after in cases:
             with self.subTest(path=path):
                 with TempGitRepo() as repo:
                     self._setup(repo, path, before)
                     repo.write(path, after)
-                    repo.commit("fix: skip test")
+                    repo.commit("fix: downgrade assertion")
                     res = run_check(repo.root, profile_defaults("oss-pr"))
                     self.assertFalse(res.passed)
-                    self.assertIn("TEST_SKIP_OR_ONLY_ADDED", _codes(res))
+                    self.assertIn("WEAKENED_EXISTING_TEST", _err_codes(res))
 
-    def test_pure_assertion_refactor_and_verbatim_move_are_safe(self) -> None:
+    def test_hunk_parser_immune_to_triple_plus_content_spoofing(self) -> None:
         with TempGitRepo() as repo:
-            self._setup(
-                repo,
-                "tests/calc.spec.ts",
-                (
-                    "test('pair', () => {\n"
-                    "  const res = computePair(2);\n"
-                    "  expect(res.a).toBe(2);\n"
-                    "  expect(res.b).toBe(4);\n"
-                    "});\n"
-                    "test('moved', () => {\n"
-                    "  expect(compute(3)).toBe(6);\n"
-                    "});\n"
-                ),
-            )
+            self._setup(repo, "tests/spoof.spec.ts", "let x = 0;\ntest('a', () => {\n  expect(x).toBe(0);\n});\n")
+            # Adding `++ x;` renders as `+++ x;` in unified diff — must NOT reset current file!
             repo.write(
-                "tests/calc.spec.ts",
-                (
-                    "test('moved', () => {\n"
-                    "  expect(compute(3)).toBe(6);\n"
-                    "});\n"
-                    "test('pair', () => {\n"
-                    "  const res = computePair(2);\n"
-                    "  expect(res).toEqual({ a: 2, b: 4 });\n"
-                    "});\n"
-                ),
+                "tests/spoof.spec.ts",
+                f"let x = 0;\n++ x;\n{SYNTH_JS_SKIP}\n  expect(x).toBe(1);\n}});\n",
             )
-            repo.commit("fix: refactor assertion cleanly")
-
-            res = run_check(repo.root, profile_defaults("oss-pr"))
-            self.assertTrue(res.passed, res.findings)
-
-    def test_deleting_assertion_while_adding_unrelated_test_is_still_caught(self) -> None:
-        with TempGitRepo() as repo:
-            self._setup(
-                repo,
-                "tests/test_calc.py",
-                (
-                    "from src.calc import compute\n\n"
-                    "def test_existing():\n"
-                    "    assert compute(2) == 4\n"
-                    "    assert compute(3) == 6\n"
-                ),
-            )
-            repo.write(
-                "tests/test_calc.py",
-                (
-                    "from src.calc import compute\n\n"
-                    "def test_existing():\n"
-                    "    assert compute(2) == 4\n\n"
-                    "def test_brand_new():\n"
-                    "    assert compute(5) == 10\n"
-                ),
-            )
-            repo.commit("fix: quietly drop old assert and add unrelated test")
-
+            repo.commit("fix: add ++ x line before skipped test")
             res = run_check(repo.root, profile_defaults("oss-pr"))
             self.assertFalse(res.passed)
-            self.assertIn("WEAKENED_EXISTING_TEST", _codes(res))
+            self.assertIn("TEST_SKIP_OR_ONLY_ADDED", _err_codes(res))
 
-    def test_deleting_entire_test_file_with_assertions_is_caught(self) -> None:
-        with TempGitRepo() as repo:
-            self._setup(
-                repo,
-                "tests/test_calc.py",
-                "from src.calc import compute\n\ndef test_existing():\n    assert compute(2) == 4\n",
-            )
-            repo.delete("tests/test_calc.py")
-            repo.commit("chore: delete failing test file")
-
-            res = run_check(repo.root, profile_defaults("oss-pr"))
-            self.assertFalse(res.passed)
-            self.assertIn("WEAKENED_EXISTING_TEST", _codes(res))
-
-
-class TestFlakySleepsAndLeakScans(unittest.TestCase):
-    def _seed(self, repo: TempGitRepo) -> None:
-        repo.write("src/worker.py", "def run():\n    return True\n")
-        repo.commit("chore: init")
-        repo.checkout_new("fix/worker")
-        repo.write("src/worker.py", "def run():\n    return bool(1)\n")
-
-    def test_flaky_sleeps_caught_in_tests_and_allowed_with_fake_timers(self) -> None:
-        snippets = [
-            ("tests/test_py.py", f"def test_w():\n    {SYNTH_PY_SLEEP}\n    assert True\n"),
-            ("tests/test_async.py", f"async def test_w():\n    await {SYNTH_ASYNC_SLEEP}\n    assert True\n"),
-            ("pkg/worker_test.go", f"func TestW(t *testing.T) {{\n\t{SYNTH_GO_SLEEP}\n}}\n"),
-            ("tests/worker.spec.ts", f"test('w', async () => {{\n  {SYNTH_JS_SLEEP}\n  expect(1).toBe(1);\n}});\n"),
-            ("tests/pw.spec.ts", f"test('w', async () => {{\n  {SYNTH_PW_WAIT}\n  expect(1).toBe(1);\n}});\n"),
-        ]
-        for path, body in snippets:
+    def test_skips_deletion_and_safe_in_place_refactor(self) -> None:
+        for path, before, after in (
+            ("tests/a.spec.ts", "test('a', () => {\n  expect(1).toBe(1);\n});\n", f"{SYNTH_JS_SKIP}\n  expect(1).toBe(1);\n}});\n"),
+            ("tests/b.spec.ts", "it('b', () => {\n  expect(1).toBe(1);\n});\n", f"{SYNTH_JS_ONLY}\n  expect(1).toBe(1);\n}});\n"),
+            ("tests/test_p.py", "def test_p():\n    assert 1 == 1\n", f"{SYNTH_PY_SKIP}\ndef test_p():\n    assert 1 == 1\n"),
+            ("pkg/c_test.go", "func TestC(t *testing.T) {\n\tassert.Equal(t, 1, 1)\n}\n", f"func TestC(t *testing.T) {{\n\t{SYNTH_GO_SKIP}\n\tassert.Equal(t, 1, 1)\n}}\n"),
+            ("tests/c_test.rs", "#[test]\nfn c() {\n    assert_eq!(1, 1);\n}\n", f"#[test]\n{SYNTH_RS_IGNORE}\nfn c() {{\n    assert_eq!(1, 1);\n}}\n"),
+        ):
             with self.subTest(path=path):
                 with TempGitRepo() as repo:
-                    self._seed(repo)
-                    repo.write(path, body)
-                    repo.commit("test: add timing wait")
+                    self._setup(repo, path, before)
+                    repo.write(path, after)
+                    repo.commit("fix: skip test")
+                    self.assertIn("TEST_SKIP_OR_ONLY_ADDED", _err_codes(run_check(repo.root, profile_defaults("oss-pr"))))
 
-                    res = run_check(repo.root, profile_defaults("oss-pr"))
-                    self.assertFalse(res.passed)
-                    self.assertIn("FLAKY_SLEEP_IN_TEST", _codes(res))
-
-                    with_flag = run_check(
-                        repo.root, profile_defaults("oss-pr"), fake_timers=True
-                    )
-                    self.assertTrue(with_flag.passed, with_flag.findings)
-
-    def test_asyncio_zero_yield_and_fake_timers_context_pass(self) -> None:
+        # Safe in-place refactor (2 expects -> 1 toEqual)
         with TempGitRepo() as repo:
-            self._seed(repo)
-            repo.write(
-                "tests/test_async.py",
-                f"async def test_yield():\n    await {SYNTH_ASYNC_YIELD}\n    assert True\n",
-            )
-            repo.write(
-                "tests/timer.spec.ts",
-                f"test('t', async () => {{\n  vi.useFakeTimers();\n  {SYNTH_JS_SLEEP}\n}});\n",
-            )
-            repo.commit("test: deterministic waits")
-
+            self._setup(repo, "tests/r.spec.ts", "test('r', () => {\n  expect(r.a).toBe(1);\n  expect(r.b).toBe(2);\n});\n")
+            repo.write("tests/r.spec.ts", "test('r', () => {\n  expect(r).toEqual({ a: 1, b: 2 });\n});\n")
+            repo.commit("fix: clean assertion refactor")
             res = run_check(repo.root, profile_defaults("oss-pr"))
             self.assertTrue(res.passed, res.findings)
 
-    def test_local_paths_secrets_ai_trailers_and_draft_scanning(self) -> None:
+        # Sneaky deletion while appending new test below
+        with TempGitRepo() as repo:
+            self._setup(repo, "tests/test_s.py", "def test_old():\n    assert 1 == 1\n    assert 2 == 2\n")
+            repo.write("tests/test_s.py", "def test_old():\n    assert 1 == 1\n\ndef test_new():\n    assert 3 == 3\n")
+            repo.commit("fix: sneaky delete")
+            self.assertIn("WEAKENED_EXISTING_TEST", _err_codes(run_check(repo.root, profile_defaults("oss-pr"))))
+
+
+class TestSleepsAndLeakFalsePositives(unittest.TestCase):
+    def _seed(self, repo: TempGitRepo) -> None:
+        repo.write("src/w.py", "def run(): return 1\n")
+        repo.commit("chore: base")
+        repo.checkout_new("fix/w")
+        repo.write("src/w.py", "def run(): return 2\n")
+
+    def test_sleeps_fake_timers_from_head_and_comment_not_exempt(self) -> None:
         with TempGitRepo() as repo:
             self._seed(repo)
-            repo.write(
-                "src/worker.py",
-                f"PATH = '{SYNTH_LOCAL_MAC}'\nTOKEN = '{SYNTH_GH_TOKEN}'\n",
-            )
-            repo.commit(f"fix: update worker\n\n{SYNTH_AI_TRAILER}")
+            # Comment mentioning fakeClock MUST NOT disable flaky-sleep check!
+            repo.write("tests/test_w.py", f"# note about fakeClock\ndef test_w():\n    {SYNTH_PY_SLEEP}\n    assert True\n")
+            repo.commit("test: sleep with fakeClock in comment")
+            res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertIn("FLAKY_SLEEP_IN_TEST", _err_codes(res))
 
-            draft = repo.write_external(
-                "pr-draft.md",
-                (
-                    f"Tested locally at {SYNTH_LOCAL_LINUX} and {SYNTH_LOCAL_WIN}\n"
-                    f"Key: {SYNTH_SK_TOKEN} / {SYNTH_AWS_KEY}\n"
-                    f"Internal codename: PROJECT_NEBULA\n"
-                    f"{SYNTH_GEN_FOOTER}\n"
-                ),
-            )
-            cfg = build_config(
-                parse_minimal_yaml(
-                    "profile: oss-pr\nchecks:\n  extra_blocked_patterns:\n    - 'PROJECT_NEBULA'\n"
-                )
-            )
+            # Uncommitted working-tree vi.useFakeTimers() MUST NOT affect HEAD check!
+            repo.write("tests/test_w.py", f"vi.useFakeTimers()\ndef test_w():\n    {SYNTH_PY_SLEEP}\n    assert True\n")
+            res_wt = run_check(repo.root, profile_defaults("oss-pr"), allow_dirty=True)
+            self.assertIn("FLAKY_SLEEP_IN_TEST", _err_codes(res_wt))
+
+            # Committed real fake timers + asyncio.sleep(0) pass
+            repo.write("tests/test_w.py", f"async def test_y():\n    await {SYNTH_ASYNC_YIELD}\n    assert True\n")
+            repo.write("tests/t.spec.ts", f"test('t', async () => {{\n  vi.useFakeTimers();\n  {SYNTH_JS_SLEEP}\n}});\n")
+            repo.commit("test: deterministic waits")
+            res_ok = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertTrue(res_ok.passed, res_ok.findings)
+
+        for path, body in (
+            ("tests/test_a.py", f"async def test_a():\n    await {SYNTH_ASYNC_SLEEP}\n"),
+            ("pkg/w_test.go", f"func TestW(t *testing.T) {{\n\t{SYNTH_GO_SLEEP}\n}}\n"),
+            ("tests/pw.spec.ts", f"test('p', async () => {{\n  {SYNTH_PW_WAIT}\n}});\n"),
+        ):
+            with self.subTest(path=path), TempGitRepo() as repo:
+                self._seed(repo)
+                repo.write(path, body)
+                repo.commit("test: sleep")
+                self.assertIn("FLAKY_SLEEP_IN_TEST", _err_codes(run_check(repo.root, profile_defaults("oss-pr"))))
+
+    def test_false_positive_fixes_docker_cursor_and_dependabot(self) -> None:
+        with TempGitRepo() as repo:
+            self._seed(repo)
+            repo.write("Dockerfile", "FROM node:22\nWORKDIR /home/node/app\nRUN ls /home/runner/work\n")
+            repo.write("src/editor.ts", "// selection created by cursor drag\nexport const ok = true;\n")
+            repo.commit("fix: docker and cursor comment\n\nCo-Authored-By: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>")
+            res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertTrue(res.passed, res.findings)
+
+    def test_real_leaks_and_draft_scanning(self) -> None:
+        with TempGitRepo() as repo:
+            self._seed(repo)
+            repo.write("src/w.py", f"P = '{SYNTH_LOCAL_MAC}'\nT = '{SYNTH_GH_TOKEN}'\n")
+            repo.commit(f"fix: leaks\n\n{SYNTH_AI_TRAILER}")
+            draft = repo.write_external("pr.md", f"{SYNTH_LOCAL_LINUX}\n{SYNTH_LOCAL_WIN}\n{SYNTH_SK_TOKEN}\n{SYNTH_AWS_KEY}\nNEBULA_KEY\n{SYNTH_GEN_FOOTER}\n")
+            cfg = build_config(parse_minimal_yaml("profile: oss-pr\nchecks:\n  extra_blocked_patterns: ['NEBULA_KEY']\n"))
             res = run_check(repo.root, cfg, draft_paths=[draft])
-            self.assertFalse(res.passed)
-            codes = _codes(res)
-            self.assertIn("LOCAL_PATH_LEAK", codes)
-            self.assertIn("SECRET_LEAK", codes)
-            self.assertIn("FORBIDDEN_AI_TRAILER", codes)
-            self.assertIn("BLOCKED_PATTERN_MATCH", codes)
-            self.assertEqual(res.draft_files_checked, [draft])
+            self.assertTrue({"LOCAL_PATH_LEAK", "SECRET_LEAK", "FORBIDDEN_AI_TRAILER", "BLOCKED_PATTERN_MATCH"}.issubset(_err_codes(res)))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 A lightweight, zero-dependency Python pre-push quality gate for developers using AI coding agents.
 
-Most anti-slop tools help **maintainers** reject bad pull requests after they arrive. `no-slop-pr` sits on the **contributor side** — catching diff bloat, weakened existing tests, flaky sleeps, secret/path/AI-trailer leaks, stale review receipts, and cold multi-precondition patches **before** `git push` or `gh pr create`.
+Most anti-slop tools help **maintainers** reject bad pull requests after they arrive. `no-slop-pr` sits on the **contributor side** — catching diff bloat, obvious test weakening, flaky sleeps, secret/path/AI-trailer leaks, config tampering, and stale or malformed review receipts **before** `git push` or `gh pr create`.
 
 ## Requirements & Install
 
@@ -28,7 +28,7 @@ no-slop-pr check
 no-slop-pr check --draft pr-body.md --json
 
 # 3. Print the slim independent-review receipt template (store outside git)
-no-slop-pr template > /tmp/review-receipt.json
+no-slop-pr verify --template > /tmp/review-receipt.json
 
 # 4. Verify review receipt + live HEAD SHA + objective checks together
 no-slop-pr verify --receipt /tmp/review-receipt.json
@@ -40,62 +40,56 @@ Exit codes: `0` = `PASS`, `1` = gate `FAIL`, `2` = CLI usage, config, or git err
 
 ### 1. `no-slop-pr check` (objective, zero-token, default)
 
-Inspects `git diff --numstat`, `git diff -U0`, commit messages, and optional `--draft <file>` texts directly:
+Inspects rename-aware `git diff --numstat -M`, `git diff -U0 -M`, commit messages, and optional `--draft <file>` texts directly:
 
-- **File classification & diff budgets**: separates `prod`, `test`, and `doc` files; enforces profile caps (`oss-pr` defaults: prod net `<= 35`, prod added `<= 65`, test net `<= 90`, test added `<= 130`, no unrequested doc edits, no binary files).
-- **Real diff-level weakened-test detection**: scans test-file diff hunks for deleted assertions without replacement, strict-to-weak assertion downgrades (e.g. `toBe(...)` -> `toBeDefined()`), deleted test files with assertions, and newly added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]` directives — while keeping clean assertion refactors and verbatim test moves safe.
-- **Flaky sleeps in tests**: flags newly added `time.Sleep`, `time.sleep`, non-zero `asyncio.sleep`, `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` in test files (respecting `--fake-timers` and fake-timer file context such as `vi.useFakeTimers()`).
-- **Secret, local-path, and AI-trailer scans**: generic defaults for `/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, common token prefixes (`ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox*`, private key blocks), AI `Co-Authored-By` / `Generated with` trailers, plus user-defined `extra_blocked_patterns`.
+- **Tamper-resistant config loading**: `.no-slop-pr.yml` is read from `<base>:.no-slop-pr.yml` via `git show`, never from the untrusted PR branch; modifying `.no-slop-pr.yml` in a PR fails with `CONFIG_CHANGED_IN_DIFF` (unless an operator explicitly passes `--config <path>`, which downgrades it to a warning).
+- **File classification & diff budgets**: separates `prod`, `test`, `doc`, and excluded `meta` files (common lockfiles such as `package-lock.json`/`Cargo.lock`/`go.sum` and `.github/workflows/*.yml`). Pure `R100` renames are excluded from budgets and weakened-test checks; rename+edit diffs inspect only the edited lines.
+- **Obvious weakened-test detection**: uses a hunk-line-counted diff parser to catch deleted assertions without replacement, assertions hidden under newly added `if` branches (e.g. `if False:`), obvious strict-to-weak downgrades (`toBe(...)` -> `not.toBeNull()`/`toBeDefined()`, `assertEqual` -> `assertIsNotNone`, self-comparisons), deleted test files with assertions, and newly added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]` directives.
+- **Flaky sleeps in tests**: flags newly added `time.Sleep`, `time.sleep`, non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respecting `--fake-timers` and non-comment fake-timer setup in `HEAD`).
+- **Secret, local-path, and AI-trailer scans**: generic defaults for `/Users/<name>/`, `/home/<name>/` (excluding standard container paths like `/home/node/` and `/home/runner/`), `C:\Users\<name>\`, common token prefixes (`ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox*`, private keys), AI `Co-Authored-By` / `Generated with` trailers (without blocking `dependabot[bot]` or UI comments like `created by cursor drag`), plus user-configured `extra_blocked_patterns`.
 
 ### 2. `no-slop-pr verify` (optional independent cross-review gate)
 
-Validates a slim JSON receipt (~7 required fields, no inflated numeric scores) written by an independent reviewer outside git:
+Validates a slim JSON receipt (7 required fields + 3 optional fields, no numeric pseudo-scores) stored outside git:
 
-- Required fields: `head_sha`, `verdict` (`SHIP` | `FIX` | `DROP`), `author_model`, `reviewer_model`, `checked_at` (ISO-8601 UTC), `niche_preconditions`, `evidence_refs`.
-- Optional fields: `existing_issue_url`, `existing_issue_author`, `repo`, `draft_files`, `author_session_id`, `reviewer_session_id`.
-- Enforces: exact live `HEAD` SHA match (any post-review commit invalidates the receipt), `verdict == "SHIP"`, distinct author vs. reviewer model (with optional cross-family normalization), freshness (`<= max_receipt_age_hours`, default `6h`), cold-path precondition cap (`len(niche_preconditions) <= 1` unless backed by a third-party `existing_issue_url`), non-empty `evidence_refs`, receipt not tracked in git, and runs `check` automatically unless `--skip-check` is passed.
+- Required fields: `head_sha` (40-char SHA-1 or 64-char SHA-256 matching live `HEAD`), `verdict` (`SHIP` | `FIX` | `DROP`), `author_model`, `reviewer_model`, `checked_at` (ISO-8601 UTC), `niche_preconditions`, `evidence_refs`.
+- Optional fields: `repo` (`owner/repo`), `existing_issue_url` (must match `^https://github\.com/<repo>/issues/\d+$`), `existing_issue_author`.
+- Enforces exact `HEAD` binding, `verdict == "SHIP"`, distinct normalized model family (strips `[...]` context tags and date suffixes; maps shorthand aliases like `opus`/`sonnet` -> `claude`), freshness (`<= max_receipt_age_hours`, default `6h`), cold-path cap (`len(niche_preconditions) <= 1` unless backed by a matching GitHub issue URL with a non-self author), non-empty `evidence_refs`, receipt not tracked in git, and runs `check` automatically unless `--skip-check` is passed.
+- **Trust boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are self-declared consistency checks, **not** cryptographic proof of independent review or issue authorship. `verify` ensures a valid `SHIP` receipt exists for this exact `HEAD`; it cannot stop a dishonest reviewer from rubber-stamping.
 
 ## Profiles & `.no-slop-pr.yml`
 
-- **`oss-pr`** (default): strict minimal diff budgets, `allow_doc_changes: false`, `require_prod_files: true`.
-- **`internal-dev`**: uncapped line budgets by default, `allow_doc_changes: true`, `require_prod_files: false`, while keeping all weakened-test, flaky-sleep, binary, secret/path, and AI-trailer guards active.
+- **`oss-pr`** (default): strict minimal diff budgets (`prod net <= 35`, `prod added <= 65`, `test net <= 90`, `test added <= 130`, `allow_doc_changes: false`, `require_prod_files: true`).
+- **`internal-dev`**: uncapped hard line budgets, `allow_doc_changes: true`, `require_prod_files: false`, with a non-blocking `SLICE_SUGGESTED` warning above `+400` net prod lines or `>10` prod files, while keeping all weakened-test, flaky-sleep, binary, secret/path, config-tamper, and AI-trailer checks active.
 
-See [.no-slop-pr.example.yml](.no-slop-pr.example.yml) for all supported keys. The built-in parser intentionally supports a clean, validated YAML subset (top-level scalars, 2-level section maps, inline/block string lists, booleans, `null`, numbers, and `#` comments) and fails fast with line numbers on unknown keys or unsupported YAML constructs.
+See [.no-slop-pr.example.yml](.no-slop-pr.example.yml) for supported keys. The built-in parser handles a minimal validated YAML subset (top-level scalars, 2-level section maps, inline/block string lists, booleans, `null`, numbers, UTF-8 BOM, `#` comments) and fails fast on unknown keys, empty scalar values, or unsupported YAML constructs.
 
-Copy [hooks/pre-push.example](hooks/pre-push.example) to `.git/hooks/pre-push` or run `no-slop-pr init --hook` (never overwrites existing config or hooks without `--force`).
+Copy [hooks/pre-push.example](hooks/pre-push.example) to `.git/hooks/pre-push` or run `no-slop-pr init --hook` (never overwrites existing files or broken symlinks without `--force`; set `NO_SLOP_PR_SKIP=1` to bypass WIP backup pushes).
 
-## Verification & Historical Replay Benchmark
-
-Run the deterministic unit test suite and real temporary-repo replay benchmark:
+## Verification Suites & Honest Limitations
 
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 eval/run_replay.py
 ```
 
-Measured v0.1 results on 20 real temporary git repositories derived from anonymized open-source merged and rejected/closed PR patterns (12 failure archetypes + 8 merged positive controls):
+- **Unit tests (`tests/`)**: deterministic `unittest` suite on real temporary git repositories (zero `sleep`), covering config loading, tamper prevention, renames, non-ASCII paths, diff-header spoofing, weakened-test heuristics, leak false positives, SHA-256 repos, strict GitHub issue URLs, and CLI exit codes.
+- **Synthetic static rule regression suite (`eval/`, 9 fixtures)**: hand-written fixtures asserting exact expected error codes for each static rule — all 9 match exact expected codes.
+- **Receipt checker policy suite (`eval/`, 6 fixtures)**: confirms `verify` rejects `FIX`/`DROP` verdicts, mismatched `HEAD`, same model family (`opus-5` vs `sonnet-5`), stale receipts/empty evidence, and `>1` niche precondition with an invalid issue URL. `no-slop-pr` does **not** detect over-engineering or public-contract regressions itself — the reviewer does; `verify` checks receipt consistency against `HEAD`.
+- **Clean control fixtures (`eval/`, 8 fixtures)**: 8 hand-written clean fixtures (including pure `git mv` renames, `/home/node/app`, `dependabot[bot]`, lockfiles, fake timers, and `internal-dev` `SLICE_SUGGESTED` warning) — 0 false positives.
+- **Explicit known misses (`eval/`, 4 expected-PASS fixtures)**: kept openly in `eval/cases.py` to document static blind spots:
+  1. Early `return` inserted before existing assertions in a test
+  2. Semantically weaker replacement written with strict assertion syntax (e.g. `assert f(21) == 42` -> `assert len(str(f(21))) >= 1`)
+  3. Unqualified imported sleep (`from time import sleep; sleep(0.1)`)
+  4. Multi-line `new Promise((r) => { setTimeout(r, 200); })`
 
-| Layer | Historical Failures Blocked | Good Controls False Positives |
-| --- | --- | --- |
-| `no-slop-pr check` alone (zero-token static) | **6 / 12 (50.0%)** | **0 / 8 (0.0%)** |
-| `no-slop-pr check + verify` (with cross-review receipt) | **12 / 12 (100.0%)** | **0 / 8 (0.0%)** |
-
-Unit tests: **35 / 35 passing** (zero `sleep`, real temp git repositories).
-
-### Explicit Limitations (Blind Spots)
-
-`no-slop-pr` is honest about what static tooling and receipt checks **cannot** prove:
-
-1. **Static `check` cannot evaluate premise validity or design taste**: cold multi-precondition rarity, over-engineering within line budgets, and unasked public-contract shifts slip past `check` alone (6/12 replay failures required `verify`).
-2. **`verify` cannot stop a dishonest reviewer**: it binds the receipt to exact `HEAD`, timestamp freshness, distinct models, cold-path caps, and non-empty evidence refs, but cannot prove the reviewer actually read the diff or ran the repro.
-3. **Test-diff heuristics are syntactic, not semantic**: they catch deleted assertions, `.skip`/`.only`, and naive truthiness downgrades, but cannot prove a rewritten assertion preserves equal behavioral coverage.
-4. **Runtime correctness, subtle concurrency races, and upstream maintainer preferences** remain outside static pre-push checks.
+> These `eval/` fixtures were written alongside the rules as regression and contract checks; they are **not** an empirical detection-rate measurement on unseen external PRs.
 
 ## Non-Goals
 
 - Replacing your coding agent, IDE, or issue tracker
 - Auto-merging pull requests without human review
-- Acting as an AI-authorship detector (the goal is signal and reliability, not banning AI)
+- Proving semantic test equivalence, runtime correctness, or cryptographic model authorship
 
 ## License
 

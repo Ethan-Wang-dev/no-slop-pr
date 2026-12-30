@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import fnmatch
 import os
 import re
 from typing import Any
 
-from no_slop_pr.config import Config
+from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, Config, ConfigError
 from no_slop_pr.git_ops import (
-    CommitInfo,
-    FileStat,
     detect_base_ref,
     get_commit_messages,
     get_current_branch,
@@ -20,62 +18,56 @@ from no_slop_pr.git_ops import (
     get_head_sha,
     get_numstat,
     get_unified_diff,
+    read_file_at_ref,
 )
 
 # ---------------------------------------------------------------------------
-# File classification
+# File classification (excludes lockfiles & CI workflows from prod line budget)
 # ---------------------------------------------------------------------------
 
-_NON_DOC_TXT_NAMES = frozenset({"cmakelists.txt"})
+_LOCKFILES = frozenset(
+    {
+        "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "cargo.lock",
+        "go.sum", "poetry.lock", "gemfile.lock", "composer.lock", "bun.lock", "bun.lockb",
+    }
+)
+_CI_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$", re.IGNORECASE)
 _DOC_EXT_RE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 _DOC_DIR_RE = re.compile(r"(?:^|/)docs?/", re.IGNORECASE)
-_TEST_FILE_RE = re.compile(
-    r"(?:^|/)__tests__/|"
-    r"(?:\.|_)(?:test|spec)\.[^/]+$|"
-    r"_test\.[^/]+$|"
-    r"(?:^|/)test_[^/]+\.py$|"
-    r"^tests/registry\.md$",
-    re.IGNORECASE,
-)
+_TEST_FILE_RE = re.compile(r"(?:^|/)__tests__/|(?:\.|_)(?:test|spec)\.[^/]+$|_test\.[^/]+$|(?:^|/)test_[^/]+\.py$", re.IGNORECASE)
 _TEST_DIR_RE = re.compile(r"(?:^|/)tests?/", re.IGNORECASE)
 
 
 def classify_file(path: str) -> str:
-    """Classify a repository-relative path as `'test'`, `'doc'`, or `'prod'`."""
+    """Classify a path as `'test'`, `'doc'`, `'meta'` (lockfiles/CI), or `'prod'`."""
     norm = path.replace("\\", "/")
     base = os.path.basename(norm).lower()
-
-    if norm.lower() == "tests/registry.md":
-        return "test"
+    if base in _LOCKFILES or _CI_WORKFLOW_RE.match(norm):
+        return "meta"
     if _TEST_FILE_RE.search(norm):
         return "test"
-    if base in _NON_DOC_TXT_NAMES or (
-        base.startswith("requirements") and base.endswith(".txt")
-    ):
+    if base == "cmakelists.txt" or (base.startswith("requirements") and base.endswith(".txt")):
         return "prod"
     if _DOC_EXT_RE.search(norm):
         return "doc"
     if _TEST_DIR_RE.search(norm):
         return "test"
-    if _DOC_DIR_RE.search(norm):
-        return "doc"
-    return "prod"
+    return "doc" if _DOC_DIR_RE.search(norm) else "prod"
 
 
 def _is_ignored(path: str, ignore_paths: tuple[str, ...]) -> bool:
     norm = path.replace("\\", "/")
-    for pat in ignore_paths:
-        p = pat.replace("\\", "/")
-        if fnmatch.fnmatch(norm, p) or norm.startswith(p.rstrip("/") + "/"):
-            return True
-    return False
+    return any(
+        fnmatch.fnmatch(norm, p.replace("\\", "/")) or norm.startswith(p.replace("\\", "/").rstrip("/") + "/")
+        for p in ignore_paths
+    )
 
 
 # ---------------------------------------------------------------------------
-# Unified diff parser
+# Hunk-count-aware unified diff parser (immune to `+++ x` content spoofing)
 # ---------------------------------------------------------------------------
 
-_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 @dataclass(frozen=True)
@@ -101,67 +93,50 @@ class FileDiff:
 
 
 def parse_unified_diff(diff_text: str) -> list[FileDiff]:
-    """Parse `git diff -U0 --no-renames` output into structured per-file hunks."""
     files: list[FileDiff] = []
     cur_file: FileDiff | None = None
     cur_hunk: DiffHunk | None = None
     old_path: str | None = None
-    old_line = 0
-    new_line = 0
+    old_line = new_line = old_rem = new_rem = 0
 
-    for raw_line in diff_text.splitlines():
-        if raw_line.startswith("diff --git "):
-            cur_file = None
-            cur_hunk = None
-            old_path = None
-            continue
-        if raw_line.startswith("--- "):
-            token = raw_line[4:].strip()
-            if token == "/dev/null":
-                old_path = None
-            elif token.startswith("a/"):
-                old_path = token[2:]
+    for raw in diff_text.splitlines():
+        if cur_hunk is not None and (old_rem > 0 or new_rem > 0):
+            if raw.startswith("\\"):
+                continue
+            if raw.startswith("-"):
+                cur_hunk.removed.append(DiffLine(old_line, raw[1:]))
+                old_line, old_rem = old_line + 1, old_rem - 1
+                continue
+            if raw.startswith("+"):
+                cur_hunk.added.append(DiffLine(new_line, raw[1:]))
+                new_line, new_rem = new_line + 1, new_rem - 1
+                continue
+            if raw.startswith(" "):
+                old_line, new_line, old_rem, new_rem = old_line + 1, new_line + 1, old_rem - 1, new_rem - 1
+                continue
+            old_rem = new_rem = 0
+
+        if raw.startswith("diff --git "):
+            cur_file = cur_hunk = old_path = None
+        elif raw.startswith("--- "):
+            tok = raw[4:].strip()
+            old_path = None if tok == "/dev/null" else (tok[2:] if tok.startswith("a/") else tok)
+        elif raw.startswith("+++ "):
+            tok = raw[4:].strip()
+            if tok == "/dev/null":
+                cur_file = FileDiff(old_path or "", is_new=False, is_deleted=True)
             else:
-                old_path = token
-            continue
-        if raw_line.startswith("+++ "):
-            token = raw_line[4:].strip()
-            if token == "/dev/null":
-                path = old_path or ""
-                cur_file = FileDiff(path=path, is_new=False, is_deleted=True)
-            else:
-                path = token[2:] if token.startswith("b/") else token
-                cur_file = FileDiff(
-                    path=path, is_new=(old_path is None), is_deleted=False
-                )
+                cur_file = FileDiff(tok[2:] if tok.startswith("b/") else tok, is_new=(old_path is None))
             if cur_file.path:
                 files.append(cur_file)
             cur_hunk = None
-            continue
-        if cur_file is None:
-            continue
-
-        hm = _HUNK_HEADER_RE.match(raw_line)
-        if hm:
+        elif cur_file is not None and (hm := _HUNK_RE.match(raw)):
             old_line = int(hm.group(1))
+            old_rem = int(hm.group(2)) if hm.group(2) is not None else 1
             new_line = int(hm.group(3))
-            cur_hunk = DiffHunk(old_start=old_line, new_start=new_line)
+            new_rem = int(hm.group(4)) if hm.group(4) is not None else 1
+            cur_hunk = DiffHunk(old_line, new_line)
             cur_file.hunks.append(cur_hunk)
-            continue
-
-        if cur_hunk is None:
-            continue
-
-        if raw_line.startswith("-") and not raw_line.startswith("---"):
-            cur_hunk.removed.append(DiffLine(line_no=old_line, text=raw_line[1:]))
-            old_line += 1
-        elif raw_line.startswith("+") and not raw_line.startswith("+++"):
-            cur_hunk.added.append(DiffLine(line_no=new_line, text=raw_line[1:]))
-            new_line += 1
-        elif raw_line.startswith(" "):
-            old_line += 1
-            new_line += 1
-
     return files
 
 
@@ -169,150 +144,83 @@ def parse_unified_diff(diff_text: str) -> list[FileDiff]:
 # Detection patterns (generic defaults — zero personal identifiers)
 # ---------------------------------------------------------------------------
 
-def _is_comment_line(text: str) -> bool:
+
+def _is_comment(text: str) -> bool:
     s = text.strip()
-    if not s:
-        return True
-    if s.startswith(("//", "/*", "*", "*/", "-- ", "<!--")):
-        return True
-    # Treat `#` as comment except Rust attributes `#[...]` / `#![...]`.
-    if s.startswith("#") and not s.startswith(("#[", "#![")):
-        return True
-    return False
+    return not s or s.startswith(("//", "/*", "*", "*/", "-- ", "<!--")) or (s.startswith("#") and not s.startswith(("#[", "#![")))
 
 
-_SKIP_OR_ONLY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"\b(?:test|it|describe|context|suite)\.(?:skip|only|todo|fixme)\s*\("),
-        "test skip/only/fixme modifier",
-    ),
-    (
-        re.compile(r"\b(?:xit|xdescribe|xtest|fit|fdescribe)\s*\("),
-        "disabled/focused test helper",
-    ),
-    (
-        re.compile(r"@pytest\.mark\.(?:skip|skipif|xfail)\b"),
-        "pytest skip/xfail decorator",
-    ),
-    (
-        re.compile(r"@unittest\.skip(?:If|Unless)?\b"),
-        "unittest skip decorator",
-    ),
-    (
-        re.compile(r"\b(?:pytest|self)\.skip\s*\(|\bself\.skipTest\s*\("),
-        "runtime test skip call",
-    ),
-    (
-        re.compile(r"\b[A-Za-z_]\w*\.(?:Skip|Skipf|SkipNow)\s*\("),
-        "Go t.Skip call",
-    ),
-    (
-        re.compile(r"#\[ignore\b"),
-        "Rust #[ignore] attribute",
-    ),
-    (
-        re.compile(r"@(?:Disabled|Ignore)\b"),
-        "JUnit @Disabled/@Ignore annotation",
-    ),
+_SKIP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:test|it|describe|context|suite)\.(?:skip|only|todo|fixme)\s*\("), "test skip/only/fixme modifier"),
+    (re.compile(r"\b(?:xit|xdescribe|xtest|fit|fdescribe)\s*\("), "disabled/focused test helper"),
+    (re.compile(r"@pytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.skip(?:If|Unless)?\b"), "Python skip/xfail decorator"),
+    (re.compile(r"\b(?:pytest|self)\.skip\s*\(|\bself\.skipTest\s*\("), "runtime test skip call"),
+    (re.compile(r"\b[A-Za-z_]\w*\.(?:Skip|Skipf|SkipNow)\s*\("), "Go t.Skip call"),
+    (re.compile(r"#\[ignore\b|@(?:Disabled|Ignore)\b"), "test ignore/disabled attribute"),
 )
 
-_ASSERTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^\s*assert\b"),
-    re.compile(r"\bself\.assert[A-Z]\w*\s*\("),
-    re.compile(r"\bpytest\.raises\s*\("),
-    re.compile(r"\bexpect\s*\("),
-    re.compile(r"\bassert(?:\.[A-Za-z_]\w*)?\s*\("),
-    re.compile(r"\bassert(?:_eq|_ne|_matches)?!\s*\("),
-    re.compile(r"\b(?:assert|require)\.[A-Z]\w*\s*\("),
-    re.compile(r"\bAssert\.[A-Z]\w*\s*\("),
-    re.compile(r"\b(?:t|b|tb)\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\("),
+_ASSERT_RE = re.compile(
+    r"^\s*assert\b|\bself\.assert[A-Z]\w*\s*\(|\bpytest\.raises\s*\(|\bexpect\s*\(|"
+    r"\bassert(?:\.[A-Za-z_]\w*)?\s*\(|\bassert(?:_eq|_ne|_matches)?!\s*\(|"
+    r"\b(?:assert|require|Assert)\.[A-Z]\w*\s*\(|\b(?:t|b|tb)\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\("
 )
-
-_STRICT_ASSERTION_RE = re.compile(
+_STRICT_ASSERT_RE = re.compile(
     r"\.(?:toBe|toEqual|toStrictEqual|toContain|toMatch|toThrow|toHaveLength|toHaveBeenCalledWith)\s*\(|"
     r"\bself\.assert(?:Equal|NotEqual|In|NotIn|Raises|DictEqual|ListEqual|Regex)\s*\(|"
     r"^\s*assert\s+.+(?:==|!=|<=|>=|<|>|\bin\b|\bis\s+(?:True|False)\b)|"
-    r"\bassert_(?:eq|ne|matches)!\s*\(|"
-    r"\b(?:assert|require)\.(?:Equal|NoError|ErrorIs|ErrorContains|Len)\s*\("
+    r"\bassert_(?:eq|ne|matches)!\s*\(|\b(?:assert|require)\.(?:Equal|NoError|ErrorIs|ErrorContains|Len)\s*\("
 )
-
-_WEAK_REPLACEMENT_RE = re.compile(
-    r"\.(?:toBeDefined|toBeTruthy|toBeAnything)\s*\(\s*\)|"
-    r"^\s*assert\s+True\b|"
-    r"\bself\.assertTrue\s*\(\s*True\s*\)|"
-    r"^\s*assert\s+[A-Za-z_][A-Za-z0-9_.\[\]()]*(?:\s+is\s+not\s+None)?\s*$"
+_WEAK_ASSERT_RE = re.compile(
+    r"\.(?:toBeDefined|toBeTruthy|toBeAnything|toBeNull|toBeUndefined)\s*\(\s*\)|"
+    r"\.not\.(?:toBeNull|toBeUndefined)\s*\(\s*\)|^\s*assert\s+True\b|"
+    r"\bself\.assert(?:True\s*\(\s*[A-Za-z_][A-Za-z0-9_.\[\]]*\s*\)|IsNotNone\s*\(|IsNone\s*\()|"
+    r"^\s*assert\s+[A-Za-z_][A-Za-z0-9_.\[\]()]*(?:\s+is\s+(?:not\s+)?None)?\s*$"
 )
-
-_TEST_HEADER_RE = re.compile(
-    r"^\s*(?:(?:async\s+)?def\s+test_|"
-    r"(?:test|it)\s*\(|"
-    r"func\s+Test\w*\s*\(|"
-    r"#\[test\]|"
-    r"(?:async\s+)?fn\s+test_|"
-    r"@Test\b)"
+_SELF_CMP_RE = re.compile(
+    r"\bassertEqual\s*\(\s*([^,]+?)\s*,\s*\1\s*\)|"
+    r"\bexpect\s*\(\s*([^)]+?)\s*\)\s*\.to(?:Be|Equal|StrictEqual)\s*\(\s*\2\s*\)|"
+    r"^\s*assert\s+(.+?)\s*==\s*\3\s*$"
 )
+_TEST_HEADER_RE = re.compile(r"^\s*(?:(?:async\s+)?def\s+test_|(?:test|it)\s*\(|func\s+Test\w*\s*\(|#\[test\]|(?:async\s+)?fn\s+test_|@Test\b)")
+_IF_GUARD_RE = re.compile(r"^\s*if\b")
 
-_FLAKY_SLEEP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\btime\.Sleep\s*\("), "time.Sleep"),
-    (re.compile(r"\btime\.sleep\s*\("), "time.sleep"),
-    (
-        re.compile(r"\basyncio\.sleep\s*\(\s*(?!0(?:\.0+)?\s*\))"),
-        "asyncio.sleep",
-    ),
-    (
-        re.compile(r"\bnew\s+Promise\s*\(.*\bsetTimeout\s*\("),
-        "Promise + setTimeout sleep",
-    ),
+_SLEEP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\btime\.Sleep\s*\(|\btime\.sleep\s*\("), "blocking sleep"),
+    (re.compile(r"\basyncio\.sleep\s*\(\s*(?!0(?:\.0+)?\s*\))"), "asyncio.sleep"),
+    (re.compile(r"\bnew\s+Promise\s*\(.*\bsetTimeout\s*\("), "Promise + setTimeout sleep"),
     (re.compile(r"\bpage\.waitForTimeout\s*\("), "page.waitForTimeout"),
-    (re.compile(r"\bstd::thread::sleep\s*\("), "std::thread::sleep"),
-    (re.compile(r"\btokio::time::sleep\s*\("), "tokio::time::sleep"),
-    (re.compile(r"\bThread\.sleep\s*\("), "Thread.sleep"),
+    (re.compile(r"\b(?:std::thread|tokio::time|Thread)\.sleep\s*\("), "thread/async sleep"),
 )
-
-_FAKE_TIMER_CONTEXT_RE = re.compile(
-    r"\b(?:vi|jest|sinon)\.useFakeTimers\s*\(|"
-    r"\bpage\.clock\.install\s*\(|"
-    r"\btokio::time::pause\s*\(|"
-    r"\bfreeze_time\s*\(|"
-    r"\b(?:fake_clock|fakeClock|FakeTimers)\b"
+_FAKE_TIMER_RE = re.compile(
+    r"\b(?:vi|jest|sinon)\.useFakeTimers\s*\(|\bpage\.clock\.install\s*\(|"
+    r"\btokio::time::pause\s*\(|\bfreeze_time\s*\(|\b(?:fake_clock|fakeClock|FakeTimers)\b"
 )
-
 _LOCAL_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9_])/Users/[A-Za-z0-9._-]+/"), "macOS local home path"),
-    (re.compile(r"(?<![A-Za-z0-9_])/home/[A-Za-z0-9._-]+/"), "Linux local home path"),
+    (re.compile(r"(?<![A-Za-z0-9_])/home/(?!node/|runner/|vscode/|ubuntu/|app/|user/)[A-Za-z0-9._-]+/"), "Linux local home path"),
     (re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\"), "Windows local home path"),
 )
-
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "GitHub token"),
-    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "GitHub fine-grained PAT"),
-    (
-        re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b"),
-        "API secret key (sk-*)",
-    ),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "GitHub token"),
+    (re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b"), "API secret key (sk-*)"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "AWS access key ID"),
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "Slack token"),
-    (
-        re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
-        "private key block",
-    ),
+    (re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"), "private key block"),
 )
-
 _AI_TRAILER_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"Co-Authored-"
-            r"By:\s*.*(?:"
+            r"Co-Authored-" r"By:\s*.*(?:"
             r"claude|gemini|anthropic|openai|chatgpt|copilot|cursor|windsurf|codex|antigravity|"
-            r"noreply@anthropic\.com|\[bot\])",
+            r"devin|aider|noreply@anthropic\.com)",
             re.IGNORECASE,
         ),
         "AI Co-Authored trailer",
     ),
     (
         re.compile(
-            r"(?:Generated|Created|Written)\s+(?:with|by)\s+"
-            r"(?:Claude|Gemini|ChatGPT|Codex|Copilot|Cursor|AI)\b",
+            r"(?:Generated|Created|Written)\s+(?:with|by)\s+" r"(?:Claude|Gemini|ChatGPT|Codex|Copilot|AI)\b|"
+            r"(?:Generated|Created|Written)\s+with\s+" r"Cursor\b",
             re.IGNORECASE,
         ),
         "AI attribution footer",
@@ -321,29 +229,33 @@ _AI_TRAILER_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 # ---------------------------------------------------------------------------
-# Structured result types
+# Shared result types & compact finding helpers
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class Finding:
     code: str
-    severity: str  # "error" | "warning"
+    severity: str
     message: str
     file: str | None = None
     line: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "code": self.code,
-            "severity": self.severity,
-            "message": self.message,
-        }
+        d: dict[str, Any] = {"code": self.code, "severity": self.severity, "message": self.message}
         if self.file is not None:
-            payload["file"] = self.file
+            d["file"] = self.file
         if self.line is not None:
-            payload["line"] = self.line
-        return payload
+            d["line"] = self.line
+        return d
+
+
+def err(findings: list[Finding], code: str, message: str, file: str | None = None, line: int | None = None) -> None:
+    findings.append(Finding(code, "error", message, file, line))
+
+
+def warn(findings: list[Finding], code: str, message: str, file: str | None = None, line: int | None = None) -> None:
+    findings.append(Finding(code, "warning", message, file, line))
 
 
 @dataclass
@@ -368,31 +280,16 @@ class DiffMetrics:
         return self.test_added - self.test_deleted
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "prod_files": len(self.prod_files),
-            "prod_added": self.prod_added,
-            "prod_deleted": self.prod_deleted,
-            "prod_net": self.prod_net,
-            "test_files": len(self.test_files),
-            "test_added": self.test_added,
-            "test_deleted": self.test_deleted,
-            "test_net": self.test_net,
-            "doc_files": len(self.doc_files),
-            "doc_added": self.doc_added,
-            "doc_deleted": self.doc_deleted,
-            "binary_files": len(self.binary_files),
-        }
+        raw = asdict(self)
+        return {**{k: len(v) if isinstance(v, list) else v for k, v in raw.items()}, "prod_net": self.prod_net, "test_net": self.test_net}
 
 
 @dataclass
-class CheckResult:
+class GateResult:
     profile: str
-    base_ref: str
     branch: str
     head_sha: str
-    metrics: DiffMetrics
     findings: list[Finding] = field(default_factory=list)
-    draft_files_checked: list[str] = field(default_factory=list)
 
     @property
     def errors(self) -> list[Finding]:
@@ -404,20 +301,32 @@ class CheckResult:
 
     @property
     def passed(self) -> bool:
-        return len(self.errors) == 0
+        return not self.errors
 
-    def to_dict(self) -> dict[str, Any]:
+    def _base_dict(self) -> dict[str, Any]:
         return {
             "verdict": "PASS" if self.passed else "FAIL",
             "profile": self.profile,
-            "base_ref": self.base_ref,
             "branch": self.branch,
             "head_sha": self.head_sha,
-            "metrics": self.metrics.to_dict(),
-            "draft_files_checked": self.draft_files_checked,
             "error_count": len(self.errors),
             "warning_count": len(self.warnings),
             "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+@dataclass
+class CheckResult(GateResult):
+    base_ref: str = ""
+    metrics: DiffMetrics = field(default_factory=DiffMetrics)
+    draft_files_checked: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            **self._base_dict(),
+            "base_ref": self.base_ref,
+            "metrics": self.metrics.to_dict(),
+            "draft_files_checked": self.draft_files_checked,
         }
 
 
@@ -426,380 +335,152 @@ class CheckResult:
 # ---------------------------------------------------------------------------
 
 
-def _is_assertion_line(text: str) -> bool:
-    if _is_comment_line(text):
-        return False
-    return any(p.search(text) for p in _ASSERTION_PATTERNS)
+def _is_assertion(text: str) -> bool:
+    return not _is_comment(text) and bool(_ASSERT_RE.search(text))
 
 
-def _normalize_line(text: str) -> str:
-    return " ".join(text.strip().split())
+def _indent(text: str) -> int:
+    return len(text) - len(text.lstrip(" \t"))
+
+
+def _norm_indented(text: str) -> str:
+    ind = _indent(text)
+    return text[:ind] + " ".join(text[ind:].split())
 
 
 def _file_uses_fake_timers(repo_root: str, file_diff: FileDiff) -> bool:
-    full_path = os.path.join(repo_root, file_diff.path)
-    if os.path.isfile(full_path):
-        try:
-            with open(full_path, "r", encoding="utf-8", errors="replace") as fh:
-                if _FAKE_TIMER_CONTEXT_RE.search(fh.read()):
-                    return True
-        except OSError:
-            pass
-    for hunk in file_diff.hunks:
-        for line in hunk.added:
-            if not _is_comment_line(line.text) and _FAKE_TIMER_CONTEXT_RE.search(line.text):
-                return True
-    return False
+    content = read_file_at_ref(repo_root, "HEAD", file_diff.path) or ""
+    lines = content.splitlines() if content else [dl.text for h in file_diff.hunks for dl in h.added]
+    return any(not _is_comment(ln) and _FAKE_TIMER_RE.search(ln) for ln in lines)
 
 
 def _check_weakened_tests(file_diff: FileDiff, findings: list[Finding]) -> None:
-    # 1. Added .skip / .only / @pytest.mark.skip / t.Skip / #[ignore]
     for hunk in file_diff.hunks:
-        removed_skips = sum(
-            1
-            for dl in hunk.removed
-            if not _is_comment_line(dl.text)
-            and any(p.search(dl.text) for p, _ in _SKIP_OR_ONLY_PATTERNS)
-        )
-        added_skip_hits: list[tuple[DiffLine, str]] = []
-        for dl in hunk.added:
-            if _is_comment_line(dl.text):
-                continue
-            for pat, desc in _SKIP_OR_ONLY_PATTERNS:
-                if pat.search(dl.text):
-                    added_skip_hits.append((dl, desc))
-                    break
-        if len(added_skip_hits) > removed_skips:
-            for dl, desc in added_skip_hits[removed_skips:]:
-                findings.append(
-                    Finding(
-                        code="TEST_SKIP_OR_ONLY_ADDED",
-                        severity="error",
-                        message=f"Added {desc}: {dl.text.strip()[:90]}",
-                        file=file_diff.path,
-                        line=dl.line_no,
-                    )
-                )
-
-    # 2. Deleted entire test file that contained assertions
-    if file_diff.is_deleted:
-        removed_asserts = [
-            dl
-            for hunk in file_diff.hunks
-            for dl in hunk.removed
-            if _is_assertion_line(dl.text)
+        rem_skips = sum(1 for dl in hunk.removed if not _is_comment(dl.text) and any(p.search(dl.text) for p, _ in _SKIP_PATTERNS))
+        add_hits = [
+            (dl, desc)
+            for dl in hunk.added
+            if not _is_comment(dl.text)
+            for pat, desc in _SKIP_PATTERNS
+            if pat.search(dl.text)
         ]
-        if removed_asserts:
-            findings.append(
-                Finding(
-                    code="WEAKENED_EXISTING_TEST",
-                    severity="error",
-                    message=(
-                        f"Deleted test file containing {len(removed_asserts)} assertion(s)"
-                    ),
-                    file=file_diff.path,
-                    line=removed_asserts[0].line_no,
-                )
-            )
+        for dl, desc in add_hits[rem_skips:]:
+            err(findings, "TEST_SKIP_OR_ONLY_ADDED", f"Added {desc}: {dl.text.strip()[:90]}", file_diff.path, dl.line_no)
+
+    if file_diff.is_deleted:
+        rem = [dl for h in file_diff.hunks for dl in h.removed if _is_assertion(dl.text)]
+        if rem:
+            err(findings, "WEAKENED_EXISTING_TEST", f"Deleted test file containing {len(rem)} assertion(s)", file_diff.path, rem[0].line_no)
         return
 
-    # 3. Cancel verbatim moved assertions across hunks in the same file
-    added_norm_counts: Counter[str] = Counter()
+    added_norm = Counter(_norm_indented(dl.text) for h in file_diff.hunks for dl in h.added if _is_assertion(dl.text))
     for hunk in file_diff.hunks:
-        for dl in hunk.added:
-            if _is_assertion_line(dl.text):
-                added_norm_counts[_normalize_line(dl.text)] += 1
-
-    # 4. Per-hunk assertion deletion or explicit weakening replacement
-    for hunk_idx, hunk in enumerate(file_diff.hunks):
-        removed_asserts = [dl for dl in hunk.removed if _is_assertion_line(dl.text)]
-        if not removed_asserts:
+        rem_asserts = [dl for dl in hunk.removed if _is_assertion(dl.text)]
+        if not rem_asserts:
             continue
-
-        unmatched_removed: list[DiffLine] = []
-        for dl in removed_asserts:
-            norm = _normalize_line(dl.text)
-            if added_norm_counts[norm] > 0:
-                added_norm_counts[norm] -= 1
+        unmatched: list[DiffLine] = []
+        for dl in rem_asserts:
+            key = _norm_indented(dl.text)
+            if added_norm[key] > 0:
+                added_norm[key] -= 1
             else:
-                unmatched_removed.append(dl)
-
-        if not unmatched_removed:
+                unmatched.append(dl)
+        if not unmatched:
             continue
 
-        removed_has_header = any(
-            _TEST_HEADER_RE.match(dl.text) for dl in hunk.removed
-        )
-        candidate_added: list[DiffLine] = []
+        rem_has_header = any(_TEST_HEADER_RE.match(dl.text) for dl in hunk.removed)
+        rem_min_ind = min(_indent(dl.text) for dl in unmatched)
+        if_ind: int | None = None
+        valid_repl: list[DiffLine] = []
         for dl in hunk.added:
-            if not removed_has_header and _TEST_HEADER_RE.match(dl.text):
+            if not rem_has_header and _TEST_HEADER_RE.match(dl.text):
                 break
-            candidate_added.append(dl)
+            if _is_comment(dl.text):
+                continue
+            ind = _indent(dl.text)
+            if if_ind is not None and ind <= if_ind:
+                if_ind = None
+            if _IF_GUARD_RE.match(dl.text) and ind <= rem_min_ind:
+                if_ind = ind
+                continue
+            if _is_assertion(dl.text) and (if_ind is None or ind <= if_ind):
+                valid_repl.append(dl)
 
-        added_asserts = [dl for dl in candidate_added if _is_assertion_line(dl.text)]
-
-        # If a test block was relocated to another hunk in the same file while
-        # refactoring its assertions, match it via shared non-assertion code lines.
-        if not added_asserts:
-            removed_non_asserts = {
-                _normalize_line(dl.text)
-                for dl in hunk.removed
-                if not _is_comment_line(dl.text)
-                and not _is_assertion_line(dl.text)
-                and len(_normalize_line(dl.text)) >= 6
-            }
-            if removed_non_asserts:
-                for other_idx, other_hunk in enumerate(file_diff.hunks):
-                    if other_idx == hunk_idx:
-                        continue
-                    other_added_non_asserts = {
-                        _normalize_line(dl.text)
-                        for dl in other_hunk.added
-                        if not _is_comment_line(dl.text)
-                        and not _is_assertion_line(dl.text)
-                    }
-                    if removed_non_asserts & other_added_non_asserts:
-                        other_asserts = [
-                            dl for dl in other_hunk.added if _is_assertion_line(dl.text)
-                        ]
-                        if other_asserts:
-                            added_asserts = other_asserts
-                            break
-
-        if not added_asserts:
-            sample = unmatched_removed[0]
-            findings.append(
-                Finding(
-                    code="WEAKENED_EXISTING_TEST",
-                    severity="error",
-                    message=(
-                        f"Removed {len(unmatched_removed)} existing test assertion(s) "
-                        f"without replacement: {sample.text.strip()[:90]}"
-                    ),
-                    file=file_diff.path,
-                    line=sample.line_no,
-                )
-            )
+        if not valid_repl:
+            s = unmatched[0]
+            err(findings, "WEAKENED_EXISTING_TEST", f"Removed or conditionally wrapped {len(unmatched)} existing assertion(s): {s.text.strip()[:90]}", file_diff.path, s.line_no)
             continue
 
-        # Detect explicit strict -> trivially-weak replacement
-        removed_strict = [dl for dl in unmatched_removed if _STRICT_ASSERTION_RE.search(dl.text)]
-        added_strict = [dl for dl in added_asserts if _STRICT_ASSERTION_RE.search(dl.text)]
-        added_weak = [dl for dl in added_asserts if _WEAK_REPLACEMENT_RE.search(dl.text)]
-        if removed_strict and not added_strict and added_weak:
-            sample = added_weak[0]
-            findings.append(
-                Finding(
-                    code="WEAKENED_EXISTING_TEST",
-                    severity="error",
-                    message=(
-                        f"Replaced strict assertion with weaker check: "
-                        f"{sample.text.strip()[:90]}"
-                    ),
-                    file=file_diff.path,
-                    line=sample.line_no,
-                )
-            )
+        rem_strict = [dl for dl in unmatched if _STRICT_ASSERT_RE.search(dl.text) and not _WEAK_ASSERT_RE.search(dl.text)]
+        add_strict = [dl for dl in valid_repl if _STRICT_ASSERT_RE.search(dl.text) and not _WEAK_ASSERT_RE.search(dl.text) and not _SELF_CMP_RE.search(dl.text)]
+        add_weak = [dl for dl in valid_repl if _WEAK_ASSERT_RE.search(dl.text) or _SELF_CMP_RE.search(dl.text)]
+        if rem_strict and not add_strict and add_weak:
+            s = add_weak[0]
+            err(findings, "WEAKENED_EXISTING_TEST", f"Replaced strict assertion with weaker check: {s.text.strip()[:90]}", file_diff.path, s.line_no)
 
 
-def _check_flaky_sleeps(
-    repo_root: str,
-    file_diff: FileDiff,
-    fake_timers: bool,
-    findings: list[Finding],
-) -> None:
+def _check_flaky_sleeps(repo_root: str, file_diff: FileDiff, fake_timers: bool, findings: list[Finding]) -> None:
     if fake_timers or _file_uses_fake_timers(repo_root, file_diff):
         return
     for hunk in file_diff.hunks:
         for dl in hunk.added:
-            if _is_comment_line(dl.text):
+            if _is_comment(dl.text):
                 continue
-            for pat, desc in _FLAKY_SLEEP_PATTERNS:
+            for pat, desc in _SLEEP_PATTERNS:
                 if pat.search(dl.text):
-                    findings.append(
-                        Finding(
-                            code="FLAKY_SLEEP_IN_TEST",
-                            severity="error",
-                            message=f"Flaky {desc} in added test line: {dl.text.strip()[:90]}",
-                            file=file_diff.path,
-                            line=dl.line_no,
-                        )
-                    )
+                    err(findings, "FLAKY_SLEEP_IN_TEST", f"Flaky {desc} in added test line: {dl.text.strip()[:90]}", file_diff.path, dl.line_no)
                     break
 
 
-def _scan_text_patterns(
-    text: str,
-    *,
-    source_label: str,
-    line_no: int | None,
-    config: Config,
-    compiled_extra: list[tuple[re.Pattern[str], str]],
-    findings: list[Finding],
-) -> None:
+def _scan_text(text: str, source: str, line_no: int | None, config: Config, extra: list[tuple[re.Pattern[str], str]], findings: list[Finding]) -> None:
     if config.checks.block_secrets_and_paths:
         for pat, desc in _LOCAL_PATH_PATTERNS:
             if pat.search(text):
-                findings.append(
-                    Finding(
-                        code="LOCAL_PATH_LEAK",
-                        severity="error",
-                        message=f"Found {desc} in {source_label}",
-                        file=source_label,
-                        line=line_no,
-                    )
-                )
+                err(findings, "LOCAL_PATH_LEAK", f"Found {desc} in {source}", source, line_no)
                 break
         for pat, desc in _SECRET_PATTERNS:
             if pat.search(text):
-                findings.append(
-                    Finding(
-                        code="SECRET_LEAK",
-                        severity="error",
-                        message=f"Potential {desc} detected in {source_label}",
-                        file=source_label,
-                        line=line_no,
-                    )
-                )
+                err(findings, "SECRET_LEAK", f"Potential {desc} detected in {source}", source, line_no)
                 break
-
     if config.checks.block_ai_trailers:
         for pat, desc in _AI_TRAILER_PATTERNS:
             if pat.search(text):
-                findings.append(
-                    Finding(
-                        code="FORBIDDEN_AI_TRAILER",
-                        severity="error",
-                        message=f"Found {desc} in {source_label}",
-                        file=source_label,
-                        line=line_no,
-                    )
-                )
+                err(findings, "FORBIDDEN_AI_TRAILER", f"Found {desc} in {source}", source, line_no)
                 break
-
-    for pat, raw_pat in compiled_extra:
+    for pat, raw_pat in extra:
         if pat.search(text):
-            findings.append(
-                Finding(
-                    code="BLOCKED_PATTERN_MATCH",
-                    severity="error",
-                    message=f"Matched custom blocked pattern ({raw_pat!r}) in {source_label}",
-                    file=source_label,
-                    line=line_no,
-                )
-            )
+            err(findings, "BLOCKED_PATTERN_MATCH", f"Matched custom blocked pattern ({raw_pat!r}) in {source}", source, line_no)
 
 
 def _check_budgets(metrics: DiffMetrics, config: Config, findings: list[Finding]) -> None:
     b = config.budget
-    if not b.allow_binary_files and metrics.binary_files:
-        findings.append(
-            Finding(
-                code="BINARY_FILES_IN_DIFF",
-                severity="error",
-                message=f"Unexpected binary file(s) in diff: {', '.join(metrics.binary_files[:5])}",
-                file=metrics.binary_files[0],
-            )
-        )
+    if metrics.binary_files:
+        err(findings, "BINARY_FILES_IN_DIFF", f"Unexpected binary file(s): {', '.join(metrics.binary_files[:5])}", metrics.binary_files[0])
+    if not metrics.prod_files:
+        (err if b.require_prod_files else warn)(findings, "ZERO_PROD_FILES", "Diff touches 0 production files")
 
-    if len(metrics.prod_files) == 0:
-        sev = "error" if b.require_prod_files else "warning"
-        findings.append(
-            Finding(
-                code="ZERO_PROD_FILES",
-                severity=sev,
-                message="Diff touches 0 production files",
-            )
-        )
-
-    if b.max_prod_net_lines is not None and metrics.prod_net > b.max_prod_net_lines:
-        findings.append(
-            Finding(
-                code="PROD_NET_BUDGET_EXCEEDED",
-                severity="error",
-                message=(
-                    f"Production net lines (+{metrics.prod_net}) exceed budget "
-                    f"(max {b.max_prod_net_lines})"
-                ),
-            )
-        )
-    if b.max_prod_added_lines is not None and metrics.prod_added > b.max_prod_added_lines:
-        findings.append(
-            Finding(
-                code="PROD_ADDED_BUDGET_EXCEEDED",
-                severity="error",
-                message=(
-                    f"Production added lines (+{metrics.prod_added}) exceed budget "
-                    f"(max {b.max_prod_added_lines})"
-                ),
-            )
-        )
-    if b.max_test_net_lines is not None and metrics.test_net > b.max_test_net_lines:
-        findings.append(
-            Finding(
-                code="TEST_NET_BUDGET_EXCEEDED",
-                severity="error",
-                message=(
-                    f"Test net lines (+{metrics.test_net}) exceed budget "
-                    f"(max {b.max_test_net_lines})"
-                ),
-            )
-        )
-    if b.max_test_added_lines is not None and metrics.test_added > b.max_test_added_lines:
-        findings.append(
-            Finding(
-                code="TEST_ADDED_BUDGET_EXCEEDED",
-                severity="error",
-                message=(
-                    f"Test added lines (+{metrics.test_added}) exceed budget "
-                    f"(max {b.max_test_added_lines})"
-                ),
-            )
-        )
+    for code, label, actual, limit in (
+        ("PROD_NET_BUDGET_EXCEEDED", "Production net lines", metrics.prod_net, b.max_prod_net_lines),
+        ("PROD_ADDED_BUDGET_EXCEEDED", "Production added lines", metrics.prod_added, b.max_prod_added_lines),
+        ("TEST_NET_BUDGET_EXCEEDED", "Test net lines", metrics.test_net, b.max_test_net_lines),
+        ("TEST_ADDED_BUDGET_EXCEEDED", "Test added lines", metrics.test_added, b.max_test_added_lines),
+    ):
+        if limit is not None and actual > limit:
+            err(findings, code, f"{label} (+{actual}) exceed budget (max {limit})")
 
     if not b.allow_doc_changes and metrics.doc_files:
-        findings.append(
-            Finding(
-                code="UNALLOWED_DOC_CHANGES",
-                severity="error",
-                message=(
-                    f"Doc changes are disabled in profile {config.profile!r}: "
-                    f"{', '.join(metrics.doc_files[:5])}"
-                ),
-                file=metrics.doc_files[0],
-            )
-        )
-    elif b.max_doc_files is not None and len(metrics.doc_files) > b.max_doc_files:
-        findings.append(
-            Finding(
-                code="DOC_FILE_BUDGET_EXCEEDED",
-                severity="error",
-                message=(
-                    f"Modified {len(metrics.doc_files)} doc file(s), exceeding max "
-                    f"{b.max_doc_files}: {', '.join(metrics.doc_files[:5])}"
-                ),
-                file=metrics.doc_files[0],
-            )
-        )
+        err(findings, "UNALLOWED_DOC_CHANGES", f"Doc changes disabled in {config.profile!r}: {', '.join(metrics.doc_files[:5])}", metrics.doc_files[0])
 
-
-def scan_draft_file(
-    draft_path: str,
-    config: Config,
-    compiled_extra: list[tuple[re.Pattern[str], str]],
-    findings: list[Finding],
-) -> None:
-    """Scan a PR/Issue draft markdown or text file line by line."""
-    with open(draft_path, "r", encoding="utf-8", errors="replace") as fh:
-        for idx, line in enumerate(fh, start=1):
-            _scan_text_patterns(
-                line.rstrip("\n"),
-                source_label=draft_path,
-                line_no=idx,
-                config=config,
-                compiled_extra=compiled_extra,
-                findings=findings,
-            )
+    reasons = [
+        r
+        for r in (
+            f"prod net +{metrics.prod_net} > {b.warn_prod_net_lines}" if b.warn_prod_net_lines is not None and metrics.prod_net > b.warn_prod_net_lines else "",
+            f"{len(metrics.prod_files)} prod files > {b.warn_prod_files}" if b.warn_prod_files is not None and len(metrics.prod_files) > b.warn_prod_files else "",
+        )
+        if r
+    ]
+    if reasons:
+        warn(findings, "SLICE_SUGGESTED", f"Large change ({', '.join(reasons)}); consider splitting into smaller slices")
 
 
 def run_check(
@@ -810,109 +491,70 @@ def run_check(
     draft_paths: list[str] | None = None,
     fake_timers: bool = False,
     allow_dirty: bool = False,
+    explicit_config: bool = False,
 ) -> CheckResult:
     """Run all objective `no-slop-pr check` rules against a git repository."""
     resolved_base = detect_base_ref(repo_root, base_ref)
-    head_sha = get_head_sha(repo_root)
-    branch = get_current_branch(repo_root)
-
+    head_sha, branch = get_head_sha(repo_root), get_current_branch(repo_root)
     findings: list[Finding] = []
     metrics = DiffMetrics()
 
-    # 1. Dirty tracked worktree check
-    if not allow_dirty and not config.checks.allow_dirty_worktree:
+    if not allow_dirty:
         dirty = get_dirty_tracked_files(repo_root)
         if dirty:
-            findings.append(
-                Finding(
-                    code="DIRTY_TRACKED_WORKTREE",
-                    severity="error",
-                    message=(
-                        f"Commit or clean tracked changes before running gate "
-                        f"({len(dirty)} dirty file(s): {', '.join(dirty[:4])})"
-                    ),
-                    file=dirty[0],
-                )
-            )
+            err(findings, "DIRTY_TRACKED_WORKTREE", f"Commit or clean {len(dirty)} dirty tracked file(s): {', '.join(dirty[:4])}", dirty[0])
 
-    # 2. File classification & budget metrics
-    stats: list[FileStat] = get_numstat(repo_root, resolved_base)
-    for st in stats:
-        if _is_ignored(st.path, config.checks.ignore_paths):
+    for st in get_numstat(repo_root, resolved_base):
+        if st.path == DEFAULT_CONFIG_FILENAME or st.old_path == DEFAULT_CONFIG_FILENAME:
+            (warn if explicit_config else err)(
+                findings,
+                "CONFIG_CHANGED_IN_DIFF",
+                f"Diff modifies {DEFAULT_CONFIG_FILENAME}; gate rules load from {resolved_base} (pass --config explicitly for intentional config PRs)",
+                DEFAULT_CONFIG_FILENAME,
+            )
+        if _is_ignored(st.path, config.checks.ignore_paths) or st.is_pure_rename:
             continue
         if st.is_binary:
             metrics.binary_files.append(st.path)
             continue
-        kind = classify_file(st.path)
-        added = st.added or 0
-        deleted = st.deleted or 0
+        kind, added, deleted = classify_file(st.path), st.added or 0, st.deleted or 0
         if kind == "prod":
             metrics.prod_files.append(st.path)
-            metrics.prod_added += added
-            metrics.prod_deleted += deleted
+            metrics.prod_added, metrics.prod_deleted = metrics.prod_added + added, metrics.prod_deleted + deleted
         elif kind == "test":
             metrics.test_files.append(st.path)
-            metrics.test_added += added
-            metrics.test_deleted += deleted
-        else:
+            metrics.test_added, metrics.test_deleted = metrics.test_added + added, metrics.test_deleted + deleted
+        elif kind == "doc":
             metrics.doc_files.append(st.path)
-            metrics.doc_added += added
-            metrics.doc_deleted += deleted
+            metrics.doc_added, metrics.doc_deleted = metrics.doc_added + added, metrics.doc_deleted + deleted
 
     _check_budgets(metrics, config, findings)
 
-    # 3. Unified diff hunk inspection
-    compiled_extra = [(re.compile(p), p) for p in config.checks.extra_blocked_patterns]
-    diff_text = get_unified_diff(repo_root, resolved_base)
-    file_diffs = parse_unified_diff(diff_text)
-
-    for fd in file_diffs:
+    extra = [(re.compile(p), p) for p in config.checks.extra_blocked_patterns]
+    for fd in parse_unified_diff(get_unified_diff(repo_root, resolved_base)):
         if _is_ignored(fd.path, config.checks.ignore_paths):
             continue
-        kind = classify_file(fd.path)
-        if kind == "test":
+        if classify_file(fd.path) == "test":
             if config.checks.block_weakened_tests:
                 _check_weakened_tests(fd, findings)
             if config.checks.block_flaky_sleep_in_tests:
                 _check_flaky_sleeps(repo_root, fd, fake_timers, findings)
-
         for hunk in fd.hunks:
             for dl in hunk.added:
-                _scan_text_patterns(
-                    dl.text,
-                    source_label=fd.path,
-                    line_no=dl.line_no,
-                    config=config,
-                    compiled_extra=compiled_extra,
-                    findings=findings,
-                )
+                _scan_text(dl.text, fd.path, dl.line_no, config, extra, findings)
 
-    # 4. Commit message scan
-    commits: list[CommitInfo] = get_commit_messages(repo_root, resolved_base)
-    for cm in commits:
-        short_sha = cm.sha[:8]
-        for idx, line in enumerate(cm.message.splitlines(), start=1):
-            _scan_text_patterns(
-                line,
-                source_label=f"commit:{short_sha}",
-                line_no=idx,
-                config=config,
-                compiled_extra=compiled_extra,
-                findings=findings,
-            )
+    for sha, msg in get_commit_messages(repo_root, resolved_base):
+        for idx, line in enumerate(msg.splitlines(), start=1):
+            _scan_text(line, f"commit:{sha[:8]}", idx, config, extra, findings)
 
-    # 5. Optional PR / Issue draft scanning
     checked_drafts: list[str] = []
     for dp in draft_paths or []:
-        scan_draft_file(dp, config, compiled_extra, findings)
+        try:
+            with open(dp, "r", encoding="utf-8", errors="replace") as fh:
+                for idx, line in enumerate(fh, start=1):
+                    _scan_text(line.rstrip("\n"), dp, idx, config, extra, findings)
+        except OSError as exc:
+            raise ConfigError(f"Unable to read draft file {dp}: {exc}") from exc
         checked_drafts.append(dp)
 
-    return CheckResult(
-        profile=config.profile,
-        base_ref=resolved_base,
-        branch=branch,
-        head_sha=head_sha,
-        metrics=metrics,
-        findings=findings,
-        draft_files_checked=checked_drafts,
-    )
+    return CheckResult(config.profile, branch, head_sha, findings, resolved_base, metrics, checked_drafts)

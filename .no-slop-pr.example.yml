@@ -1,4 +1,5 @@
 # Example configuration for no-slop-pr (v0.1 schema)
+# Loaded from `<base>:.no-slop-pr.yml` so PR diffs cannot weaken their own rules.
 # Supported YAML subset: flat keys, 2-level sections, inline/block lists, scalars, `#` comments.
 profile: oss-pr # oss-pr | internal-dev
 
@@ -9,6 +10,8 @@ budget:
   max_test_added_lines: 130
   allow_doc_changes: false
   require_prod_files: true
+  warn_prod_net_lines: null
+  warn_prod_files: null
 
 checks:
   block_weakened_tests: true
@@ -19,6 +22,5 @@ checks:
 
 verify:
   require_distinct_reviewer_model: true
-  normalize_model_family: false
   max_receipt_age_hours: 6
   max_niche_preconditions_without_issue: 1

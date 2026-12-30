@@ -18,16 +18,14 @@ FIXED_NOW = datetime.datetime(2026, 6, 15, 12, 0, 0, tzinfo=datetime.timezone.ut
 
 
 class TempGitRepo:
-    """Create an isolated git repository inside a temporary directory."""
-
-    def __init__(self) -> None:
+    def __init__(self, extra_init_args: tuple[str, ...] = ()) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="no-slop-pr-test-")
         self.root = os.path.join(self._tmp.name, "repo")
         self.external_dir = os.path.join(self._tmp.name, "external")
         os.makedirs(self.root, exist_ok=True)
         os.makedirs(self.external_dir, exist_ok=True)
 
-        self.git("init", "-b", "main")
+        self.git("init", "-b", "main", *extra_init_args)
         self.git("config", "user.name", "Test Contributor")
         self.git("config", "user.email", "contributor@example.com")
         self.git("config", "commit.gpgsign", "false")
@@ -36,22 +34,12 @@ class TempGitRepo:
         return self
 
     def __exit__(self, *_: object) -> None:
-        self.cleanup()
-
-    def cleanup(self) -> None:
         self._tmp.cleanup()
 
     def git(self, *args: str) -> str:
-        proc = subprocess.run(
-            ["git", "-C", self.root, *args],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = subprocess.run(["git", "-C", self.root, *args], capture_output=True, text=True, check=False)
         if proc.returncode != 0:
-            raise RuntimeError(
-                f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()}"
-            )
+            raise RuntimeError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()}")
         return proc.stdout.strip()
 
     def write(self, rel_path: str, content: str) -> str:
@@ -93,15 +81,12 @@ class TempGitRepo:
 
 
 def make_receipt(head_sha: str, **overrides: Any) -> dict[str, Any]:
-    """Return a valid slim review receipt dict for `FIXED_NOW`."""
     receipt: dict[str, Any] = {
         "head_sha": head_sha,
         "verdict": "SHIP",
-        "author_model": "model-alpha-1",
-        "reviewer_model": "model-beta-2",
-        "checked_at": (FIXED_NOW - datetime.timedelta(minutes=20))
-        .isoformat()
-        .replace("+00:00", "Z"),
+        "author_model": "claude-opus-5",
+        "reviewer_model": "gemini-2.5-pro",
+        "checked_at": (FIXED_NOW - datetime.timedelta(minutes=20)).isoformat().replace("+00:00", "Z"),
         "niche_preconditions": [],
         "evidence_refs": ["tests/test_app.py::test_fix (failed on main, passes on branch)"],
     }

@@ -17,8 +17,14 @@ from tests.helpers import TempGitRepo, make_receipt
 
 from no_slop_pr import __version__
 from no_slop_pr.cli import build_parser, main
-from no_slop_pr.commands.init import SKILL_REL_FILES, load_bundled_skill_files
+from no_slop_pr.commands.init import load_bundled_skill_files, load_hook_template
 from no_slop_pr.verify import REQUIRED_RECEIPT_FIELDS
+
+EXPECTED_SKILL_FILES = (
+    "SKILL.md",
+    "references/bug-discovery-and-triage.md",
+    "references/minimal-fix-and-tests.md",
+)
 
 
 def _run_cli(argv: list[str]) -> tuple[int, str, str]:
@@ -75,8 +81,9 @@ class TestCLI(unittest.TestCase):
 
     def test_init_skill_and_agent_safe_install(self) -> None:
         self.assertEqual(__version__, "0.3.0")
-        loaded = dict(load_bundled_skill_files())
-        self.assertEqual(set(loaded), set(SKILL_REL_FILES))
+        loaded_pairs = load_bundled_skill_files()
+        loaded = dict(loaded_pairs)
+        self.assertEqual([rel for rel, _ in loaded_pairs], sorted(EXPECTED_SKILL_FILES))
         self.assertIn("name: no-slop-pr", loaded["SKILL.md"])
 
         with TempGitRepo() as repo:
@@ -88,7 +95,7 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(code, 0, err)
             skill_root = os.path.join(repo.root, ".agents", "skills", "no-slop-pr")
             self.assertFalse(os.path.exists(os.path.join(repo.root, ".no-slop-pr.yml")))
-            for rel in SKILL_REL_FILES:
+            for rel in EXPECTED_SKILL_FILES:
                 self.assertTrue(os.path.isfile(os.path.join(skill_root, *rel.split("/"))))
             self.assertIn("SKILL.md", out)
 
@@ -142,16 +149,23 @@ class TestCLI(unittest.TestCase):
                 self.assertIn(token, out_ag)
             self.assertFalse(os.path.exists(os.path.join(non_git, ".no-slop-pr.yml")))
 
-            # Packaged wheel resource lookup (`_skill_data`) takes precedence over source checkout
+            # Packaged wheel resource lookup (`_skill_data`, `_hook_data`) takes precedence and walks *.md dynamically
             fake_pkg = pathlib.Path(non_git) / "wheel_pkg"
-            for rel in SKILL_REL_FILES:
+            wheel_skill_files = (*EXPECTED_SKILL_FILES, "references/extra-guide.md")
+            for rel in wheel_skill_files:
                 target = fake_pkg / "_skill_data" / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(f"WHEEL:{rel}\n", encoding="utf-8")
+            hook_target = fake_pkg / "_hook_data" / "pre-push.example"
+            hook_target.parent.mkdir(parents=True, exist_ok=True)
+            hook_target.write_text("#!/usr/bin/env sh\n# WHEEL HOOK\n", encoding="utf-8")
             with mock.patch("no_slop_pr.commands.init.resources.files", return_value=fake_pkg):
                 pkg_loaded = dict(load_bundled_skill_files())
+                pkg_hook = load_hook_template()
             self.assertEqual(pkg_loaded["SKILL.md"], "WHEEL:SKILL.md\n")
-            self.assertEqual(len(pkg_loaded), len(SKILL_REL_FILES))
+            self.assertEqual(pkg_loaded["references/extra-guide.md"], "WHEEL:references/extra-guide.md\n")
+            self.assertEqual(len(pkg_loaded), len(wheel_skill_files))
+            self.assertEqual(pkg_hook, "#!/usr/bin/env sh\n# WHEEL HOOK\n")
 
     def test_init_write_oserror_exits_2_without_traceback(self) -> None:
         real_open = open

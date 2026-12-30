@@ -15,13 +15,22 @@ dependencies = []
 no-slop-pr = "no_slop_pr.cli:main"
 
 [tool.setuptools]
-packages = ["no_slop_pr", "no_slop_pr._skill_data", "no_slop_pr._skill_data.references"]
+packages = [
+  "no_slop_pr",
+  "no_slop_pr.checks",
+  "no_slop_pr.commands",
+  "no_slop_pr._skill_data",
+  "no_slop_pr._skill_data.references",
+  "no_slop_pr._hook_data",
+]
 
 [tool.setuptools.package-dir]
 "" = "src"
 "no_slop_pr._skill_data" = "skills/no-slop-pr"
 "no_slop_pr._skill_data.references" = "skills/no-slop-pr/references"
+"no_slop_pr._hook_data" = "hooks"
 
 [tool.setuptools.package-data]
 "no_slop_pr._skill_data" = ["*.md"]
 "no_slop_pr._skill_data.references" = ["*.md"]
+"no_slop_pr._hook_data" = ["pre-push.example"]

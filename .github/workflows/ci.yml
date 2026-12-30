@@ -31,6 +31,41 @@ jobs:
           PYTHONPATH: src
         run: python3 eval/run_replay.py
 
+      - name: Wheel install & init smoke test
+        run: |
+          python3 -c "import setuptools, wheel" 2>/dev/null || python3 -c "import setuptools.command.bdist_wheel" 2>/dev/null || python3 -m pip install -q "setuptools>=61.0" wheel
+          SRC_REPO="$(pwd)"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          WHEEL_SITE="$TMP_DIR/site"
+          SMOKE_REPO="$TMP_DIR/repo"
+          python3 -m pip install --no-build-isolation --no-deps --target "$WHEEL_SITE" "$SRC_REPO"
+          mkdir -p "$SMOKE_REPO"
+          git -C "$SMOKE_REPO" init -b main >/dev/null
+          (cd "$SMOKE_REPO" && PYTHONPATH="$WHEEL_SITE" python3 -m no_slop_pr init --skill --hook)
+          SRC_REPO="$SRC_REPO" WHEEL_SITE="$WHEEL_SITE" SMOKE_REPO="$SMOKE_REPO" PYTHONPATH="$WHEEL_SITE" python3 - <<'PY'
+          import os, pathlib, stat, no_slop_pr
+          wheel_site = pathlib.Path(os.environ["WHEEL_SITE"]).resolve()
+          pkg_file = pathlib.Path(no_slop_pr.__file__).resolve()
+          assert wheel_site in pkg_file.parents, f"Expected wheel import under {wheel_site}, got {pkg_file}"
+          src_repo = pathlib.Path(os.environ["SRC_REPO"])
+          smoke_repo = pathlib.Path(os.environ["SMOKE_REPO"])
+          hook_dst = smoke_repo / ".git" / "hooks" / "pre-push"
+          assert hook_dst.read_bytes() == (src_repo / "hooks" / "pre-push.example").read_bytes(), "Hook mismatch"
+          assert bool(os.stat(hook_dst).st_mode & stat.S_IXUSR), "Hook is not executable"
+          src_skills = {
+              p.relative_to(src_repo / "skills" / "no-slop-pr").as_posix(): p.read_bytes()
+              for p in sorted((src_repo / "skills" / "no-slop-pr").rglob("*.md"))
+          }
+          dst_root = smoke_repo / ".agents" / "skills" / "no-slop-pr"
+          dst_skills = {
+              p.relative_to(dst_root).as_posix(): p.read_bytes()
+              for p in sorted(dst_root.rglob("*.md"))
+          }
+          assert dst_skills == src_skills, f"Skill mismatch: {sorted(dst_skills)} != {sorted(src_skills)}"
+          print(f"Wheel smoke OK: hook + {len(dst_skills)} skill files byte-identical from {pkg_file}")
+          PY
+
       - name: Dogfood check on pull requests
         if: github.event_name == 'pull_request'
         env:

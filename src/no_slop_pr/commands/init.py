@@ -7,68 +7,127 @@ from importlib import resources
 import os
 import stat
 import sys
+from typing import Any
 
 from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, ConfigError, render_config_yaml
 from no_slop_pr.git_ops import GitError, get_hook_path, get_repo_root, is_inside_repo
 from no_slop_pr.prompts import AGENT_WORKFLOW_BLOCK
 
 DEFAULT_SKILL_DIR = os.path.join(".agents", "skills", "no-slop-pr")
-SKILL_REL_FILES = (
-    "SKILL.md",
-    "references/bug-discovery-and-triage.md",
-    "references/minimal-fix-and-tests.md",
-)
-
-_FALLBACK_HOOK = (
-    "#!/usr/bin/env sh\nset -eu\n[ \"${NO_SLOP_PR_SKIP:-0}\" = \"1\" ] && exit 0\n"
-    "HEAD_SHA=\"$(git rev-parse HEAD 2>/dev/null || true)\"\nRUN=0\n"
-    "while read -r ref sha _ _; do\n  case \"$sha\" in ''|0000000000000000000000000000000000000000|0000000000000000000000000000000000000000000000000000000000000000) continue ;; esac\n"
-    "  case \"$ref\" in refs/tags/*) continue ;; esac\n  [ \"$sha\" = \"$HEAD_SHA\" ] && RUN=1\ndone\n"
-    "[ \"$RUN\" = \"0\" ] && exit 0\n"
-    "command -v no-slop-pr >/dev/null 2>&1 && exec no-slop-pr check\nexec python3 -m no_slop_pr check\n"
-)
 
 
 def _repo_checkout_root() -> str:
     return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 
-def _load_hook_template() -> str:
+def load_hook_template() -> str:
+    """Load the canonical pre-push hook template from package data (wheel) or source checkout."""
+    try:
+        node = resources.files("no_slop_pr").joinpath("_hook_data", "pre-push.example")
+        if node.is_file():
+            if isinstance(node, os.PathLike) and os.path.islink(os.fspath(node)):
+                raise ConfigError("Refusing to follow symlinked pre-push hook template")
+            return node.read_text(encoding="utf-8")
+    except (OSError, ModuleNotFoundError, AttributeError, TypeError):
+        pass
+
     candidate = os.path.join(_repo_checkout_root(), "hooks", "pre-push.example")
+    if os.path.islink(candidate):
+        raise ConfigError(f"Refusing to follow symlinked pre-push hook template: {candidate}")
+    if not os.path.isfile(candidate):
+        raise ConfigError("Bundled pre-push hook template not found: hooks/pre-push.example")
     try:
         with open(candidate, "r", encoding="utf-8") as fh:
             return fh.read()
-    except OSError:
-        return _FALLBACK_HOOK
+    except OSError as exc:
+        raise ConfigError(f"Unable to read bundled pre-push hook template: {exc}") from exc
+
+
+def _collect_traversable_md(root: Any) -> list[tuple[str, str]]:
+    """Recursively collect `*.md` files under a resource `Traversable` in deterministic sorted order."""
+    if not root.is_dir():
+        return []
+    real_root = os.path.realpath(os.fspath(root)) if isinstance(root, os.PathLike) else None
+    if real_root is not None and os.path.islink(os.fspath(root)):
+        raise ConfigError("Refusing to follow symlinked bundled skill directory")
+
+    found: list[tuple[str, str]] = []
+
+    def _walk(node: Any, prefix: str) -> None:
+        children = sorted(node.iterdir(), key=lambda c: c.name)
+        for child in children:
+            name = child.name
+            if name.startswith(".") or name == "__pycache__":
+                continue
+            rel = f"{prefix}/{name}" if prefix else name
+            if isinstance(child, os.PathLike):
+                child_fs = os.fspath(child)
+                if os.path.islink(child_fs):
+                    raise ConfigError(f"Refusing to follow symlink in bundled skill source: {rel}")
+                if real_root is not None and not is_inside_repo(real_root, os.path.realpath(child_fs)):
+                    raise ConfigError(f"Bundled skill path escapes package root: {rel}")
+            if child.is_dir():
+                _walk(child, rel)
+            elif child.is_file() and name.endswith(".md"):
+                found.append((rel, child.read_text(encoding="utf-8")))
+
+    _walk(root, "")
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def _collect_source_md(src_root: str) -> list[tuple[str, str]]:
+    """Recursively collect `*.md` files under a source checkout skill directory safely."""
+    if os.path.islink(src_root):
+        raise ConfigError(f"Refusing to follow symlinked bundled skill directory: {src_root}")
+    if not os.path.isdir(src_root):
+        raise ConfigError("Bundled skill directory not found: skills/no-slop-pr")
+
+    real_root = os.path.realpath(src_root)
+    found: list[tuple[str, str]] = []
+
+    def _walk(cur_dir: str, prefix: str) -> None:
+        try:
+            entries = sorted(os.scandir(cur_dir), key=lambda e: e.name)
+        except OSError as exc:
+            raise ConfigError(f"Unable to read bundled skill directory {cur_dir}: {exc}") from exc
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".") or name == "__pycache__":
+                continue
+            rel = f"{prefix}/{name}" if prefix else name
+            if entry.is_symlink():
+                raise ConfigError(f"Refusing to follow symlink in bundled skill source: {rel}")
+            if not is_inside_repo(real_root, os.path.realpath(entry.path)):
+                raise ConfigError(f"Bundled skill path escapes source root: {rel}")
+            if entry.is_dir(follow_symlinks=False):
+                _walk(entry.path, rel)
+            elif entry.is_file(follow_symlinks=False) and name.endswith(".md"):
+                try:
+                    with open(entry.path, "r", encoding="utf-8") as fh:
+                        found.append((rel, fh.read()))
+                except OSError as exc:
+                    raise ConfigError(f"Unable to read bundled skill file {rel}: {exc}") from exc
+
+    _walk(src_root, "")
+    found.sort(key=lambda item: item[0])
+    return found
 
 
 def load_bundled_skill_files() -> list[tuple[str, str]]:
-    """Load bundled Agent Skill files from package data (wheel) or source checkout."""
+    """Load bundled Agent Skill `*.md` files from package data (wheel) or source checkout."""
     try:
         pkg_root = resources.files("no_slop_pr").joinpath("_skill_data")
-        loaded: list[tuple[str, str]] = []
-        for rel in SKILL_REL_FILES:
-            node = pkg_root.joinpath(*rel.split("/"))
-            if not node.is_file():
-                loaded = []
-                break
-            loaded.append((rel, node.read_text(encoding="utf-8")))
-        if len(loaded) == len(SKILL_REL_FILES):
+        loaded = _collect_traversable_md(pkg_root)
+        if any(rel == "SKILL.md" for rel, _ in loaded):
             return loaded
-    except (OSError, ModuleNotFoundError, AttributeError):
+    except (OSError, ModuleNotFoundError, AttributeError, TypeError):
         pass
 
     src_root = os.path.join(_repo_checkout_root(), "skills", "no-slop-pr")
-    loaded = []
-    for rel in SKILL_REL_FILES:
-        full = os.path.join(src_root, *rel.split("/"))
-        if not os.path.isfile(full):
-            raise ConfigError(f"Bundled skill file not found: {rel}")
-        try:
-            with open(full, "r", encoding="utf-8") as fh:
-                loaded.append((rel, fh.read()))
-        except OSError as exc:
-            raise ConfigError(f"Unable to read bundled skill file {rel}: {exc}") from exc
+    loaded = _collect_source_md(src_root)
+    if not any(rel == "SKILL.md" for rel, _ in loaded):
+        raise ConfigError("Bundled skill file not found: SKILL.md")
     return loaded
 
 
@@ -127,7 +186,7 @@ def _run_init(args: argparse.Namespace) -> int:
         if write_config:
             targets.append((os.path.join(repo_root, DEFAULT_CONFIG_FILENAME), render_config_yaml(args.profile), False))
         if write_hook:
-            targets.append((get_hook_path(repo_root, "pre-push"), _load_hook_template(), True))
+            targets.append((get_hook_path(repo_root, "pre-push"), load_hook_template(), True))
 
     if args.skill:
         skill_dir, anchor_root = _resolve_skill_dir(args.repo, args.skill_dir)

@@ -273,10 +273,12 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
 - [skills/no-slop-pr/references/minimal-fix-and-tests.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/skills/no-slop-pr/references/minimal-fix-and-tests.md): Minimal origin-fix discipline, Invariant Ledger, 6 reverse-edge checks, and test honesty
 - [.no-slop-pr.example.yml](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/.no-slop-pr.example.yml): Full configuration example
 - [hooks/pre-push.example](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/hooks/pre-push.example): Safe POSIX git pre-push hook template
-- [src/no_slop_pr/cli.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/cli.py): CLI subcommands (`triage`, `check`, `review`, `verify`, `init`), flags, and exit codes
-- [src/no_slop_pr/triage.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/triage.py): Pre-code 7-question kill-switch, guidance gathering, JSON parsing, and contradiction/policy guards
-- [src/no_slop_pr/review.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/review.py): Agent CLI adapters, review prompt, reviewer JSON parsing, and receipt writing
-- [src/no_slop_pr/checks.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/checks.py): Objective diff, weakened-test, AST sleep, and leak checks
+- [src/no_slop_pr/cli.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/cli.py): CLI parser and uniform command dispatch (`triage`, `check`, `review`, `verify`, `init`)
+- [src/no_slop_pr/commands/triage.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/commands/triage.py): Pre-code 7-question kill-switch, guidance gathering, JSON parsing, and contradiction/policy guards
+- [src/no_slop_pr/commands/review.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/commands/review.py): Review diff bundling, reviewer JSON parsing, and receipt writing
+- [src/no_slop_pr/commands/init.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/commands/init.py): Starter config, packaged pre-push hook, bundled Agent Skill, and workflow block installer
+- [src/no_slop_pr/agent_runner.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/agent_runner.py): Shared read-only agent CLI adapters, prompt-file runner, and JSON extraction
+- [src/no_slop_pr/checks/](https://github.com/Ethan-Wang-dev/no-slop-pr/tree/main/src/no_slop_pr/checks): Objective diff parsing, weakened-test, AST sleep, leak, and budget checks
 - [src/no_slop_pr/verify.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/verify.py): Cross-review receipt validator
 - [src/no_slop_pr/config.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/config.py): Profiles and minimal stdlib YAML parser
 - [eval/cases.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/eval/cases.py): Synthetic regressions, receipt checks, clean controls, and known misses

@@ -21,6 +21,7 @@ OPTIONAL_RECEIPT_FIELDS = frozenset(
     {"existing_issue_url", "existing_issue_author", "repo", "review_source", "adapter", "summary", "failure_mode_hits", "findings"}
 )
 ALLOWED_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS | OPTIONAL_RECEIPT_FIELDS
+PLACEHOLDER_MODEL_IDS = frozenset({"unspecified", "unknown", "", "none", "n/a", "na", "null"})
 
 _HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
@@ -75,6 +76,11 @@ def extract_model_family(name: str) -> str:
         if norm.startswith(prefix):
             return family
     return norm
+
+
+def is_placeholder_model(name: Any) -> bool:
+    """True for stand-in model ids such as "unspecified" or "n/a" (case-insensitive, stripped)."""
+    return isinstance(name, str) and name.strip().lower() in PLACEHOLDER_MODEL_IDS
 
 
 def _parse_iso_utc(raw: Any) -> tuple[datetime.datetime | None, str | None]:
@@ -193,11 +199,17 @@ def verify_receipt(
     author_m, reviewer_m = raw.get("author_model"), raw.get("reviewer_model")
     res.author_model = author_m if isinstance(author_m, str) else None
     res.reviewer_model = reviewer_m if isinstance(reviewer_m, str) else None
-    if not isinstance(author_m, str) or not author_m.strip():
+    author_ok, reviewer_ok = isinstance(author_m, str) and bool(author_m.strip()), isinstance(reviewer_m, str) and bool(reviewer_m.strip())
+    if not author_ok:
         err(findings, "INVALID_AUTHOR_MODEL", "author_model must be a non-empty string", receipt_path)
-    if not isinstance(reviewer_m, str) or not reviewer_m.strip():
+    if not reviewer_ok:
         err(findings, "INVALID_REVIEWER_MODEL", "reviewer_model must be a non-empty string", receipt_path)
-    if config.verify.require_distinct_reviewer_model and isinstance(author_m, str) and isinstance(reviewer_m, str) and author_m.strip() and reviewer_m.strip():
+    distinct, real_ids = config.verify.require_distinct_reviewer_model, author_ok and reviewer_ok
+    for code, key, val, ok in (("MISSING_AUTHOR_MODEL", "author_model", author_m, author_ok), ("MISSING_REVIEWER_MODEL", "reviewer_model", reviewer_m, reviewer_ok)):
+        if distinct and ok and is_placeholder_model(val):
+            err(findings, code, f"{key} {val!r} is a placeholder; the distinct reviewer-model check needs a real model id", receipt_path)
+            real_ids = False
+    if distinct and real_ids:
         if normalize_model_id(author_m) == normalize_model_id(reviewer_m):
             err(findings, "SAME_REVIEWER_MODEL", f"reviewer_model ({reviewer_m!r}) matches author_model ({author_m!r})", receipt_path)
         elif (fam_a := extract_model_family(author_m)) and fam_a == extract_model_family(reviewer_m):

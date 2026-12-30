@@ -66,8 +66,9 @@ Before pushing or opening a PR:
 1. Run the zero-token hard gate first, so no agent tokens go to a diff that fails it:
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
    Fix reported errors in code, tests, commits, or drafts, then run it again.
-2. Run the agent review. Pass your own model id as --author-model so review picks a
-   reviewer CLI from a different model family than yours. check already ran, so pass --skip-check:
+2. Run the agent review. Pass your own model id as --author-model (required: without it
+   verify fails with MISSING_AUTHOR_MODEL) so review picks a reviewer CLI from a different
+   model family than yours. check already ran, so pass --skip-check:
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
    FIX_FIRST: fix every finding, commit, and run check and review again.
    DROP: do not open the PR. Tell the user why.
@@ -109,7 +110,7 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 
 ### 1. `no-slop-pr check` — hard floor (zero tokens, runs first)
 
-- **Test integrity**: weakened assertions, new skips, test files renamed out of discovery, aliased sleeps.
+- **Test integrity**: weakened assertions, new skips (conditional runtime skips only warn), test files renamed out of discovery, aliased sleeps.
 - **Config lock**: rules load from `<base>`, and a PR that edits `.no-slop-pr.yml` fails.
 - **Leaks**: secrets, local home paths, and AI trailers in diffs, commits, and drafts.
 - **Diff budgets**: caps `prod` and `test` sprawl, skipping lockfiles and pure renames.
@@ -117,9 +118,10 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 ### 2. `no-slop-pr review` — agent judgment (core)
 
 - **Runs a reviewer you already have**: a local `claude`, `codex`, or `gemini` CLI, or your own `--cmd`, non-interactively. `codex` and `claude` get CLI-level read-only flags, and every adapter is held to a before/after `git status` check. `--agent auto` picks the first one on `PATH`. With `--author-model`, it prefers a CLI from a different model family.
+- **Sees the context a maintainer sees**: the diff, full commit messages (subject and body), and optionally the PR description (`--pr-body`) and the linked issue (`--issue-url`).
 - **Or paste it anywhere**: `--print-prompt` prints the review prompt for any reviewer you like.
-- **Checks what static rules cannot**: the 4 judgment failures above, plus test honesty. The reviewer answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and a fix for each.
-- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family (when `--author-model` is set), freshness, cold-path cap, and `check` unless `--skip-check` (pass it when `check` already ran in step 1).
+- **Checks what static rules cannot**: first the preconditions needed to hit the bug and whether real callers reach the changed code, then regression risk, complexity vs. user impact, and correctness bugs, then the 4 judgment failures above plus test honesty. The reviewer answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and a fix for each.
+- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family, freshness, cold-path cap, and `check` unless `--skip-check` (pass it when `check` already ran in step 1). `--author-model` is effectively required: without it the findings still print, but verify fails with `MISSING_AUTHOR_MODEL` unless you pass `--allow-unspecified-author`.
 
 ### Underneath: `no-slop-pr verify`
 
@@ -135,13 +137,17 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ```text
 no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|custom]
-                  [--cmd "CMD"] [--model M] [--author-model M] [--timeout SEC]
+                  [--cmd "CMD"] [--model M] [--author-model M] [--allow-unspecified-author]
+                  [--pr-body FILE] [--issue-url URL] [--timeout SEC]
                   [--out PATH] [--print-prompt] [--skip-check] [--json]
                   [--repo PATH] [--config PATH] [--profile oss-pr|internal-dev]
 ```
 
-- `--head` defaults to `HEAD`. `--agent` defaults to `auto`. `--timeout` defaults to `180` seconds.
+- `--head` defaults to `HEAD`. `--agent` defaults to `auto`. `--timeout` defaults to `360` seconds.
 - `--model` picks the reviewer model (ignored for `custom`). `--author-model` is the model that wrote the change.
+- Without `--author-model`, the review still runs and prints findings, but the receipt carries `author_model` `"unspecified"` and verify fails with `MISSING_AUTHOR_MODEL` (exit `1`). `--allow-unspecified-author` is an explicit waiver: it skips the distinct-model-family check and says so in the output.
+- `--pr-body FILE` (alias `--draft`) adds the PR description to the reviewer context, capped at 20,000 chars.
+- `--issue-url URL` adds the linked issue. It must look like `https://github.com/<owner>/<repo>/issues/<n>`.
 - `--model` must be a non-empty id without whitespace that does not start with `-`.
 - `--out` sets the receipt path. Paths inside the worktree, or with a missing parent directory, are refused before the reviewer runs. Without `--out`, the receipt goes to a temp file outside the repo; if the system temp dir is inside the repo, `review` exits `2` and asks for `--out`.
 
@@ -154,7 +160,23 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 | `gemini` | `gemini -p` with a fixed short instruction, diff on stdin |
 | `custom` | `--cmd` split with `shlex` (never a shell), prompt on stdin |
 
-**Read-only enforcement.** `codex` runs in its CLI sandbox (`--sandbox read-only`). `claude` runs with `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`. `gemini` and `custom` get no CLI-level read-only flag; they rely on the prompt plus the post-run check. For every adapter, `review` snapshots `git status` (tracked changes and untracked files) before and after the reviewer runs and exits `2` if anything changed.
+`--cmd` accepts a `{prompt_file}` placeholder, e.g. `--agent custom --cmd "mycli --prompt-file {prompt_file}"`. The prompt is written to a private temp file outside the repo, the placeholder inside the argv token is replaced with that path (no shell), the prompt is still sent on stdin too, and the file is deleted afterwards.
+
+**Read-only enforcement.** `codex` runs in its CLI sandbox (`--sandbox read-only`). `claude` runs with `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`. Because Bash is disallowed, the `claude` reviewer only reads files; it cannot run tests or git commands. `gemini` and `custom` get no CLI-level read-only flag; they rely on the prompt plus the post-run check. For every adapter, `review` snapshots `git status` (tracked changes and untracked files) before and after the reviewer runs and exits `2` if anything changed.
+
+`codex`, `gemini`, and `custom` reviewers may run commands, and any new untracked file they leave behind (e.g. `__pycache__`) trips that snapshot. Set `PYTHONDONTWRITEBYTECODE=1` and keep a `.gitignore` that covers caches such as `.pytest_cache`.
+
+**What the reviewer sees.** The diff, full commit messages (subject and body), and the optional PR body and issue URL. Lockfiles, binary files, SVGs, and single-file diffs over 20,000 chars are listed in `changed_files` with `+`/`-` counts, but their diff body is left out; the reviewer can read them from disk. The total inline diff is capped at 80,000 chars, with an explicit truncation note.
+
+**Review order.** The prompt asks the reviewer to work through, in order:
+
+1. Precondition extraction, always, even when leaning `SHIP`: every non-default flag, config, state, platform, or multi-step sequence needed to hit the bug.
+2. Caller reachability: `verified`, `unverified`, or `unreachable`. Never assume reachability when callers are not visible.
+3. Regression risk for existing user setups.
+4. Complexity vs. real user impact.
+5. Correctness, crash, security, and concurrency bugs (`correctness_bug`).
+
+Then the 4 judgment failure modes and test honesty.
 
 **What the reviewer must return.** One JSON object. A fenced `json` code block is also accepted.
 
@@ -164,15 +186,16 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
   "reviewer_model": "...",
   "summary": "...",
   "niche_preconditions": [],
+  "caller_reachability": "verified | unverified | unreachable",
   "failure_mode_hits": [],
   "findings": [{"file": "...", "reason": "...", "fix": "..."}],
   "evidence_refs": []
 }
 ```
 
-Malformed output, empty output, or missing fields exit `2`.
+Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI fails and its stderr is empty, the error message includes the tail of its stdout (e.g. a CLI that prints a login error on stdout).
 
-**Receipt.** `review_source` `"cli"`, `adapter`, `summary`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`).
+**Receipt.** `review_source` `"cli"`, `adapter`, `author_model` (`"unspecified"` without `--author-model`), `summary`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`).
 
 **Refusals (exit `2`).** Before the reviewer runs: a dirty tracked worktree with `--head HEAD`, unbalanced `--cmd` quoting, an invalid `--model`, a system temp dir inside the repo without `--out`, or an `--out` whose parent directory does not exist. After it runs: any file changed or created during review, whatever the `--head` spelling. On timeout the reviewer process is killed.
 
@@ -185,14 +208,14 @@ Malformed output, empty output, or missing fields exit `2`.
 
 - **Base-branch config lock**: reads `.no-slop-pr.yml` from `<base>:.no-slop-pr.yml` via `git show`, never the untrusted PR branch. Modifying `.no-slop-pr.yml` in a PR fails with `CONFIG_CHANGED_IN_DIFF` (downgraded to a warning only when an operator explicitly passes `--config <path>`).
 - **Diff budgets & smart classification**: separates `prod`, `test`, `doc`, and excluded `meta` files (lockfiles `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `cargo.lock`, `go.sum`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `bun.lock`, `bun.lockb`, plus `.github/workflows/*.yml` and `.yaml`). Pure `R100` renames skip budgets; rename+edit inspects only edited lines. Ships two profiles: `oss-pr` (strict default) and `internal-dev` (uncapped lines, non-blocking `SLICE_SUGGESTED` above `+400` net prod lines or `>10` prod files).
-- **Obvious weakened-test detection**: catches deleted assertions, assertions hidden under newly added `if` branches (e.g. `if False:`), strict-to-weak downgrades (`toBe` -> `not.toBeNull()` / `toBeDefined()`, `assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`, self-comparisons), deleted test files with assertions, test files renamed out of discovery (`test_a.py` -> `disabled_a.py`), and added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`.
+- **Obvious weakened-test detection**: catches deleted assertions, assertions hidden under newly added `if` branches (e.g. `if False:`), strict-to-weak downgrades (`toBe` -> `not.toBeNull()` / `toBeDefined()`, `assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`, self-comparisons), deleted test files with assertions, test files renamed out of discovery (`test_a.py` -> `disabled_a.py`), and added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]` (`TEST_SKIP_OR_ONLY_ADDED`). Playwright-style conditional runtime skips (`test.skip(condition, 'reason')`, `it.skip(condition, 'reason')`, `test.fixme(condition, 'reason')`) only warn with `TEST_CONDITIONAL_SKIP_ADDED`; unconditional skips (`test.skip()`, `test.skip('name', fn)`, `describe.skip`, `test.skip(true, ...)`) still fail.
 - **Flaky sleeps in tests**: flags `time.sleep` / `time.Sleep`, AST-resolved Python aliases (`import time as _t; _t.sleep(...)`, `from time/asyncio import sleep`), non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respects `--fake-timers` and fake-timer setup at `--head`).
 - **Split secret, local-path, and AI-trailer scans**: independent `block_secrets` and `block_local_paths` toggles (both default `true`; legacy `block_secrets_and_paths` supported), scanning diffs, commits, and `--draft` files for secret token prefixes (`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `sk-*`, `AKIA*`/`ASIA*`, `xox[baprs]-`, and PEM `PRIVATE KEY` headers), local home-directory paths on macOS, Linux, and Windows (allowing standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), AI `Co-Authored-By` / `Generated with` trailers (allowing `dependabot[bot]` and UI comments like `created by cursor drag`), plus `extra_blocked_patterns`.
 - **Historical range audits**: pass `--base <from> --head <to>` to audit past commits directly; dirty-worktree checks skip automatically when `--head` is not literal `HEAD`.
 
 **`no-slop-pr verify` rules**
 
-- **Receipt schema & freshness**: validates a slim external JSON receipt (zero numeric pseudo-scores): exact live `HEAD` SHA (40-char SHA-1 or 64-char SHA-256), `verdict == "SHIP"`, distinct normalized model family (strips provider paths, Bedrock prefixes such as `us.`/`eu.`/`ap.`/`global.` + provider, `[...]` context tags, and date suffixes; maps `opus`/`sonnet`/`haiku`/`fable` -> `claude`), freshness (`<= 6h` default, rejecting timestamps `> 5m` in the future), cold-path cap (`<= 1` precondition unless backed by a `https://github.com/<repo>/issues/<n>` URL matching `repo` with a non-self author), non-empty `evidence_refs`, receipt untracked in git, and runs `check` unless `--skip-check` is passed.
+- **Receipt schema & freshness**: validates a slim external JSON receipt (zero numeric pseudo-scores): exact live `HEAD` SHA (40-char SHA-1 or 64-char SHA-256), `verdict == "SHIP"`, distinct normalized model family (strips provider paths, Bedrock prefixes such as `us.`/`eu.`/`ap.`/`global.` + provider, `[...]` context tags, and date suffixes; maps `opus`/`sonnet`/`haiku`/`fable` -> `claude`), freshness (`<= 6h` default, rejecting timestamps `> 5m` in the future), cold-path cap (`<= 1` precondition unless backed by a `https://github.com/<repo>/issues/<n>` URL matching `repo` with a non-self author), non-empty `evidence_refs`, receipt untracked in git, and runs `check` unless `--skip-check` is passed. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
 - **Self-declared trust boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are self-declared consistency checks without cryptographic proof of independent review or authorship. `verify` confirms a valid `SHIP` receipt matches `HEAD`; it cannot stop a dishonest reviewer from rubber-stamping.
 
 </details>
@@ -217,9 +240,10 @@ These rules grew out of real upstream PR submissions and adversarial cross-model
 
 - Static checks cannot judge intent or necessity. That is why `review` exists.
 - Review output is self-declared by the reviewer model. It is not cryptographically attested.
-- A reviewer can be wrong. It can pass slop or flag a fine change.
+- A reviewer can be wrong. It can pass slop or flag a fine change. In early live trials, the agent reviewer stamped `SHIP` on real PRs that maintainers closed without merging, because it lacked context. That is why the prompt now forces precondition extraction and caller reachability first. Review is a judgment aid, not a guarantee.
 - The model family check relies on declared model ids (`--author-model` and the reviewer's `reviewer_model`).
 - `check` has known static blind spots. They are listed below and kept as tests.
+- Repos that require a doc file in every diff (e.g. a test registry markdown) fail with `UNALLOWED_DOC_CHANGES` under `oss-pr`. Use `checks.ignore_paths` or `budget.allow_doc_changes`.
 
 <details>
 <summary>Eval results &amp; known blind spots</summary>
@@ -230,7 +254,7 @@ No 100% detection claim. The `eval/` fixtures are synthetic. They were written a
 | --- | --- | --- |
 | Synthetic static rule regressions | 11 | `11/11` exact error codes |
 | Receipt checker policy suite | 6 | `6/6` exact error codes |
-| Clean control fixtures | 8 | `8/8` pass (`0` false positives) |
+| Clean control fixtures | 9 | `9/9` pass (`0` false positives) |
 | Explicit known misses (expected `PASS`) | 8 | `8/8` documented blind spots |
 
 **8 explicit known misses kept openly in `eval/cases.py`:**
@@ -254,7 +278,7 @@ No 100% detection claim. The `eval/` fixtures are synthetic. They were written a
 <details>
 <summary><code>.no-slop-pr.yml</code></summary>
 
-Loaded from `<base>:.no-slop-pr.yml`. Uses a minimal validated YAML subset (top-level keys, 2-level section maps, inline/block string lists, booleans, `null`, numbers, UTF-8 BOM, `#` comments) and fails fast on unknown keys, empty scalar values, or unsupported YAML syntax. See [.no-slop-pr.example.yml](.no-slop-pr.example.yml) for the full example.
+Loaded from `<base>:.no-slop-pr.yml`. Uses a minimal validated YAML subset (top-level keys, 2-level section maps, inline/block string lists, booleans, `null`, numbers, UTF-8 BOM, `#` comments) and fails fast on unknown keys, empty scalar values, or unsupported YAML syntax. See [.no-slop-pr.example.yml](.no-slop-pr.example.yml) for the full example. If your repo requires a doc file in every diff (e.g. a test registry markdown), add it to `checks.ignore_paths` or set `budget.allow_doc_changes: true`.
 
 ```yaml
 profile: oss-pr # oss-pr | internal-dev

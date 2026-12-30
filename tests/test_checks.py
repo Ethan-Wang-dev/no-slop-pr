@@ -311,6 +311,60 @@ class TestWeakenedTestsAndDiffSpoofing(unittest.TestCase):
             self.assertFalse(res.passed)
             self.assertIn("TEST_SKIP_OR_ONLY_ADDED", _err_codes(res))
 
+    def test_playwright_conditional_skip_warns_but_literal_skips_still_error(self) -> None:
+        skip, it_skip, fixme = "test." + "skip", "it." + "skip", "test." + "fixme"
+        base = "test('a', async ({ page, browserName }) => {\n  expect(await page.title()).toBe('a');\n});\n"
+
+        def run(line: str):
+            with TempGitRepo() as repo:
+                self._setup(repo, "tests/a.spec.ts", base)
+                repo.write("tests/a.spec.ts", base.replace("=> {\n", "=> {\n  " + line + "\n", 1))
+                repo.commit("fix: add skip line")
+                return run_check(repo.root, profile_defaults("oss-pr"))
+
+        for line in (
+            f"{it_skip}(mode !== 'default', 'Only in default mode');",
+            f"{skip}(browserName === 'firefox', \"Flaky on firefox\");",
+            f"{skip}(({{ browserName }}) => browserName === 'webkit', `No webkit support`);",
+            f"{fixme}(isMobile, 'Broken on mobile');",
+            f"{skip}(always, 'r');",  # constant-variable condition: still surfaced as a warning
+        ):
+            with self.subTest(conditional=line):
+                res = run(line)
+                self.assertTrue(res.passed, res.findings)
+                self.assertIn("TEST_CONDITIONAL_SKIP_ADDED", _warn_codes(res))
+                self.assertNotIn("TEST_SKIP_OR_ONLY_ADDED", _err_codes(res))
+
+        for line in (
+            f"{skip}();",
+            f"{it_skip}();",
+            f"{skip}('name', () => {{}});",
+            f"{it_skip}(\"name\", () => {{}});",
+            f"{skip}(`name`, () => {{}});",
+            "describe." + "skip('suite', () => {});",
+            f"{skip}(true, 'reason');",
+            f"{skip}(1, 'r');",
+            f"{skip}(!0, 'r');",
+            f"{skip}(ci || true, 'r');",
+            f"{skip}(() => true, 'r');",
+            f"{skip}(ci, 'r'); " + "test." + "only('b', 'c');",
+            "test." + "only('focus', () => {});",
+            "x" + "it('disabled', () => {});",
+        ):
+            with self.subTest(unconditional=line):
+                res = run(line)
+                self.assertFalse(res.passed)
+                self.assertIn("TEST_SKIP_OR_ONLY_ADDED", _err_codes(res))
+
+        # Editing an existing conditional skip is offset by its removed line (no new finding).
+        with TempGitRepo() as repo:
+            self._setup(repo, "tests/b.spec.ts", f"{skip}(browserName === 'webkit', 'r');\n" + base)
+            repo.write("tests/b.spec.ts", f"{skip}(browserName !== 'chromium', 'r');\n" + base)
+            repo.commit("fix: widen conditional skip")
+            res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertTrue(res.passed, res.findings)
+            self.assertNotIn("TEST_CONDITIONAL_SKIP_ADDED", _warn_codes(res))
+
     def test_skips_deletion_and_safe_in_place_refactor(self) -> None:
         for path, before, after in (
             ("tests/a.spec.ts", "test('a', () => {\n  expect(1).toBe(1);\n});\n", f"{SYNTH_JS_SKIP}\n  expect(1).toBe(1);\n}});\n"),

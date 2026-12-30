@@ -13,7 +13,7 @@ import unittest
 
 from tests.helpers import TempGitRepo, make_receipt
 
-from no_slop_pr.cli import main
+from no_slop_pr.cli import build_parser, main
 from no_slop_pr.verify import REQUIRED_RECEIPT_FIELDS
 
 
@@ -30,6 +30,14 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(code, 0, err)
         data = json.loads(out)
         self.assertTrue(REQUIRED_RECEIPT_FIELDS.issubset(data.keys()))
+
+    def test_review_flag_defaults_and_aliases(self) -> None:
+        args = build_parser().parse_args(["review"])
+        self.assertEqual((args.timeout, args.pr_body, args.issue_url, args.allow_unspecified_author), (360, None, None, False))
+        self.assertEqual(build_parser().parse_args(["review", "--draft", "pr.md"]).pr_body, "pr.md")
+        code, out, _ = _run_cli(["review", "--help"])
+        self.assertEqual(code, 0)
+        self.assertIn("default: 360", " ".join(out.split()))
 
     def test_init_safe_overwrite_and_broken_symlink_guard(self) -> None:
         with TempGitRepo() as repo:

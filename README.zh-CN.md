@@ -66,8 +66,9 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 1. 先运行零 Token 硬闸门，不过关的 diff 不花任何 Agent Token：
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
    所有报错都在代码、测试、commit 或 PR 草稿里修掉，然后重新运行。
-2. 运行 Agent 审查。把你自己的模型 id 传给 --author-model，
-   让 review 选一个和你不同模型家族的审查 CLI。check 已经跑过，所以加 --skip-check：
+2. 运行 Agent 审查。把你自己的模型 id 传给 --author-model（必填：不传则 verify
+   以 MISSING_AUTHOR_MODEL 失败），让 review 选一个和你不同模型家族的审查 CLI。
+   check 已经跑过，所以加 --skip-check：
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
    FIX_FIRST：逐条修掉 findings，提交后重新运行 check 和 review。
    DROP：不要提这个 PR，并告诉用户原因。
@@ -109,7 +110,7 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 
 ### 1. `no-slop-pr check` — 硬底线（零 Token，先跑）
 
-- **测试完整性**：弱化断言、新增跳过标记、把测试重命名移出发现范围、别名 sleep。
+- **测试完整性**：弱化断言、新增跳过标记（运行时条件跳过只告警）、把测试重命名移出发现范围、别名 sleep。
 - **配置锁**：只从 `<base>` 读取规则，PR 里改 `.no-slop-pr.yml` 直接失败。
 - **泄露**：扫描 diff、提交说明与草稿里的密钥、本机主目录路径和 AI 尾注。
 - **Diff 预算**：约束 `prod`/`test` 改动规模，跳过锁文件与纯重命名。
@@ -117,9 +118,10 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 ### 2. `no-slop-pr review` — Agent 判断（核心）
 
 - **用你手上现成的审查者**：本机的 `claude`、`codex` 或 `gemini` CLI，或你自己的 `--cmd`，以非交互方式运行。`codex` 和 `claude` 带 CLI 层面的只读参数，所有适配器都要过运行前后的 `git status` 比对。`--agent auto` 选 `PATH` 里找到的第一个；传了 `--author-model` 时，优先选不同模型家族的 CLI。
+- **看到维护者能看到的上下文**：diff、完整提交说明（标题与正文），以及可选的 PR 描述（`--pr-body`）和关联 Issue（`--issue-url`）。
 - **也能贴到任何地方**：`--print-prompt` 打印审查提示词，交给你想用的任何审查者。
-- **查静态规则查不了的**：上面 4 类判断失误，外加测试是否诚实。审查者给出 `SHIP`、`FIX_FIRST` 或 `DROP`，每条 finding 附带修法。
-- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族（传了 `--author-model` 时）、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`；第 1 步已经跑过 `check` 时就加上它）。
+- **查静态规则查不了的**：先列出触发 bug 所需的前提条件，确认真实调用方能否走到改动代码，再看回归风险、复杂度与真实用户影响、正确性 bug，最后是上面 4 类判断失误和测试是否诚实。审查者给出 `SHIP`、`FIX_FIRST` 或 `DROP`，每条 finding 附带修法。
+- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`；第 1 步已经跑过 `check` 时就加上它）。`--author-model` 实际上是必填：不传时 findings 照常输出，但 verify 以 `MISSING_AUTHOR_MODEL` 失败，除非传 `--allow-unspecified-author`。
 
 ### 底层：`no-slop-pr verify`
 
@@ -135,13 +137,17 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ```text
 no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|custom]
-                  [--cmd "CMD"] [--model M] [--author-model M] [--timeout SEC]
+                  [--cmd "CMD"] [--model M] [--author-model M] [--allow-unspecified-author]
+                  [--pr-body FILE] [--issue-url URL] [--timeout SEC]
                   [--out PATH] [--print-prompt] [--skip-check] [--json]
                   [--repo PATH] [--config PATH] [--profile oss-pr|internal-dev]
 ```
 
-- `--head` 默认 `HEAD`，`--agent` 默认 `auto`，`--timeout` 默认 `180` 秒。
+- `--head` 默认 `HEAD`，`--agent` 默认 `auto`，`--timeout` 默认 `360` 秒。
 - `--model` 指定审查模型（`custom` 时忽略）；`--author-model` 是写这次改动的模型。
+- 不传 `--author-model` 时，审查照常运行并输出 findings，但回执里的 `author_model` 为 `"unspecified"`，verify 以 `MISSING_AUTHOR_MODEL` 失败（退出码 `1`）。`--allow-unspecified-author` 是显式豁免：跳过不同模型家族检查，并在输出里注明。
+- `--pr-body FILE`（别名 `--draft`）把 PR 描述加入审查上下文，上限 20,000 字符。
+- `--issue-url URL` 加入关联 Issue，格式必须是 `https://github.com/<owner>/<repo>/issues/<n>`。
 - `--model` 必须是非空、不含空白字符、不以 `-` 开头的模型 id。
 - `--out` 指定回执路径，落在工作树内或父目录不存在的路径，会在审查者运行前被拒绝。不传 `--out` 时，回执写到仓库外的临时文件；如果系统临时目录在仓库内，`review` 以 `2` 退出并要求传 `--out`。
 
@@ -154,7 +160,23 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 | `gemini` | `gemini -p` 加一句固定短指令，diff 走 stdin |
 | `custom` | `--cmd` 用 `shlex` 切分（从不经过 shell），提示词走 stdin |
 
-**只读如何保证。** `codex` 跑在自身 CLI 沙箱里（`--sandbox read-only`）。`claude` 带 `--permission-mode plan`、`--no-session-persistence` 和 `--disallowedTools Edit,Write,NotebookEdit,Bash`。`gemini` 和 `custom` 没有 CLI 层面的只读参数，只靠提示词加运行后检查。对所有适配器，`review` 都会在审查者运行前后各拍一次 `git status` 快照（已跟踪改动和未跟踪文件），有任何变化就以 `2` 退出。
+`--cmd` 支持 `{prompt_file}` 占位符，例如 `--agent custom --cmd "mycli --prompt-file {prompt_file}"`。提示词会写入仓库外的私有临时文件，argv 片段里的占位符替换为该文件路径（不经过 shell），提示词仍会同时走 stdin，运行结束后删除该文件。
+
+**只读如何保证。** `codex` 跑在自身 CLI 沙箱里（`--sandbox read-only`）。`claude` 带 `--permission-mode plan`、`--no-session-persistence` 和 `--disallowedTools Edit,Write,NotebookEdit,Bash`。由于禁用了 Bash，`claude` 审查者只能读文件，跑不了测试和 git 命令。`gemini` 和 `custom` 没有 CLI 层面的只读参数，只靠提示词加运行后检查。对所有适配器，`review` 都会在审查者运行前后各拍一次 `git status` 快照（已跟踪改动和未跟踪文件），有任何变化就以 `2` 退出。
+
+`codex`、`gemini` 和 `custom` 审查者可以执行命令，它们留下的任何新未跟踪文件（例如 `__pycache__`）都会触发这次快照比对。建议设置 `PYTHONDONTWRITEBYTECODE=1`，并在 `.gitignore` 里覆盖 `.pytest_cache` 等缓存目录。
+
+**审查者能看到什么。** diff、完整提交说明（标题与正文），以及可选的 PR 描述和 Issue 链接。锁文件、二进制文件、SVG 和单文件 diff 超过 20,000 字符的文件会列在 `changed_files` 里并附 `+`/`-` 行数，但不内联 diff 正文，审查者可以从磁盘读取。内联 diff 总量上限 80,000 字符，超出时附明确的截断说明。
+
+**审查顺序。** 提示词要求审查者按以下顺序检查：
+
+1. 前提条件提取，无条件执行，即使倾向 `SHIP` 也要做：列出触发 bug 所需的每个非默认开关、配置、状态、平台或多步操作序列。
+2. 调用方可达性：`verified`、`unverified` 或 `unreachable`。看不到调用方时，不得假定可达。
+3. 对用户现有配置的回归风险。
+4. 复杂度与真实用户影响是否相称。
+5. 正确性、崩溃、安全与并发 bug（`correctness_bug`）。
+
+然后才是 4 类判断失误与测试是否诚实。
 
 **审查者必须返回的内容。** 一个 JSON 对象，也接受包在 `json` 代码块里的写法：
 
@@ -164,15 +186,16 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
   "reviewer_model": "...",
   "summary": "...",
   "niche_preconditions": [],
+  "caller_reachability": "verified | unverified | unreachable",
   "failure_mode_hits": [],
   "findings": [{"file": "...", "reason": "...", "fix": "..."}],
   "evidence_refs": []
 }
 ```
 
-输出格式错误、为空或缺字段时，退出码为 `2`。
+输出格式错误、为空或缺字段时，退出码为 `2`。审查 CLI 失败且 stderr 为空时，报错信息会附上 stdout 的末尾内容（例如把登录错误打印到 stdout 的 CLI）。
 
-**回执内容。** `review_source` 为 `"cli"`、`adapter`、`summary`、`failure_mode_hits`、`findings`、当前实际 head 的 `head_sha`、UTC 时间 `checked_at`，以及 `verdict`（`FIX_FIRST` 存为 `FIX`）。
+**回执内容。** `review_source` 为 `"cli"`、`adapter`、`author_model`（未传 `--author-model` 时为 `"unspecified"`）、`summary`、`failure_mode_hits`、`findings`、当前实际 head 的 `head_sha`、UTC 时间 `checked_at`，以及 `verdict`（`FIX_FIRST` 存为 `FIX`）。
 
 **拒绝执行的情况（退出码 `2`）。** 审查者运行前：`--head HEAD` 且已跟踪文件有未提交改动、`--cmd` 引号不配对、`--model` 不合法、未传 `--out` 而系统临时目录在仓库内、`--out` 的父目录不存在。审查者运行后：审查期间有任何文件被改动或新建，不论 `--head` 怎么写。超时会杀掉审查进程。
 
@@ -185,14 +208,14 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 - **基准分支配置锁**：通过 `git show` 从 `<base>:.no-slop-pr.yml` 读取配置，不信任 PR 分支里的工作树文件。在 PR 中改动 `.no-slop-pr.yml` 会直接报 `CONFIG_CHANGED_IN_DIFF`（只有操作者显式传入 `--config <path>` 时才降级为警告）。
 - **Diff 预算与文件分类**：自动区分 `prod`、`test`、`doc` 与排除在预算外的 `meta` 文件（锁文件 `package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`uv.lock`、`cargo.lock`、`go.sum`、`poetry.lock`、`gemfile.lock`、`composer.lock`、`bun.lock`、`bun.lockb`，以及 `.github/workflows/*.yml` 和 `.yaml`）。纯 `R100` 重命名不计入预算；重命名加修改只检查改动行。内置两套配置：`oss-pr`（默认严格预算）和 `internal-dev`（不封顶行数，净增超过 `+400` 生产行或 `>10` 个生产文件时给出非阻塞 `SLICE_SUGGESTED` 提示）。
-- **明显测试弱化检测**：拦下直接删断言、把断言藏进新增 `if` 分支（如 `if False:`）、严格断言降级（`toBe` -> `not.toBeNull()` / `toBeDefined()`、`assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`、自比较）、删除含断言的测试文件、把测试文件重命名移出测试发现规则（`test_a.py` -> `disabled_a.py`），以及新增 `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`。
+- **明显测试弱化检测**：拦下直接删断言、把断言藏进新增 `if` 分支（如 `if False:`）、严格断言降级（`toBe` -> `not.toBeNull()` / `toBeDefined()`、`assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`、自比较）、删除含断言的测试文件、把测试文件重命名移出测试发现规则（`test_a.py` -> `disabled_a.py`），以及新增 `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`（`TEST_SKIP_OR_ONLY_ADDED`）。Playwright 风格的运行时条件跳过（`test.skip(condition, 'reason')`、`it.skip(condition, 'reason')`、`test.fixme(condition, 'reason')`）只给出 `TEST_CONDITIONAL_SKIP_ADDED` 告警；无条件跳过（`test.skip()`、`test.skip('name', fn)`、`describe.skip`、`test.skip(true, ...)`）仍然失败。
 - **测试里的脆弱 sleep**：标记 `time.sleep` / `time.Sleep`、经 AST 解析的 Python 别名导入（`import time as _t; _t.sleep(...)`、`from time/asyncio import sleep`）、非零 `asyncio.sleep`、单行 `new Promise(...setTimeout...)`、`page.waitForTimeout`、`std::thread::sleep`、`tokio::time::sleep` 和 `Thread.sleep`（支持 `--fake-timers` 及 `--head` 文件中的 fake timer 设置）。
 - **拆分密钥、本机路径与 AI 尾注扫描**：`block_secrets` 与 `block_local_paths` 两个开关独立配置（默认均为 `true`，继续兼容旧键 `block_secrets_and_paths`），覆盖 diff、提交说明与 `--draft` 草稿文件，检测常见密钥前缀与私钥头（`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`、`sk-*`、`AKIA*`/`ASIA*`、`xox[baprs]-` 及 PEM `PRIVATE KEY` 头）、macOS、Linux 与 Windows 的本机主目录路径（放行 `/home/node/`、`/home/runner/`、`/home/vscode/`、`/home/app/` 容器目录）、AI `Co-Authored-By` / `Generated with` 尾注（放行 `dependabot[bot]` 与类似 `created by cursor drag` 的 UI 注释），并支持自定义 `extra_blocked_patterns`。
 - **历史提交区间审计**：传入 `--base <from> --head <to>` 即可直接检查历史提交区间；只要 `--head` 不等于字面量 `HEAD`，自动跳过脏工作树检查。
 
 **`no-slop-pr verify` 细则**
 
-- **回执结构与时效**：校验放在 git 仓库外部的精简 JSON 回执（去掉伪精确打分）：严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256）、`verdict == "SHIP"`、作者与审查者归属不同模型家族（剥离服务商路径、`us.`/`eu.`/`ap.`/`global.` 等 Bedrock 前缀、`[...]` 上下文标签和日期后缀，并将 `opus`/`sonnet`/`haiku`/`fable` 归一到 `claude`）、时效窗口（默认 `<= 6h`，拒绝超前超过 `5m` 的未来时间戳）、冷路径前提上限（`<= 1` 条，超出则需附带匹配 `repo` 的 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue）、非空 `evidence_refs`、回执未被 git 跟踪，并默认串联执行 `check`（除非显式传 `--skip-check`）。
+- **回执结构与时效**：校验放在 git 仓库外部的精简 JSON 回执（去掉伪精确打分）：严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256）、`verdict == "SHIP"`、作者与审查者归属不同模型家族（剥离服务商路径、`us.`/`eu.`/`ap.`/`global.` 等 Bedrock 前缀、`[...]` 上下文标签和日期后缀，并将 `opus`/`sonnet`/`haiku`/`fable` 归一到 `claude`）、时效窗口（默认 `<= 6h`，拒绝超前超过 `5m` 的未来时间戳）、冷路径前提上限（`<= 1` 条，超出则需附带匹配 `repo` 的 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue）、非空 `evidence_refs`、回执未被 git 跟踪，并默认串联执行 `check`（除非显式传 `--skip-check`）。`require_distinct_reviewer_model` 为 `true` 时，空值、`unspecified`、`unknown`、`none`、`n/a` 这类模型 id 视为缺失（`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`）。
 - **自声明信任边界**：`author_model`、`reviewer_model` 与 `existing_issue_author` 属于自声明一致性核对，缺少密码学层面的独立审查或作者身份证明。`verify` 只确认当前 `HEAD` 对应一份格式合法的 `SHIP` 回执，拦不住审查者敷衍放行。
 
 </details>
@@ -217,9 +240,10 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 - 静态检查判断不了意图和必要性，所以才有 `review`。
 - 审查结果由审查模型自行声明，没有密码学证明。
-- 审查者也会出错：可能放过 slop，也可能误伤正常改动。
+- 审查者也会出错：可能放过 slop，也可能误伤正常改动。早期真实试用中，Agent 审查者因为缺少上下文，给维护者最终关闭未合入的真实 PR 打过 `SHIP`。所以提示词现在强制先做前提条件提取和调用方可达性检查。审查只是辅助判断，不能当作保证。
 - 模型家族检查依赖声明的模型 id（`--author-model` 与审查者返回的 `reviewer_model`）。
 - `check` 有已知的静态盲区，下面逐条列出，并保留为测试用例。
+- 要求每个 diff 都改某个文档文件的仓库（例如测试登记 markdown），在 `oss-pr` 下会报 `UNALLOWED_DOC_CHANGES`。可以用 `checks.ignore_paths` 或 `budget.allow_doc_changes`。
 
 <details>
 <summary>评测结果与已知盲区</summary>
@@ -230,7 +254,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 | --- | --- | --- |
 | 合成静态规则回归 | 11 | `11/11` 精确匹配错误码 |
 | 回执策略校验套件 | 6 | `6/6` 精确匹配错误码 |
-| 干净对照用例 | 8 | `8/8` 通过（`0` 误报） |
+| 干净对照用例 | 9 | `9/9` 通过（`0` 误报） |
 | 明确已知漏检（预期 `PASS`） | 8 | `8/8` 已登记盲区 |
 
 **公开保留在 `eval/cases.py` 里的 8 个已知静态盲区：**
@@ -254,7 +278,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 <details>
 <summary><code>.no-slop-pr.yml</code></summary>
 
-从 `<base>:.no-slop-pr.yml` 加载。内置精简且严格校验的 YAML 子集（顶层标量、两级分组映射、行内/块级字符串列表、布尔、`null`、数字、UTF-8 BOM、`#` 注释），遇到未知键、空标量值或不支持的 YAML 语法会立即报错。完整示例见 [.no-slop-pr.example.yml](.no-slop-pr.example.yml)。
+从 `<base>:.no-slop-pr.yml` 加载。内置精简且严格校验的 YAML 子集（顶层标量、两级分组映射、行内/块级字符串列表、布尔、`null`、数字、UTF-8 BOM、`#` 注释），遇到未知键、空标量值或不支持的 YAML 语法会立即报错。完整示例见 [.no-slop-pr.example.yml](.no-slop-pr.example.yml)。如果你的仓库要求每个 diff 都改某个文档文件（例如测试登记 markdown），把它加进 `checks.ignore_paths`，或设置 `budget.allow_doc_changes: true`。
 
 ```yaml
 profile: oss-pr # oss-pr | internal-dev

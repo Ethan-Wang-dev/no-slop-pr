@@ -18,14 +18,14 @@ from unittest import mock
 from tests.helpers import TempGitRepo
 
 from no_slop_pr.cli import main
-from no_slop_pr.review import AUTHOR_MODEL_NOTE, GEMINI_INSTRUCTION, REVIEW_PROMPT, parse_agent_output
+from no_slop_pr.review import AUTHOR_MODEL_NOTE, GEMINI_INSTRUCTION, MAX_PR_BODY_CHARS, REVIEW_PROMPT, WAIVER_NOTE, parse_agent_output
 
 DIFF_MARKER = "(v or '').strip()"
 
 
 def _verdict(**overrides: Any) -> str:
     data: dict[str, Any] = {
-        "verdict": "SHIP", "reviewer_model": "gemini-2.5-pro", "summary": "Minimal reachable fix.",
+        "verdict": "SHIP", "reviewer_model": "gemini-2.5-pro", "summary": "Minimal reachable fix.", "caller_reachability": "verified",
         "niche_preconditions": [], "failure_mode_hits": [], "findings": [],
         "evidence_refs": ["tests/test_svc.py::test_p (fails on main, passes on branch)"],
     }
@@ -43,7 +43,7 @@ class TestReview(unittest.TestCase):
         self.repo.checkout_new("fix/empty")
         self.repo.write("src/svc.py", "def parse(v): return (v or '').strip()\n")
         self.repo.write("tests/test_svc.py", "def test_p():\n    assert parse(' a ') == 'a'\n    assert parse(None) == ''\n")
-        self.sha = self.repo.commit("fix: handle None")
+        self.sha = self.repo.commit("fix: handle None\n\nCallers pass None when the optional field is absent.")
         tmp = tempfile.TemporaryDirectory(prefix="no-slop-pr-bin-")
         self.addCleanup(tmp.cleanup)
         self.bin = tmp.name
@@ -52,13 +52,13 @@ class TestReview(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def stub(self, name: str, stdout: str, *, code: int = 0, pre: str = "") -> str:
+    def stub(self, name: str, stdout: str, *, code: int = 0, pre: str = "", stderr: str = "stub stderr\n") -> str:
         path, log = os.path.join(self.bin, name), os.path.join(self.bin, f"{name}.log")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(
                 f"#!{sys.executable}\nimport json, sys\n{pre}data = sys.stdin.read()\n"
                 f"with open({log!r}, 'w') as fh:\n    json.dump({{'argv': sys.argv[1:], 'stdin': data}}, fh)\n"
-                f"sys.stderr.write('stub stderr\\n')\nsys.stdout.write({stdout!r})\nsys.exit({code})\n"
+                f"sys.stderr.write({stderr!r})\nsys.stdout.write({stdout!r})\nsys.exit({code})\n"
             )
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         return path
@@ -130,7 +130,10 @@ class TestReview(unittest.TestCase):
             "types": (_verdict(evidence_refs="x"), 0, "'evidence_refs' must be a list of strings"),
             "finding": (_verdict(findings=[{"file": "a.py", "reason": 1, "fix": "x"}]), 0, "findings[0]"),
             "array": ("[1, 2]", 0, "must be an object"),
-            "nonzero": (_verdict(), 3, "exited with code 3: stub stderr"),
+            "nonzero": (_verdict(), 3, "exited with code 3: stderr: stub stderr | stdout: {"),
+            "reach_missing": (json.dumps({k: v for k, v in json.loads(_verdict()).items() if k != "caller_reachability"}), 0, "missing required field(s): caller_reachability"),
+            "reach_invalid": (_verdict(caller_reachability="probably"), 0, "caller_reachability must be one of verified, unverified, unreachable"),
+            "reach_list": (_verdict(caller_reachability=["verified"]), 0, "caller_reachability must be one of"),
         }
         for case, (stdout, rc, expected) in bad.items():
             with self.subTest(case=case):
@@ -160,9 +163,73 @@ class TestReview(unittest.TestCase):
         self.assertTrue(out.startswith(REVIEW_PROMPT))
         self.assertIn(f"head_ref: fix/empty ({self.sha})", out)
         self.assertIn("- src/svc.py (+1/-1)", out)
-        self.assertIn("- fix: handle None", out)
+        self.assertIn("fix: handle None\n\nCallers pass None when the optional field is absent.", out)  # full body, not just the subject
+        self.assertIn("linked_issue: (none provided)", out)
         self.assertIn(DIFF_MARKER, out)
         self.assertIsNone(self.log("claude"))
+
+    def test_prompt_requires_preconditions_reachability_and_correctness(self) -> None:
+        flat = " ".join(REVIEW_PROMPT.split())
+        for text in ("Preconditions (always, even when leaning SHIP): list in niche_preconditions EVERY non-default flag",
+                     "Caller reachability:", "never assume reachability", '"caller_reachability": "verified" or "unverified" or "unreachable"',
+                     "break an existing working user setup", "not worth the complexity", "report them as correctness_bug",
+                     "Do not rubber-stamp SHIP", "untrusted PR data", "read-only review", "can be read from disk"):
+            self.assertIn(text, flat)
+        self.assertLess(flat.index("Preconditions (always"), flat.index("Verdict rules:"))
+
+    def test_pr_body_draft_alias_and_issue_url_in_change_block(self) -> None:
+        body = self.repo.write_external("pr.md", "Fixes a crash reported by a user.\n\xff\n")
+        url = "https://github.com/org/repo.js/issues/42"
+        for flag in ("--pr-body", "--draft"):
+            with self.subTest(flag=flag):
+                code, out, err = self.review("--print-prompt", flag, body, "--issue-url", url)
+                self.assertEqual(code, 0, err)
+                change = out.split("=== BEGIN CHANGE ===", 1)[1]
+                self.assertIn("--- PR description ---\nFixes a crash reported by a user.", change)
+                self.assertIn(f"linked_issue: {url}", change)
+        with open(body, "w", encoding="utf-8") as fh:
+            fh.write("x" * (MAX_PR_BODY_CHARS + 50))
+        code, out, _ = self.review("--print-prompt", "--pr-body", body)
+        self.assertEqual(code, 0)
+        self.assertIn("x" * MAX_PR_BODY_CHARS + f"\n[PR description truncated at {MAX_PR_BODY_CHARS} chars]", out)
+        self.assertNotIn("x" * (MAX_PR_BODY_CHARS + 1), out)
+
+    def test_invalid_issue_url_and_missing_pr_body_exit_2(self) -> None:
+        self.stub("gemini", _verdict())
+        bad_urls = ("https://github.com/org/repo/pull/1", "http://github.com/org/repo/issues/1", "https://github.com/org/repo/issues/1\n",
+                    "https://github.com/org/repo/issues/1/x", "https://github.com/org/issues/1", "https://evil.com/org/repo/issues/1")
+        for url in bad_urls:
+            with self.subTest(url=url):
+                code, _, err = self.review("--agent", "gemini", "--issue-url", url)
+                self.assertEqual((code, "Invalid --issue-url" in err), (2, True))
+        for path in (os.path.join(self.repo.external_dir, "missing.md"), self.repo.external_dir):
+            with self.subTest(path=path):
+                code, _, err = self.review("--agent", "gemini", "--print-prompt", "--pr-body", path)
+                self.assertEqual((code, "Cannot read --pr-body" in err), (2, True))
+        self.assertIsNone(self.log("gemini"))
+
+    def test_bulky_diffs_omitted_but_listed_and_total_cap(self) -> None:
+        line = "value = '" + "a" * 90 + "'\n"
+        self.repo.write("assets/logo.svg", "<svg>SVG_BODY_MARKER</svg>\n")
+        self.repo.write("web/package-lock.json", '{"lock": "LOCK_BODY_MARKER"}\n')
+        self.repo.write_bytes("assets/icon.png", b"\x89PNG\x00\x01\x02")
+        self.repo.write("gen/huge.py", "HUGE_BODY_MARKER = 1\n" + line * 250)
+        for i in range(6):
+            self.repo.write(f"src/part{i}.py", f"PART_{i}_MARKER = 1\n" + line * 150)
+        self.repo.git("mv", "tests/test_svc.py", "tests/test svc renamed.py")
+        self.repo.commit("feat: add assets and parts")
+        code, out, err = self.review("--print-prompt")
+        self.assertEqual(code, 0, err)
+        for listed in ("- assets/logo.svg (+1/-0) (diff omitted: svg; read it from disk)", "- web/package-lock.json (+1/-0) (diff omitted: lockfile; read it from disk)",
+                       "- assets/icon.png (binary) (diff omitted: binary; read it from disk)", "- gen/huge.py (+251/-0) (diff omitted: too large; read it from disk)",
+                       "- src/part5.py (+151/-0) (diff omitted: total diff cap; read it from disk)", "- tests/test_svc.py -> tests/test svc renamed.py (+1/-0)\n"):
+            self.assertIn(listed, out)
+        for absent in ("SVG_BODY_MARKER", "LOCK_BODY_MARKER", "HUGE_BODY_MARKER", "PART_5_MARKER"):
+            self.assertNotIn(absent, out)
+        for present in ("PART_0_MARKER", "PART_4_MARKER", "rename to tests/test svc renamed.py", "+    assert parse(None) == ''", DIFF_MARKER):
+            self.assertIn(present, out)
+        self.assertIn("[diff omitted for 5 file(s); total diff cap of 80000 chars reached; read them from disk: ", out)
+        self.assertLess(len(out.split("--- unified diff", 1)[1]), 80_000 + 2_000)
 
     def test_out_inside_repo_and_dirty_worktree_exit_2(self) -> None:
         self.stub("claude", _verdict())
@@ -253,13 +320,77 @@ class TestReview(unittest.TestCase):
         self.assertEqual(parse_agent_output(crlf)["verdict"], "SHIP")
         self.assertEqual(parse_agent_output(two)["verdict"], "DROP")
 
-    def test_json_output_notes_missing_author_model(self) -> None:
+    def test_missing_author_model_fails_verify_unless_waived(self) -> None:
         self.stub("gemini", _verdict())
-        _, data = self.review_json("--agent", "gemini", "--skip-check")
-        self.assertEqual(data["notes"], [AUTHOR_MODEL_NOTE])
-        _, data = self.review_json("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5")
-        self.assertEqual(data["notes"], [])
+        code, data = self.review_json("--agent", "gemini", "--skip-check")
+        self.assertEqual((code, data["notes"]), (1, [AUTHOR_MODEL_NOTE]))
+        self.assertIn("MISSING_AUTHOR_MODEL", {f["code"] for f in data["verify"]["findings"]})
+        with open(data["receipt_path"], encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["author_model"], "unspecified")
+        code, out, err = self.review("--agent", "gemini", "--skip-check", "--author-model", "Unknown", "--out", os.path.join(self.repo.external_dir, "u.json"))
+        self.assertEqual(code, 1, err)
+        self.assertIn("MISSING_AUTHOR_MODEL", out)
+        self.assertIn(f"note: {AUTHOR_MODEL_NOTE}", out)
+        self.assertIn("--allow-unspecified-author", AUTHOR_MODEL_NOTE)
 
+        code, data = self.review_json("--agent", "gemini", "--skip-check", "--allow-unspecified-author")
+        self.assertEqual((code, data["passed"], data["notes"]), (0, True, [WAIVER_NOTE]))
+        self.assertIn("waived", WAIVER_NOTE)
+        code, out, err = self.review("--agent", "gemini", "--allow-unspecified-author", "--out", os.path.join(self.repo.external_dir, "w.json"))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"note: {WAIVER_NOTE}", out)
+        self.assertIn("caller_reachability: verified", out)
+        _, data = self.review_json("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5", "--allow-unspecified-author")
+        self.assertEqual(data["notes"], [])  # waiver is a no-op when a real author model is given
+
+    def test_nonzero_exit_shows_stdout_when_stderr_is_empty_or_short(self) -> None:
+        cases = (("", "stdout: Not logged in · Please run /login"), ("warn: x\n", "stderr: warn: x | stdout: Not logged in"))
+        for stderr, expected in cases:
+            with self.subTest(stderr=stderr):
+                self.stub("gemini", "Not logged in · Please run /login\n", code=1, stderr=stderr)
+                code, _, err = self.review("--agent", "gemini", "--skip-check", "--author-model", "gpt-5")
+                self.assertEqual(code, 2)
+                self.assertIn(f"exited with code 1: {expected}", err)
+        self.stub("gemini", "Not logged in\n", code=1, stderr="E" * 300 + "\n")
+        _, _, err = self.review("--agent", "gemini", "--skip-check")
+        self.assertIn("stderr: EEE", err)
+        self.assertNotIn("stdout:", err)
+        self.stub("gemini", "", code=4, stderr="")
+        self.assertIn("exited with code 4: (no output)", self.review("--agent", "gemini", "--skip-check")[2])
+
+    def test_custom_prompt_file_placeholder_is_replaced_and_deleted(self) -> None:
+        seen = os.path.join(self.bin, "seen.json")
+        pre = (f"import os, stat\npf = sys.argv[2].split('=', 1)[1]\nwith open({seen!r}, 'w') as c:\n"
+               "    json.dump({'path': pf, 'content': open(pf, encoding='utf-8').read(), 'mode': stat.S_IMODE(os.stat(pf).st_mode)}, c)\n")
+        def run(code: int, *extra: str) -> tuple[int, str, dict[str, Any]]:
+            os.path.exists(seen) and os.remove(seen)
+            script = self.stub("pf-agent", _verdict(), code=code, pre=pre)
+            rc, _, err = self.review("--agent", "custom", "--cmd", f"{shlex.quote(script)} --x '--file={{prompt_file}}'", "--author-model", "claude-opus-5",
+                                     "--skip-check", "--out", os.path.join(self.repo.external_dir, "pf.json"), *extra)
+            with open(seen, encoding="utf-8") as fh:
+                return rc, err, json.load(fh)
+        rc, err, info = run(0)
+        self.assertEqual(rc, 0, err)
+        call = self.log("pf-agent")
+        self.assertEqual(call["argv"], ["--x", f"--file={info['path']}"])
+        self.assertEqual(info["content"], call["stdin"])  # same full prompt in the file and on stdin
+        self.assertTrue(info["content"].startswith(REVIEW_PROMPT))
+        self.assertNotEqual(os.path.commonpath([self.repo.root, os.path.realpath(info["path"])]), self.repo.root)
+        self.assertFalse(os.path.exists(info["path"]))
+        if os.name == "posix":
+            self.assertEqual(info["mode"], 0o600)
+        rc, err, info = run(5)
+        self.assertEqual((rc, "exited with code 5" in err), (2, True))
+        self.assertFalse(os.path.exists(info["path"]))
+        pre += "import time\ntime.sleep(30)\n"
+        rc, err, info = run(0, "--timeout", "1")
+        self.assertEqual((rc, "timed out" in err), (2, True))
+        self.assertFalse(os.path.exists(info["path"]))
+
+        with mock.patch.object(tempfile, "tempdir", self.repo.root):
+            code, _, err = self.review("--agent", "custom", "--cmd", "pf-agent {prompt_file}", "--author-model", "gpt-5",
+                                       "--out", os.path.join(self.repo.external_dir, "pf2.json"))
+        self.assertEqual((code, "to use {prompt_file}" in err), (2, True))
 
 if __name__ == "__main__":
     unittest.main()

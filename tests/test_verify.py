@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import datetime
 import json
 import subprocess
@@ -10,7 +11,7 @@ import unittest
 from tests.helpers import FIXED_NOW, TempGitRepo, make_receipt
 
 from no_slop_pr.config import profile_defaults
-from no_slop_pr.verify import _HEX_SHA_RE, verify_receipt
+from no_slop_pr.verify import _HEX_SHA_RE, is_placeholder_model, verify_receipt
 
 SYNTH_DRAFT_PATH = "/Users" + "/devuser/private/notes.md"
 
@@ -90,6 +91,35 @@ class TestVerifyReceipt(unittest.TestCase):
             # Cross-family passes
             ok = repo.write_receipt(make_receipt(sha, author_model="claude-opus-5[1m]", reviewer_model="gemini-2.5-pro"), "ok.json")
             self.assertTrue(verify_receipt(repo.root, ok, profile_defaults("oss-pr"), now_override=FIXED_NOW).passed)
+
+    def test_placeholder_models_fail_distinct_reviewer_check(self) -> None:
+        self.assertTrue(all(is_placeholder_model(m) for m in ("unspecified", " Unknown ", "N/A", "none", "NA", "null", "")))
+        self.assertFalse(any(is_placeholder_model(m) for m in ("gpt-5", "unknown-model-7", None, 3)))
+        cfg = profile_defaults("oss-pr")
+        with TempGitRepo() as repo:
+            sha = self._setup_clean(repo)
+            cases = [
+                ({"author_model": "unspecified"}, {"MISSING_AUTHOR_MODEL"}),
+                ({"author_model": "Unknown"}, {"MISSING_AUTHOR_MODEL"}),
+                ({"author_model": " n/a "}, {"MISSING_AUTHOR_MODEL"}),
+                ({"reviewer_model": "unknown"}, {"MISSING_REVIEWER_MODEL"}),
+                ({"author_model": "unspecified", "reviewer_model": "Unspecified"}, {"MISSING_AUTHOR_MODEL", "MISSING_REVIEWER_MODEL"}),
+                ({"author_model": "none", "reviewer_model": ""}, {"MISSING_AUTHOR_MODEL", "INVALID_REVIEWER_MODEL"}),
+                ({"author_model": "", "reviewer_model": "null"}, {"INVALID_AUTHOR_MODEL", "MISSING_REVIEWER_MODEL"}),
+            ]
+            model_codes = {"MISSING_AUTHOR_MODEL", "MISSING_REVIEWER_MODEL", "INVALID_AUTHOR_MODEL", "INVALID_REVIEWER_MODEL", "SAME_REVIEWER_MODEL", "SAME_REVIEWER_MODEL_FAMILY"}
+            for idx, (overrides, expected) in enumerate(cases):
+                with self.subTest(overrides=overrides):
+                    rcpt = repo.write_receipt(make_receipt(sha, **overrides), f"p{idx}.json")
+                    res = verify_receipt(repo.root, rcpt, cfg, skip_check=True, now_override=FIXED_NOW)
+                    self.assertEqual(_codes(res) & model_codes, expected)
+
+            # Distinct-model policy disabled: placeholders are not reported, but empty strings stay invalid
+            off = replace(cfg, verify=replace(cfg.verify, require_distinct_reviewer_model=False))
+            rcpt = repo.write_receipt(make_receipt(sha, author_model="unspecified", reviewer_model="unknown"), "off.json")
+            self.assertTrue(verify_receipt(repo.root, rcpt, off, skip_check=True, now_override=FIXED_NOW).passed)
+            rcpt = repo.write_receipt(make_receipt(sha, author_model=""), "off_empty.json")
+            self.assertEqual(_codes(verify_receipt(repo.root, rcpt, off, skip_check=True, now_override=FIXED_NOW)), {"INVALID_AUTHOR_MODEL"})
 
     def test_b5_strict_github_issue_url_and_repo_requirement(self) -> None:
         with TempGitRepo() as repo:

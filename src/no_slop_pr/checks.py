@@ -158,6 +158,24 @@ _SKIP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[A-Za-z_]\w*\.(?:Skip|Skipf|SkipNow)\s*\("), "Go t.Skip call"),
     (re.compile(r"#\[ignore\b|@(?:Disabled|Ignore)\b"), "test ignore/disabled attribute"),
 )
+# Playwright runtime form `test.skip(<condition>, 'reason')` (also it./fixme), whole call on one line.
+# The condition must not be a literal (string/template = test title, true/1/!0/null...) nor contain
+# another statement or a function block body; literal operands of ||/&&/??/=> also disqualify it.
+_CONDITIONAL_SKIP_RE = re.compile(
+    r"^\s*(?:test|it)\.(?:skip|fixme)\s*\((?P<cond>.+?),\s*(?:'[^'\\]*'|\"[^\"\\]*\"|`[^`\\]*`)\s*\)\s*;?\s*$"
+)
+_LITERAL_OPERAND_RE = re.compile(
+    r"^[\s!()]*(?:['\"`].*|true|false|null|undefined|NaN|Infinity|-?\d[\w.]*|\[\s*\]|\{\s*\})[\s()]*$"
+)
+_BAD_COND_RE = re.compile(r";|=>\s*\{|\bfunction\b|\basync\b")
+
+
+def _is_conditional_skip(text: str) -> bool:
+    m = _CONDITIONAL_SKIP_RE.match(text)
+    if not m or _BAD_COND_RE.search(m["cond"]) or any(p.search(m["cond"]) for p, _ in _SKIP_PATTERNS):
+        return False
+    return not any(_LITERAL_OPERAND_RE.match(op) for op in re.split(r"\|\||&&|\?\?|=>", m["cond"]))
+
 
 _ASSERT_RE = re.compile(
     r"^\s*assert\b|\bself\.assert[A-Z]\w*\s*\(|\bpytest\.raises\s*\(|\bexpect\s*\(|"
@@ -449,14 +467,17 @@ def _check_weakened_tests(file_diff: FileDiff, findings: list[Finding]) -> None:
     for hunk in file_diff.hunks:
         rem_skips = sum(1 for dl in hunk.removed if not _is_comment(dl.text) and any(p.search(dl.text) for p, _ in _SKIP_PATTERNS))
         add_hits = [
-            (dl, desc)
+            (dl, desc, i)
             for dl in hunk.added
             if not _is_comment(dl.text)
-            for pat, desc in _SKIP_PATTERNS
+            for i, (pat, desc) in enumerate(_SKIP_PATTERNS)
             if pat.search(dl.text)
         ]
-        for dl, desc in add_hits[rem_skips:]:
-            err(findings, "TEST_SKIP_OR_ONLY_ADDED", f"Added {desc}: {dl.text.strip()[:90]}", file_diff.path, dl.line_no)
+        for dl, desc, i in add_hits[rem_skips:]:
+            if i == 0 and _is_conditional_skip(dl.text):
+                warn(findings, "TEST_CONDITIONAL_SKIP_ADDED", f"Added conditional skip (verify the condition): {dl.text.strip()[:90]}", file_diff.path, dl.line_no)
+            else:
+                err(findings, "TEST_SKIP_OR_ONLY_ADDED", f"Added {desc}: {dl.text.strip()[:90]}", file_diff.path, dl.line_no)
 
     if file_diff.is_deleted:
         rem = [dl for h in file_diff.hunks for dl in h.removed if _is_assertion(dl.text)]

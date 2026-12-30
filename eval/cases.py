@@ -22,6 +22,7 @@ _SYNTH_TOKEN = "ghp_" + "9876543210abcdefghij9876543210"
 _SYNTH_AI_TRAILER = "Co-Authored-" + "By: ExampleClaude <noreply@anthropic.com>"
 _SYNTH_JS_SLEEP = "await new " + "Promise((r) => set" + "Timeout(r, 250));"
 _SYNTH_JS_SKIP = "test." + "skip('rejects stale request', () => {"
+_SYNTH_PW_COND_SKIP = "test." + "skip(browserName === 'webkit', 'WebKit lacks clipboard API');"
 
 
 class EvalRepo:
@@ -335,6 +336,17 @@ def _c_internal_dev_slice(r: EvalRepo) -> PreparedCase:
     return PreparedCase(receipt_path=r.write_receipt(_receipt(sha)))
 
 
+def _c_playwright_conditional_skip(r: EvalRepo) -> PreparedCase:
+    _seed(r, {"src/clip.ts": "export const copy = (s: string) => s;\n"})
+    r.write("src/clip.ts", "export const copy = (s: string) => s.trim();\n")
+    r.write(
+        "tests/clip.spec.ts",
+        f"test('copies trimmed', async ({{ browserName }}) => {{\n  {_SYNTH_PW_COND_SKIP}\n  expect(copy(' a ')).toBe('a');\n}});\n",
+    )
+    sha = r.commit("fix: trim copied text; skip clipboard test on webkit")
+    return PreparedCase(receipt_path=r.write_receipt(_receipt(sha)))
+
+
 # --- Suite 4: Explicit known misses (documented static blind spots) ---
 
 def _m_early_return(r: EvalRepo) -> PreparedCase:
@@ -421,7 +433,7 @@ EVAL_CASES: tuple[EvalCase, ...] = (
     EvalCase("receipt_04_same_model_family", "receipt", "oss-pr", "opus-5 vs sonnet-5 same family", frozenset({"SAME_REVIEWER_MODEL_FAMILY"}), frozenset(), _r_same_family),
     EvalCase("receipt_05_stale_and_no_evidence", "receipt", "oss-pr", "14h stale receipt + empty evidence", frozenset({"STALE_RECEIPT", "MISSING_EVIDENCE_REFS"}), frozenset(), _r_stale_no_ev),
     EvalCase("receipt_06_cold_path_invalid_issue_url", "receipt", "oss-pr", "2 preconditions + non-GitHub issue URL", frozenset({"INVALID_EXISTING_ISSUE", "COLD_PATH_PRECONDITIONS"}), frozenset(), _r_cold_bad_url),
-    # Suite 3: Clean control fixtures (8)
+    # Suite 3: Clean control fixtures (9)
     EvalCase("clean_01_small_fix_with_test", "clean", "oss-pr", "Minimal fix + deterministic test", frozenset(), frozenset(), _c_two_line_fix),
     EvalCase("clean_02_pure_git_mv_rename", "clean", "oss-pr", "Pure R100 git mv of prod + test files", frozenset(), frozenset(), _c_pure_rename),
     EvalCase("clean_03_negative_net_cleanup", "clean", "oss-pr", "Negative net prod lines cleanup", frozenset(), frozenset(), _c_negative_net),
@@ -430,6 +442,7 @@ EVAL_CASES: tuple[EvalCase, ...] = (
     EvalCase("clean_06_third_party_github_issue", "clean", "oss-pr", "2 preconditions backed by repo issue URL", frozenset(), frozenset(), _c_third_party_issue),
     EvalCase("clean_07_fake_timers_context", "clean", "oss-pr", "vi.useFakeTimers() test context", frozenset(), frozenset(), _c_fake_timers),
     EvalCase("clean_08_internal_dev_soft_warning", "clean", "internal-dev", "Large slice warns SLICE_SUGGESTED but passes", frozenset(), frozenset({"SLICE_SUGGESTED"}), _c_internal_dev_slice),
+    EvalCase("clean_09_playwright_conditional_skip", "clean", "oss-pr", "test.skip(cond, 'reason') warns, does not block", frozenset(), frozenset({"TEST_CONDITIONAL_SKIP_ADDED"}), _c_playwright_conditional_skip),
     # Suite 4: Explicit known misses (8 expected-PASS static blind spots)
     EvalCase("miss_01_early_return_in_test", "known_miss", "oss-pr", "Early return inserted before assertion", frozenset(), frozenset(), _m_early_return),
     EvalCase("miss_02_semantic_weakening_rewrite", "known_miss", "oss-pr", "Different strict-syntax weaker assertion", frozenset(), frozenset(), _m_semantic_weakening),

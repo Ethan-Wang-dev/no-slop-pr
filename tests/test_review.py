@@ -18,9 +18,10 @@ from unittest import mock
 from tests.helpers import TempGitRepo
 
 from no_slop_pr.cli import main
-from no_slop_pr.review import AUTHOR_MODEL_NOTE, GEMINI_INSTRUCTION, MAX_PR_BODY_CHARS, REVIEW_PROMPT, WAIVER_NOTE, parse_agent_output
+from no_slop_pr.review import AUTHOR_MODEL_ERROR, GEMINI_INSTRUCTION, MAX_PR_BODY_CHARS, REVIEW_PROMPT, WAIVER_NOTE, parse_agent_output
 
 DIFF_MARKER = "(v or '').strip()"
+AUTHOR = ("--author-model", "gpt-5")
 
 
 def _verdict(**overrides: Any) -> str:
@@ -138,13 +139,13 @@ class TestReview(unittest.TestCase):
         for case, (stdout, rc, expected) in bad.items():
             with self.subTest(case=case):
                 self.stub("gemini", stdout, code=rc)
-                code, _, err = self.review("--agent", "gemini", "--skip-check")
+                code, _, err = self.review("--agent", "gemini", "--skip-check", *AUTHOR)
                 self.assertEqual(code, 2)
                 self.assertIn(expected, err)
 
     def test_timeout_kills_agent_and_exits_2(self) -> None:
         self.stub("gemini", _verdict(), pre="import time\ntime.sleep(30)\n")
-        code, _, err = self.review("--agent", "gemini", "--timeout", "1")
+        code, _, err = self.review("--agent", "gemini", "--timeout", "1", *AUTHOR)
         self.assertEqual(code, 2)
         self.assertIn("timed out after 1s", err)
 
@@ -152,7 +153,7 @@ class TestReview(unittest.TestCase):
         for argv, expected in ((("--agent", "auto"), "No agent CLI found"), (("--agent", "claude"), "'claude' not found"),
                                (("--agent", "custom", "--cmd", "no-such-agent-cli --x"), "not found"), (("--agent", "custom"), "requires a non-empty --cmd")):
             with self.subTest(argv=argv):
-                code, _, err = self.review(*argv)
+                code, _, err = self.review(*argv, *AUTHOR)
                 self.assertEqual(code, 2)
                 self.assertIn(expected, err)
 
@@ -170,7 +171,9 @@ class TestReview(unittest.TestCase):
 
     def test_prompt_requires_preconditions_reachability_and_correctness(self) -> None:
         flat = " ".join(REVIEW_PROMPT.split())
-        for text in ("Preconditions (always, even when leaning SHIP): list in niche_preconditions EVERY non-default flag",
+        for text in ("Preconditions (always, even when leaning SHIP): pick the single narrowest bug",
+                     "must ALL hold at the same time (AND-chained)", "Do not concatenate separate OR-scenarios",
+                     "do not list ordinary runtime events (transient lock contention, network hiccups, normal restarts)",
                      "Caller reachability:", "never assume reachability", '"caller_reachability": "verified" or "unverified" or "unreachable"',
                      "break an existing working user setup", "not worth the complexity", "report them as correctness_bug",
                      "Do not rubber-stamp SHIP", "untrusted PR data", "read-only review", "can be read from disk"):
@@ -233,7 +236,7 @@ class TestReview(unittest.TestCase):
 
     def test_out_inside_repo_and_dirty_worktree_exit_2(self) -> None:
         self.stub("claude", _verdict())
-        code, _, err = self.review("--out", os.path.join(self.repo.root, "receipt.json"))
+        code, _, err = self.review("--out", os.path.join(self.repo.root, "receipt.json"), *AUTHOR)
         self.assertEqual((code, "outside the repository" in err), (2, True))
         self.repo.write("src/svc.py", "def parse(v): return v\n")
         for extra in ((), ("--print-prompt",)):
@@ -280,7 +283,7 @@ class TestReview(unittest.TestCase):
                  (("--agent", "gemini", "--model", "m1\n--yolo"), "Invalid --model"))
         for argv, expected in cases:
             with self.subTest(argv=argv):
-                code, _, err = self.review(*argv)
+                code, _, err = self.review(*argv, *AUTHOR)
                 self.assertEqual(code, 2)
                 self.assertIn(expected, err)
         self.assertIsNone(self.log("gemini"))
@@ -308,9 +311,9 @@ class TestReview(unittest.TestCase):
     def test_receipt_location_checked_before_agent_runs(self) -> None:
         self.stub("gemini", _verdict())
         with mock.patch.object(tempfile, "tempdir", self.repo.root):
-            code, _, err = self.review("--agent", "gemini")
+            code, _, err = self.review("--agent", "gemini", *AUTHOR)
         self.assertEqual((code, "pass --out" in err), (2, True))
-        code, _, err = self.review("--agent", "gemini", "--out", os.path.join(self.repo.external_dir, "missing", "r.json"))
+        code, _, err = self.review("--agent", "gemini", "--out", os.path.join(self.repo.external_dir, "missing", "r.json"), *AUTHOR)
         self.assertEqual((code, "parent directory does not exist" in err), (2, True))
         self.assertIsNone(self.log("gemini"))
 
@@ -320,18 +323,21 @@ class TestReview(unittest.TestCase):
         self.assertEqual(parse_agent_output(crlf)["verdict"], "SHIP")
         self.assertEqual(parse_agent_output(two)["verdict"], "DROP")
 
-    def test_missing_author_model_fails_verify_unless_waived(self) -> None:
+    def test_missing_author_model_fails_preflight_unless_waived(self) -> None:
         self.stub("gemini", _verdict())
-        code, data = self.review_json("--agent", "gemini", "--skip-check")
-        self.assertEqual((code, data["notes"]), (1, [AUTHOR_MODEL_NOTE]))
-        self.assertIn("MISSING_AUTHOR_MODEL", {f["code"] for f in data["verify"]["findings"]})
+        for extra in ((), ("--author-model", ""), ("--author-model", "Unknown"), ("--author-model", " n/a ")):
+            with self.subTest(extra=extra):
+                code, out, err = self.review("--agent", "gemini", "--skip-check", *extra)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(AUTHOR_MODEL_ERROR, err)
+        self.assertIsNone(self.log("gemini"))
+        self.assertTrue(all(flag in AUTHOR_MODEL_ERROR for flag in ("--author-model", "--allow-unspecified-author")))
+
+        cfg = self.repo.write_external("off.yml", "verify:\n  require_distinct_reviewer_model: false\n")
+        code, data = self.review_json("--agent", "gemini", "--skip-check", "--config", cfg)  # policy off: no pre-flight error, no note
+        self.assertEqual((code, data["notes"]), (0, []))
         with open(data["receipt_path"], encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["author_model"], "unspecified")
-        code, out, err = self.review("--agent", "gemini", "--skip-check", "--author-model", "Unknown", "--out", os.path.join(self.repo.external_dir, "u.json"))
-        self.assertEqual(code, 1, err)
-        self.assertIn("MISSING_AUTHOR_MODEL", out)
-        self.assertIn(f"note: {AUTHOR_MODEL_NOTE}", out)
-        self.assertIn("--allow-unspecified-author", AUTHOR_MODEL_NOTE)
 
         code, data = self.review_json("--agent", "gemini", "--skip-check", "--allow-unspecified-author")
         self.assertEqual((code, data["passed"], data["notes"]), (0, True, [WAIVER_NOTE]))
@@ -343,6 +349,66 @@ class TestReview(unittest.TestCase):
         _, data = self.review_json("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5", "--allow-unspecified-author")
         self.assertEqual(data["notes"], [])  # waiver is a no-op when a real author model is given
 
+    def test_issue_url_and_author_recorded_and_lift_cold_path_cap(self) -> None:
+        url, two_niche = "https://github.com/org/repo.js/issues/42", ["flag --strict", "remote proxy"]
+        self.stub("gemini", _verdict(niche_preconditions=two_niche))
+        def run(*extra: str) -> tuple[int, dict[str, Any], dict[str, Any]]:
+            code, data = self.review_json("--agent", "gemini", "--author-model", "claude-opus-5", *extra)
+            with open(data["receipt_path"], encoding="utf-8") as fh:
+                return code, data, json.load(fh)
+        code, data, receipt = run("--issue-url", url, "--issue-author", "ext-user")
+        self.assertEqual(code, 0, data["verify"]["findings"])
+        self.assertEqual({k: receipt[k] for k in ("existing_issue_url", "repo", "existing_issue_author", "caller_reachability", "niche_preconditions")},
+                         {"existing_issue_url": url, "repo": "org/repo.js", "existing_issue_author": "ext-user", "caller_reachability": "verified", "niche_preconditions": two_niche})
+        for extra in (("--issue-url", url), ()):
+            with self.subTest(extra=extra):
+                code, data, receipt = run(*extra)
+                self.assertEqual(code, 1)
+                self.assertIn("COLD_PATH_PRECONDITIONS", {f["code"] for f in data["verify"]["findings"]})
+                self.assertEqual(receipt.get("existing_issue_author"), "" if extra else None)
+
+    def test_invalid_issue_author_or_author_without_url_exit_2(self) -> None:
+        self.stub("gemini", _verdict())
+        url = "https://github.com/org/repo/issues/1"
+        for login in ("-bob", "bob-", "a--b", "x" * 40, "bob smith", "bob\n", "@bob", "bob_x", ""):
+            with self.subTest(login=login):
+                code, _, err = self.review("--agent", "gemini", *AUTHOR, "--issue-url", url, f"--issue-author={login}")
+                self.assertEqual((code, "Invalid --issue-author" in err), (2, True))
+        code, _, err = self.review("--agent", "gemini", *AUTHOR, "--issue-author", "bob")
+        self.assertEqual((code, "--issue-author requires --issue-url" in err), (2, True))
+        self.assertIsNone(self.log("gemini"))
+        code, _, err = self.review("--print-prompt", "--issue-url", url, "--issue-author", "a-b" + "c" * 36)
+        self.assertEqual(code, 0, err)
+
+    def test_ship_contradicting_reachability_or_bug_fails_verify(self) -> None:
+        cases = (({"caller_reachability": "unreachable"}, "UNREACHABLE_SHIP_CONTRADICTION"), ({"failure_mode_hits": ["correctness_bug"]}, "BUG_HIT_SHIP_CONTRADICTION"))
+        for overrides, expected in cases:
+            with self.subTest(expected=expected):
+                self.stub("gemini", _verdict(**overrides))
+                code, data = self.review_json("--agent", "gemini", "--skip-check", *AUTHOR)
+                self.assertEqual(code, 1)
+                self.assertIn(expected, {f["code"] for f in data["verify"]["findings"]})
+        self.stub("gemini", _verdict(caller_reachability="unverified"))
+        code, data = self.review_json("--agent", "gemini", "--skip-check", *AUTHOR)
+        self.assertEqual((code, [f["code"] for f in data["verify"]["findings"]]), (0, ["CALLER_REACHABILITY_UNVERIFIED"]))
+
+    def test_diff_order_prod_test_doc_so_docs_do_not_evict_tests(self) -> None:
+        line = "value = '" + "a" * 90 + "'\n"
+        self.repo.write("README.md", "README_MARKER\n" + line * 180)
+        for i in range(4):
+            self.repo.write(f"docs/guide{i}.md", f"GUIDE_{i}_MARKER\n" + line * 180)
+        self.repo.write("tests/test_big.py", "TEST_BIG_MARKER = 1\n" + line * 100)
+        self.repo.commit("docs: add guides and a test")
+        code, out, err = self.review("--print-prompt")
+        self.assertEqual(code, 0, err)
+        for present in ("TEST_BIG_MARKER", "+    assert parse(None) == ''", DIFF_MARKER, "README_MARKER", "GUIDE_1_MARKER"):
+            self.assertIn(present, out)
+        self.assertNotIn("GUIDE_3_MARKER", out)
+        self.assertIn("- docs/guide3.md (+181/-0) (diff omitted: total diff cap; read it from disk)", out)
+        listing = out.split("changed_files:", 1)[1].split("\n\n", 1)[0]
+        order = [listing.index(f"- {p} ") for p in ("src/svc.py", "tests/test_big.py", "tests/test_svc.py", "README.md", "docs/guide0.md")]
+        self.assertEqual(order, sorted(order))
+
     def test_nonzero_exit_shows_stdout_when_stderr_is_empty_or_short(self) -> None:
         cases = (("", "stdout: Not logged in · Please run /login"), ("warn: x\n", "stderr: warn: x | stdout: Not logged in"))
         for stderr, expected in cases:
@@ -352,11 +418,11 @@ class TestReview(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(f"exited with code 1: {expected}", err)
         self.stub("gemini", "Not logged in\n", code=1, stderr="E" * 300 + "\n")
-        _, _, err = self.review("--agent", "gemini", "--skip-check")
+        _, _, err = self.review("--agent", "gemini", "--skip-check", *AUTHOR)
         self.assertIn("stderr: EEE", err)
         self.assertNotIn("stdout:", err)
         self.stub("gemini", "", code=4, stderr="")
-        self.assertIn("exited with code 4: (no output)", self.review("--agent", "gemini", "--skip-check")[2])
+        self.assertIn("exited with code 4: (no output)", self.review("--agent", "gemini", "--skip-check", *AUTHOR)[2])
 
     def test_custom_prompt_file_placeholder_is_replaced_and_deleted(self) -> None:
         seen = os.path.join(self.bin, "seen.json")
@@ -373,7 +439,7 @@ class TestReview(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         call = self.log("pf-agent")
         self.assertEqual(call["argv"], ["--x", f"--file={info['path']}"])
-        self.assertEqual(info["content"], call["stdin"])  # same full prompt in the file and on stdin
+        self.assertEqual(call["stdin"], "")  # prompt goes only to the file, never twice
         self.assertTrue(info["content"].startswith(REVIEW_PROMPT))
         self.assertNotEqual(os.path.commonpath([self.repo.root, os.path.realpath(info["path"])]), self.repo.root)
         self.assertFalse(os.path.exists(info["path"]))

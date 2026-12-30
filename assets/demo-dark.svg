@@ -141,5 +141,5 @@
   </g>
 
   <line x1="23" y1="276" x2="857" y2="276" stroke="#21262d" stroke-width="1"/>
-  <text x="440" y="300" text-anchor="middle" class="sans footer">Built from <tspan class="footer-em">80 merged external code PRs</tspan> across <tspan class="footer-em">9 open-source repos</tspan>&#160;&#160;·&#160;&#160;Zero deps&#160;&#160;·&#160;&#160;MIT</text>
+  <text x="440" y="300" text-anchor="middle" class="sans footer">Built from <tspan class="footer-em">80 merged external code PRs</tspan> across <tspan class="footer-em">9 open-source repos</tspan> (<tspan class="footer-em">657k&#9733;</tspan> combined)&#160;&#160;·&#160;&#160;Zero deps&#160;&#160;·&#160;&#160;MIT</text>
 </svg>

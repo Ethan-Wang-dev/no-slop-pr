@@ -154,6 +154,30 @@ class TestVerifyReceipt(unittest.TestCase):
             )
             self.assertTrue(verify_receipt(repo.root, good_rcpt, profile_defaults("oss-pr"), pr_author="contrib-a", now_override=FIXED_NOW).passed)
 
+    def test_caller_reachability_and_ship_contradictions(self) -> None:
+        cfg = profile_defaults("oss-pr")
+        with TempGitRepo() as repo:
+            sha = self._setup_clean(repo)
+            cases = [
+                ({"caller_reachability": "unreachable"}, {"UNREACHABLE_SHIP_CONTRADICTION"}),
+                ({"failure_mode_hits": ["low_impact_churn", "correctness_bug"]}, {"BUG_HIT_SHIP_CONTRADICTION"}),
+                ({"caller_reachability": "maybe"}, {"INVALID_CALLER_REACHABILITY"}),
+                ({"caller_reachability": ["verified"]}, {"INVALID_CALLER_REACHABILITY"}),
+                ({"caller_reachability": None}, {"INVALID_CALLER_REACHABILITY"}),
+                ({"verdict": "FIX", "caller_reachability": "unreachable", "failure_mode_hits": ["correctness_bug"]}, {"VERDICT_FIX"}),
+                ({"verdict": "DROP", "caller_reachability": "unreachable"}, {"VERDICT_DROP"}),
+                ({"caller_reachability": "verified", "failure_mode_hits": ["correctness"]}, set()),
+            ]
+            for idx, (overrides, expected) in enumerate(cases):
+                with self.subTest(overrides=overrides):
+                    rcpt = repo.write_receipt(make_receipt(sha, **overrides), f"cr{idx}.json")
+                    res = verify_receipt(repo.root, rcpt, cfg, skip_check=True, now_override=FIXED_NOW)
+                    self.assertEqual((_codes(res), res.warnings), (expected, []))
+            rcpt = repo.write_receipt(make_receipt(sha, caller_reachability="unverified"), "unverified.json")
+            res = verify_receipt(repo.root, rcpt, cfg, skip_check=True, now_override=FIXED_NOW)
+            self.assertTrue(res.passed, res.findings)
+            self.assertEqual([f.code for f in res.warnings], ["CALLER_REACHABILITY_UNVERIFIED"])
+
     def test_sha256_repo_and_skip_check(self) -> None:
         self.assertTrue(bool(_HEX_SHA_RE.match("a" * 64)))
         self.assertTrue(bool(_HEX_SHA_RE.match("a" * 40)))

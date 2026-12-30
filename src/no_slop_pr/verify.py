@@ -9,7 +9,7 @@ import os
 import re
 from typing import Any
 
-from no_slop_pr.checks import CheckResult, Finding, GateResult, err, run_check
+from no_slop_pr.checks import CheckResult, Finding, GateResult, err, run_check, warn
 from no_slop_pr.config import Config
 from no_slop_pr.git_ops import is_tracked_file, resolve_head_ref
 
@@ -18,9 +18,10 @@ REQUIRED_RECEIPT_FIELDS = frozenset(
     {"head_sha", "verdict", "author_model", "reviewer_model", "checked_at", "niche_preconditions", "evidence_refs"}
 )
 OPTIONAL_RECEIPT_FIELDS = frozenset(
-    {"existing_issue_url", "existing_issue_author", "repo", "review_source", "adapter", "summary", "failure_mode_hits", "findings"}
+    {"existing_issue_url", "existing_issue_author", "repo", "review_source", "adapter", "summary", "caller_reachability", "failure_mode_hits", "findings"}
 )
 ALLOWED_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS | OPTIONAL_RECEIPT_FIELDS
+REACHABILITY_VALUES = ("verified", "unverified", "unreachable")
 PLACEHOLDER_MODEL_IDS = frozenset({"unspecified", "unknown", "", "none", "n/a", "na", "null"})
 
 _HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
@@ -195,6 +196,16 @@ def verify_receipt(
         err(findings, "VERDICT_FIX", "Reviewer verdict is FIX; address review issues and re-review", receipt_path)
     elif verdict != "SHIP":
         err(findings, "INVALID_VERDICT", f"verdict must be one of {VALID_VERDICTS}, got {verdict!r}", receipt_path)
+
+    reach, hits = raw.get("caller_reachability"), raw.get("failure_mode_hits")
+    if "caller_reachability" in raw and reach not in REACHABILITY_VALUES:
+        err(findings, "INVALID_CALLER_REACHABILITY", f"caller_reachability must be one of {REACHABILITY_VALUES}, got {reach!r}", receipt_path)
+    elif reach == "unverified":
+        warn(findings, "CALLER_REACHABILITY_UNVERIFIED", "Reviewer could not verify that a real caller reaches the changed code", receipt_path)
+    if verdict == "SHIP" and reach == "unreachable":
+        err(findings, "UNREACHABLE_SHIP_CONTRADICTION", "verdict SHIP contradicts caller_reachability 'unreachable'", receipt_path)
+    if verdict == "SHIP" and isinstance(hits, list) and "correctness_bug" in hits:
+        err(findings, "BUG_HIT_SHIP_CONTRADICTION", "verdict SHIP contradicts failure_mode_hits containing 'correctness_bug'", receipt_path)
 
     author_m, reviewer_m = raw.get("author_model"), raw.get("reviewer_model")
     res.author_model = author_m if isinstance(author_m, str) else None

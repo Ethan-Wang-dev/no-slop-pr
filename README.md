@@ -13,6 +13,7 @@
 [![llms.txt](https://img.shields.io/badge/llms.txt-agent--ready-6e5494.svg)](llms.txt)
 <br>
 [![Maintainer merged PRs](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/stats/badge-maintainer.json)](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
+[![Stars of repos merged into](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/stats/badge-stars.json)](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
 [![Community merged PRs](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/stats/badge-community.json)](https://github.com/Ethan-Wang-dev/no-slop-pr/tree/main/stats)
 
 <sub>Community counts come only from people who opted in through an issue. No marker is ever added to a PR body.</sub>
@@ -53,7 +54,7 @@ No local reviewer CLI? Run `no-slop-pr review --print-prompt` and paste the prom
 
 | Command | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `review` | `SHIP` and verify/check pass | `FIX_FIRST`, `DROP`, or a verify/check failure | Missing CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config/git/usage error |
+| `review` | `SHIP` and verify/check pass | `FIX_FIRST`, `DROP`, or a verify/check failure | Missing or placeholder `--author-model` (checked before any agent runs), missing CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config/git/usage error |
 | `check` / `verify` | `PASS` | Gate `FAIL` | CLI usage, config, or git error |
 
 **Trust boundary:** the reviewer's JSON is self-declared by the reviewer model. It is not cryptographically attested. Treat `review` as a strong judgment filter and `check` as the deterministic floor.
@@ -67,7 +68,7 @@ Before pushing or opening a PR:
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
    Fix reported errors in code, tests, commits, or drafts, then run it again.
 2. Run the agent review. Pass your own model id as --author-model (required: without it
-   verify fails with MISSING_AUTHOR_MODEL) so review picks a reviewer CLI from a different
+   review exits 2 before calling any agent) so review picks a reviewer CLI from a different
    model family than yours. check already ran, so pass --skip-check:
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
    FIX_FIRST: fix every finding, commit, and run check and review again.
@@ -102,7 +103,7 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 | --- | --- |
 | **The PR** | Minimal diff, focused tests, zero leaks — `check` enforces the hard floor before `git push` |
 | **Maintainers** | Cleaner queue with fewer synthetic, bloated, or unasked patches |
-| **Contributors** | Catches niche preconditions and over-built fixes via `review` before hitting GitHub — built from [80 merged external code PRs across 9 open-source repos](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) (checked 2026-12-30) |
+| **Contributors** | Catches niche preconditions and over-built fixes via `review` before hitting GitHub. Built from [80 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (657k★ combined), checked 2026-12-30 |
 
 ## Core Workflow: Agent Review + Hard Gate
 
@@ -121,7 +122,7 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 - **Sees the context a maintainer sees**: the diff, full commit messages (subject and body), and optionally the PR description (`--pr-body`) and the linked issue (`--issue-url`).
 - **Or paste it anywhere**: `--print-prompt` prints the review prompt for any reviewer you like.
 - **Checks what static rules cannot**: first the preconditions needed to hit the bug and whether real callers reach the changed code, then regression risk, complexity vs. user impact, and correctness bugs, then the 4 judgment failures above plus test honesty. The reviewer answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and a fix for each.
-- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family, freshness, cold-path cap, and `check` unless `--skip-check` (pass it when `check` already ran in step 1). `--author-model` is effectively required: without it the findings still print, but verify fails with `MISSING_AUTHOR_MODEL` unless you pass `--allow-unspecified-author`.
+- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family, freshness, cold-path cap, and `check` unless `--skip-check` (pass it when `check` already ran in step 1). `--author-model` is required: without it (or with a placeholder such as `unspecified`), `review` exits `2` before calling any agent, so no tokens are spent, unless you pass `--allow-unspecified-author`.
 
 ### Underneath: `no-slop-pr verify`
 
@@ -138,16 +139,17 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 ```text
 no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|custom]
                   [--cmd "CMD"] [--model M] [--author-model M] [--allow-unspecified-author]
-                  [--pr-body FILE] [--issue-url URL] [--timeout SEC]
+                  [--pr-body FILE] [--issue-url URL [--issue-author LOGIN]] [--timeout SEC]
                   [--out PATH] [--print-prompt] [--skip-check] [--json]
                   [--repo PATH] [--config PATH] [--profile oss-pr|internal-dev]
 ```
 
 - `--head` defaults to `HEAD`. `--agent` defaults to `auto`. `--timeout` defaults to `360` seconds.
 - `--model` picks the reviewer model (ignored for `custom`). `--author-model` is the model that wrote the change.
-- Without `--author-model`, the review still runs and prints findings, but the receipt carries `author_model` `"unspecified"` and verify fails with `MISSING_AUTHOR_MODEL` (exit `1`). `--allow-unspecified-author` is an explicit waiver: it skips the distinct-model-family check and says so in the output.
+- Without `--author-model`, or with a placeholder id (`unspecified`, `unknown`, `none`, `n/a`), `review` fails fast with exit `2` before calling any agent, so no tokens are spent. `--allow-unspecified-author` is an explicit waiver: the review runs, the receipt carries `author_model` `"unspecified"`, the distinct-model-family check is skipped, and the output says so. A later `no-slop-pr verify` of such a receipt still reports `MISSING_AUTHOR_MODEL`.
 - `--pr-body FILE` (alias `--draft`) adds the PR description to the reviewer context, capped at 20,000 chars.
 - `--issue-url URL` adds the linked issue. It must look like `https://github.com/<owner>/<repo>/issues/<n>`.
+- `--issue-author LOGIN` (requires `--issue-url`) names the GitHub login that opened the issue. Both go into the receipt as `existing_issue_url` and `existing_issue_author`, with `repo` derived from the URL, so an issue from a third-party reporter lifts the cold-path precondition cap.
 - `--model` must be a non-empty id without whitespace that does not start with `-`.
 - `--out` sets the receipt path. Paths inside the worktree, or with a missing parent directory, are refused before the reviewer runs. Without `--out`, the receipt goes to a temp file outside the repo; if the system temp dir is inside the repo, `review` exits `2` and asks for `--out`.
 
@@ -158,19 +160,19 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 | `claude` | `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`, prompt on stdin |
 | `codex` | `codex exec --sandbox read-only -`, prompt on stdin |
 | `gemini` | `gemini -p` with a fixed short instruction, diff on stdin |
-| `custom` | `--cmd` split with `shlex` (never a shell), prompt on stdin |
+| `custom` | `--cmd` split with `shlex` (never a shell), prompt on stdin, or only in a temp file with `{prompt_file}` |
 
-`--cmd` accepts a `{prompt_file}` placeholder, e.g. `--agent custom --cmd "mycli --prompt-file {prompt_file}"`. The prompt is written to a private temp file outside the repo, the placeholder inside the argv token is replaced with that path (no shell), the prompt is still sent on stdin too, and the file is deleted afterwards.
+`--cmd` accepts a `{prompt_file}` placeholder, e.g. `--agent custom --cmd "mycli --prompt-file {prompt_file}"`. The prompt is written to a private temp file outside the repo, the placeholder inside the argv token is replaced with that path (no shell), stdin is left empty (the prompt is only in the file), and the file is deleted afterwards.
 
 **Read-only enforcement.** `codex` runs in its CLI sandbox (`--sandbox read-only`). `claude` runs with `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`. Because Bash is disallowed, the `claude` reviewer only reads files; it cannot run tests or git commands. `gemini` and `custom` get no CLI-level read-only flag; they rely on the prompt plus the post-run check. For every adapter, `review` snapshots `git status` (tracked changes and untracked files) before and after the reviewer runs and exits `2` if anything changed.
 
 `codex`, `gemini`, and `custom` reviewers may run commands, and any new untracked file they leave behind (e.g. `__pycache__`) trips that snapshot. Set `PYTHONDONTWRITEBYTECODE=1` and keep a `.gitignore` that covers caches such as `.pytest_cache`.
 
-**What the reviewer sees.** The diff, full commit messages (subject and body), and the optional PR body and issue URL. Lockfiles, binary files, SVGs, and single-file diffs over 20,000 chars are listed in `changed_files` with `+`/`-` counts, but their diff body is left out; the reviewer can read them from disk. The total inline diff is capped at 80,000 chars, with an explicit truncation note.
+**What the reviewer sees.** The diff, full commit messages (subject and body), and the optional PR body and issue URL. Lockfiles, binary files, SVGs, and single-file diffs over 20,000 chars are listed in `changed_files` with `+`/`-` counts, but their diff body is left out; the reviewer can read them from disk. Inline diffs are ordered prod, then test, then doc, then other files, so docs never push tests out of the 80,000-char total cap; past the cap an explicit truncation note follows.
 
 **Review order.** The prompt asks the reviewer to work through, in order:
 
-1. Precondition extraction, always, even when leaning `SHIP`: every non-default flag, config, state, platform, or multi-step sequence needed to hit the bug.
+1. Precondition extraction, always, even when leaning `SHIP`: for the single narrowest bug the change targets, `niche_preconditions` lists only the non-default flags, config, states, platforms, or multi-step sequences that must all hold at once to hit it. No OR-scenarios from a multi-fix PR, and no ordinary runtime events (transient lock contention, network hiccups, normal restarts).
 2. Caller reachability: `verified`, `unverified`, or `unreachable`. Never assume reachability when callers are not visible.
 3. Regression risk for existing user setups.
 4. Complexity vs. real user impact.
@@ -195,9 +197,9 @@ Then the 4 judgment failure modes and test honesty.
 
 Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI fails and its stderr is empty, the error message includes the tail of its stdout (e.g. a CLI that prints a login error on stdout).
 
-**Receipt.** `review_source` `"cli"`, `adapter`, `author_model` (`"unspecified"` without `--author-model`), `summary`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`).
+**Receipt.** `review_source` `"cli"`, `adapter`, `author_model` (`"unspecified"` under `--allow-unspecified-author`), `summary`, `caller_reachability`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`). With `--issue-url` it also records `existing_issue_url`, `existing_issue_author` (from `--issue-author`), and `repo`.
 
-**Refusals (exit `2`).** Before the reviewer runs: a dirty tracked worktree with `--head HEAD`, unbalanced `--cmd` quoting, an invalid `--model`, a system temp dir inside the repo without `--out`, or an `--out` whose parent directory does not exist. After it runs: any file changed or created during review, whatever the `--head` spelling. On timeout the reviewer process is killed.
+**Refusals (exit `2`).** Before the reviewer runs: a missing or placeholder `--author-model` without `--allow-unspecified-author`, `--issue-author` without `--issue-url`, a dirty tracked worktree with `--head HEAD`, unbalanced `--cmd` quoting, an invalid `--model`, a system temp dir inside the repo without `--out`, or an `--out` whose parent directory does not exist. After it runs: any file changed or created during review, whatever the `--head` spelling. On timeout the reviewer process is killed.
 
 </details>
 
@@ -215,7 +217,7 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 
 **`no-slop-pr verify` rules**
 
-- **Receipt schema & freshness**: validates a slim external JSON receipt (zero numeric pseudo-scores): exact live `HEAD` SHA (40-char SHA-1 or 64-char SHA-256), `verdict == "SHIP"`, distinct normalized model family (strips provider paths, Bedrock prefixes such as `us.`/`eu.`/`ap.`/`global.` + provider, `[...]` context tags, and date suffixes; maps `opus`/`sonnet`/`haiku`/`fable` -> `claude`), freshness (`<= 6h` default, rejecting timestamps `> 5m` in the future), cold-path cap (`<= 1` precondition unless backed by a `https://github.com/<repo>/issues/<n>` URL matching `repo` with a non-self author), non-empty `evidence_refs`, receipt untracked in git, and runs `check` unless `--skip-check` is passed. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
+- **Receipt schema & freshness**: validates a slim external JSON receipt (zero numeric pseudo-scores): exact live `HEAD` SHA (40-char SHA-1 or 64-char SHA-256), `verdict == "SHIP"`, distinct normalized model family (strips provider paths, Bedrock prefixes such as `us.`/`eu.`/`ap.`/`global.` + provider, `[...]` context tags, and date suffixes; maps `opus`/`sonnet`/`haiku`/`fable` -> `claude`), freshness (`<= 6h` default, rejecting timestamps `> 5m` in the future), cold-path cap (`<= 1` precondition unless backed by a `https://github.com/<repo>/issues/<n>` URL matching `repo` with a non-self author), non-empty `evidence_refs`, receipt untracked in git, and runs `check` unless `--skip-check` is passed. `caller_reachability` must be `verified`, `unverified`, or `unreachable` (`INVALID_CALLER_REACHABILITY`); `unverified` warns `CALLER_REACHABILITY_UNVERIFIED`; `SHIP` with `unreachable` fails `UNREACHABLE_SHIP_CONTRADICTION`, and `SHIP` with `correctness_bug` in `failure_mode_hits` fails `BUG_HIT_SHIP_CONTRADICTION`. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
 - **Self-declared trust boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are self-declared consistency checks without cryptographic proof of independent review or authorship. `verify` confirms a valid `SHIP` receipt matches `HEAD`; it cannot stop a dishonest reviewer from rubber-stamping.
 
 </details>

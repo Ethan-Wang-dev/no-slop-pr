@@ -37,13 +37,22 @@ FIXED_NOW = "2026-12-30T00:00:00Z"
 
 
 class FakeSearch:
-    """Records search URLs and serves canned pages keyed by query string."""
+    """Records search URLs and serves canned pages keyed by query string.
 
-    def __init__(self, responses: dict[str, list[dict[str, Any]]]) -> None:
+    Repository API URLs are recorded in `repo_calls` and answered from `stars`
+    (keyed by lowercased owner/name, default 0).
+    """
+
+    def __init__(self, responses: dict[str, list[dict[str, Any]]], stars: dict[str, int] | None = None) -> None:
         self.responses = responses
+        self.stars = stars or {}
         self.calls: list[tuple[str, int, int, str]] = []
+        self.repo_calls: list[tuple[str, str]] = []
 
     def __call__(self, url: str, token: str) -> dict[str, Any]:
+        if url.startswith(update_stats.REPO_API_PREFIX):
+            self.repo_calls.append((url, token))
+            return {"stargazers_count": self.stars.get(url[len(update_stats.REPO_API_PREFIX) :].lower(), 0)}
         params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
         query, page, per_page = params["q"][0], int(params["page"][0]), int(params["per_page"][0])
         self.calls.append((query, page, per_page, token))
@@ -99,6 +108,7 @@ class TestSearchQueries(unittest.TestCase):
         self.assertEqual(fake.calls, [(q, 1, 100, ""), (q, 2, 100, "")])
         self.assertEqual(counts["maintainer_merged_prs"], 130)
         self.assertEqual(counts["maintainer_repos"], 3)
+        self.assertEqual(counts["maintainer_repo_stars"], 0)
         self.assertEqual(counts["community_opt_in_merged_prs"], 0)
         self.assertEqual(counts["community_opt_in_contributors"], 0)
 
@@ -137,6 +147,35 @@ class TestSearchQueries(unittest.TestCase):
 
     def test_community_query_without_repo_allowlist(self) -> None:
         self.assertEqual(update_stats.community_query("carol", []), "is:pr is:merged author:carol -user:carol")
+
+    def test_repo_stars_fetched_once_per_unique_repo_case_insensitive(self) -> None:
+        q = update_stats.MAINTAINER_QUERY
+        page1 = _items(100, ["Octo/One", "b/two", "octo/one"])
+        page2 = _items(30, ["OCTO/ONE", "c/three", "B/Two"])
+        fake = FakeSearch({q: [_page(130, page1), _page(130, page2)]}, stars={"octo/one": 600000, "b/two": 57000, "c/three": 226})
+        counts = update_stats.compute_counts(update_stats.OptIn(), "tok", fake)
+        prefix = update_stats.REPO_API_PREFIX
+        self.assertEqual(fake.repo_calls, [(prefix + "Octo/One", "tok"), (prefix + "b/two", "tok"), (prefix + "c/three", "tok")])
+        self.assertEqual(counts["maintainer_repos"], 3)
+        self.assertEqual(counts["maintainer_repo_stars"], 657226)
+        self.assertEqual(list(counts), list(update_stats.COUNT_KEYS))
+
+    def test_no_merged_prs_means_no_repo_fetches(self) -> None:
+        fake = FakeSearch({update_stats.MAINTAINER_QUERY: [_page(0, [])]})
+        counts = update_stats.compute_counts(update_stats.OptIn(), "", fake)
+        self.assertEqual(fake.repo_calls, [])
+        self.assertEqual((counts["maintainer_repos"], counts["maintainer_repo_stars"]), (0, 0))
+
+    def test_bad_repo_response_or_foreign_url_is_a_fetch_error(self) -> None:
+        for payload in ({}, {"stargazers_count": "12"}, {"stargazers_count": True}, {"stargazers_count": -1}):
+            with self.assertRaises(update_stats.FetchError, msg=repr(payload)):
+                update_stats.repo_stars(update_stats.REPO_API_PREFIX + "o/r", "", lambda url, token, p=payload: p)
+
+        def forbidden(url: str, token: str) -> dict[str, Any]:
+            raise AssertionError("fetched a non-GitHub repository URL")
+
+        with self.assertRaises(update_stats.FetchError):
+            update_stats.repo_stars("https://example.com/repos/o/r", "tok", forbidden)
 
     def test_incomplete_results_is_a_fetch_error(self) -> None:
         fake = FakeSearch({"q": [{"total_count": 3, "incomplete_results": True, "items": []}]})
@@ -264,6 +303,36 @@ class TestRateLimit(unittest.TestCase):
         self.assertNotIn("rate limited", str(exc))
         self.assertEqual((sleeps, calls), ([], 1))
 
+    def test_repo_fetch_retries_rate_limit_through_fetch_json(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="no-slop-pr-stats-")
+        self.addCleanup(tmp.cleanup)
+        with open(os.path.join(tmp.name, "opt-in.yml"), "w", encoding="utf-8") as fh:
+            fh.write("contributors: []\nrepos: []\n")
+        repo_url = update_stats.REPO_API_PREFIX + "octo/one"
+        errors = [_http_error(429, {"Retry-After": "4"})]
+        seen: list[tuple[str, str | None]] = []
+        sleeps: list[float] = []
+
+        def fake_urlopen(req: Any, timeout: float) -> _FakeResponse:
+            seen.append((req.full_url, req.get_header("Authorization")))
+            if req.full_url == repo_url:
+                if errors:
+                    raise errors.pop(0)
+                return _FakeResponse(json.dumps({"stargazers_count": 1234}).encode("utf-8"))
+            self.assertTrue(req.full_url.startswith(update_stats.SEARCH_URL), req.full_url)
+            items = [{"repository_url": repo_url}, {"repository_url": update_stats.REPO_API_PREFIX + "Octo/One"}]
+            return _FakeResponse(json.dumps(_page(2, items)).encode("utf-8"))
+
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "tok"}, clear=True), mock.patch.object(
+            update_stats.urllib.request, "urlopen", fake_urlopen
+        ), mock.patch.object(update_stats, "_sleep", sleeps.append):
+            code, out, err = _run(["--dry-run", "--stats-dir", tmp.name])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["maintainer_repo_stars"], 1234)
+        self.assertEqual(sleeps, [4.0])
+        self.assertEqual([u for u, _ in seen][1:], [repo_url, repo_url])
+        self.assertEqual({auth for _, auth in seen}, {"Bearer tok"})
+
     def test_retries_exhausted_exits_1_and_leaves_stats_untouched(self) -> None:
         tmp = tempfile.TemporaryDirectory(prefix="no-slop-pr-stats-")
         self.addCleanup(tmp.cleanup)
@@ -290,22 +359,31 @@ class TestRateLimit(unittest.TestCase):
 
 
 class TestUpdateCommand(StatsDirCase):
-    COUNTS = {"maintainer_merged_prs": 4, "maintainer_repos": 2, "community_opt_in_merged_prs": 0, "community_opt_in_contributors": 0}
+    COUNTS = {
+        "maintainer_merged_prs": 4,
+        "maintainer_repos": 2,
+        "maintainer_repo_stars": 1500,
+        "community_opt_in_merged_prs": 0,
+        "community_opt_in_contributors": 0,
+    }
 
     def _fake(self) -> FakeSearch:
-        return FakeSearch({update_stats.MAINTAINER_QUERY: [_page(4, _items(4, ["a/one", "b/two"]))]})
+        return FakeSearch({update_stats.MAINTAINER_QUERY: [_page(4, _items(4, ["a/one", "b/two"]))]}, stars={"a/one": 1000, "b/two": 500})
 
     def _main(self, argv: list[str], now: str = FIXED_NOW) -> tuple[int, str, str]:
         with mock.patch.object(update_stats, "fetch_json", self._fake()), mock.patch.object(update_stats, "utc_now", lambda: now):
             return _run(argv + ["--stats-dir", self.stats_dir])
 
-    def test_writes_three_files_then_keeps_updated_at_when_counts_unchanged(self) -> None:
+    def test_writes_four_files_then_keeps_updated_at_when_counts_unchanged(self) -> None:
         self.write("opt-in.yml", "contributors: []\nrepos: []\n")
         code, _, err = self._main([])
         self.assertEqual(code, 0, err)
         first = self.listing()
-        self.assertEqual(sorted(first), ["badge-community.json", "badge-maintainer.json", "merged-prs.json", "opt-in.yml"])
+        self.assertEqual(
+            sorted(first), ["badge-community.json", "badge-maintainer.json", "badge-stars.json", "merged-prs.json", "opt-in.yml"]
+        )
         self.assertEqual(json.loads(first["merged-prs.json"]), {**self.COUNTS, "updated_at": FIXED_NOW})
+        self.assertEqual(json.loads(first["badge-stars.json"])["message"], "1.5k\u2605")
 
         code, _, err = self._main([], now="2027-01-05T00:00:00Z")
         self.assertEqual(code, 0, err)
@@ -323,6 +401,21 @@ class TestUpdateCommand(StatsDirCase):
         self.assertEqual(data["updated_at"], FIXED_NOW)
         self.assertEqual(data["maintainer_merged_prs"], 4)
 
+    def test_stars_change_alone_refreshes_updated_at(self) -> None:
+        self.write("opt-in.yml", "contributors: []\nrepos: []\n")
+        for previous in ({**self.COUNTS, "maintainer_repo_stars": 1499}, {k: v for k, v in self.COUNTS.items() if k != "maintainer_repo_stars"}):
+            self.write("merged-prs.json", json.dumps({**previous, "updated_at": "2026-01-01T00:00:00Z"}, indent=2) + "\n")
+            code, _, err = self._main([])
+            self.assertEqual(code, 0, err)
+            data = json.loads(self.read("merged-prs.json"))
+            self.assertEqual(data, {**self.COUNTS, "updated_at": FIXED_NOW})
+
+    def test_build_stats_keeps_updated_at_only_when_stars_also_match(self) -> None:
+        previous = {**self.COUNTS, "updated_at": "2026-01-01T00:00:00Z"}
+        self.assertEqual(update_stats.build_stats(dict(self.COUNTS), previous, FIXED_NOW)["updated_at"], "2026-01-01T00:00:00Z")
+        bumped = {**self.COUNTS, "maintainer_repo_stars": 1501}
+        self.assertEqual(update_stats.build_stats(bumped, previous, FIXED_NOW)["updated_at"], FIXED_NOW)
+
     def test_dry_run_writes_nothing(self) -> None:
         self.write("opt-in.yml", "contributors: []\nrepos: []\n")
         before = self.listing()
@@ -330,6 +423,7 @@ class TestUpdateCommand(StatsDirCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.listing(), before)
         self.assertEqual(json.loads(out)["maintainer_merged_prs"], 4)
+        self.assertEqual(json.loads(out)["maintainer_repo_stars"], 1500)
         self.assertIn("dry-run", err)
 
     def test_malformed_opt_in_exits_2(self) -> None:
@@ -341,14 +435,42 @@ class TestUpdateCommand(StatsDirCase):
 
 class TestBadges(unittest.TestCase):
     def test_badge_schema_and_messages(self) -> None:
-        stats = {"maintainer_merged_prs": 80, "maintainer_repos": 9, "community_opt_in_merged_prs": 1, "community_opt_in_contributors": 1}
-        maintainer, community = update_stats.render_badges(stats)
-        for badge in (maintainer, community):
+        stats = {
+            "maintainer_merged_prs": 80,
+            "maintainer_repos": 9,
+            "maintainer_repo_stars": 657226,
+            "community_opt_in_merged_prs": 1,
+            "community_opt_in_contributors": 1,
+        }
+        maintainer, community, stars = update_stats.render_badges(stats)
+        for badge in (maintainer, community, stars):
             self.assertEqual(list(badge), ["schemaVersion", "label", "message", "color"])
             self.assertEqual(badge["schemaVersion"], 1)
             self.assertEqual({type(badge[k]) for k in ("label", "message", "color")}, {str})
         self.assertEqual(maintainer["message"], "80 in 9 repos")
         self.assertEqual(community["message"], "1 from 1 contributor")
+        self.assertEqual(stars, {"schemaVersion": 1, "label": "merged into repos with", "message": "657k\u2605", "color": "yellow"})
+
+    def test_compact_count_rounds_down(self) -> None:
+        cases = {
+            0: "0",
+            999: "999",
+            1000: "1k",
+            1049: "1k",
+            1099: "1k",
+            1100: "1.1k",
+            1250: "1.2k",
+            99999: "99.9k",
+            100000: "100k",
+            657226: "657k",
+            999999: "999k",
+            1000000: "1M",
+            1250000: "1.2M",
+            99999999: "99.9M",
+            657226000: "657M",
+            1500000000: "1500M",
+        }
+        self.assertEqual({n: update_stats.compact_count(n) for n in cases}, cases)
 
     def test_committed_snapshots_match_renderer(self) -> None:
         with open(os.path.join(REPO_STATS_DIR, "merged-prs.json"), "r", encoding="utf-8") as fh:
@@ -356,7 +478,8 @@ class TestBadges(unittest.TestCase):
         stats = json.loads(raw)
         rendered = update_stats.render_outputs(stats)
         self.assertEqual(rendered["merged-prs.json"], raw)
-        for name in ("badge-maintainer.json", "badge-community.json"):
+        self.assertEqual(list(stats), [*update_stats.COUNT_KEYS, "updated_at"])
+        for name in ("badge-maintainer.json", "badge-community.json", "badge-stars.json"):
             with open(os.path.join(REPO_STATS_DIR, name), "r", encoding="utf-8") as fh:
                 self.assertEqual(fh.read(), rendered[name], name)
         self.assertRegex(stats["updated_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -376,6 +499,18 @@ class TestOptInList(StatsDirCase):
         self.assertEqual(parsed.header, ["# opt-in list header", "# second comment line"])
         self.assertEqual(parsed.contributors, ["zed", "amy"])
         self.assertEqual(parsed.repos, ["octo/one", "octo/two"])
+
+    def test_parser_strips_comments_after_keys_and_keeps_hash_inside_values(self) -> None:
+        self.assertEqual(update_stats._strip_comment("# whole value"), "")
+        self.assertEqual(update_stats._strip_comment("[]  # c"), "[]")
+        self.assertEqual(update_stats._strip_comment("a#b"), "a#b")
+        parsed = update_stats.parse_opt_in("contributors: # block list follows\n  - amy # note\n  -   # empty item\nrepos: []  # c\n")
+        self.assertEqual((parsed.contributors, parsed.repos), (["amy"], []))
+        parsed = update_stats.parse_opt_in("contributors:\t# tab comment\n- zed\nrepos: [octo/one] # c\n")
+        self.assertEqual((parsed.contributors, parsed.repos), (["zed"], ["octo/one"]))
+        with self.assertRaises(update_stats.StatsError) as ctx:
+            update_stats.parse_opt_in("contributors: [a#b]\n")
+        self.assertIn("a#b", str(ctx.exception))
 
     def test_parser_strips_utf8_bom(self) -> None:
         parsed = update_stats.parse_opt_in("\ufeff" + HEADER + "contributors: [amy]\nrepos: []\n")

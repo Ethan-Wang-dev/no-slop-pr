@@ -15,7 +15,7 @@ Recommended order before `git push` / opening a PR:
 
 ## Agent Instructions
 
-- Pass your own model id as `--author-model` so `review` picks a reviewer CLI from a different model family. It is effectively required: without it verify fails with `MISSING_AUTHOR_MODEL`.
+- Pass your own model id as `--author-model` so `review` picks a reviewer CLI from a different model family. It is required: without it (or with a placeholder id) `review` exits `2` before calling any agent, so no tokens are spent.
 - Run `check` first and fix its failures before spending agent tokens on `review --skip-check`.
 - `SHIP`: ready to push. `FIX_FIRST`: fix every finding, commit, run `check` and `review` again. `DROP`: do not open the PR; tell the user why.
 - When `check` fails, fix the code, tests, commits, or draft text. Never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to bypass gate failures. (`NO_SLOP_PR_SKIP=1` exists only for human WIP backup pushes through the git pre-push hook.)
@@ -31,29 +31,30 @@ Flags:
 - `--agent {auto,claude,codex,gemini,custom}` (default `auto`; picks the first of `claude`, `codex`, `gemini` on `PATH`; with `--author-model` it prefers a CLI from a different model family)
 - `--cmd "CMD"` (custom reviewer command; used with `--agent custom`; unbalanced quoting -> exit `2`)
 - `--model <M>` (reviewer model passed to the agent CLI; ignored for `custom`; empty, containing whitespace, or starting with `-` -> exit `2`)
-- `--author-model <M>` (model that wrote the change; enables the distinct-family check; effectively required: without it the review still runs and prints findings, but the receipt carries `author_model` `"unspecified"` and verify fails with `MISSING_AUTHOR_MODEL`, exit `1`)
-- `--allow-unspecified-author` (explicit waiver: skips the distinct-model-family check when `--author-model` is missing and says so in the output)
+- `--author-model <M>` (model that wrote the change; enables the distinct-family check; required: when missing or a placeholder id (`unspecified`, `unknown`, `none`, `n/a`), `review` fails fast with exit `2` before calling any agent, so no tokens are spent)
+- `--allow-unspecified-author` (explicit waiver: the review runs, the receipt carries `author_model` `"unspecified"`, the distinct-model-family check is skipped, and the output says so; a later `no-slop-pr verify` of that receipt still reports `MISSING_AUTHOR_MODEL`)
 - `--pr-body <file>` (alias `--draft`; adds the PR description to the reviewer context, capped at 20,000 chars)
 - `--issue-url <url>` (adds the linked issue; must be `https://github.com/<owner>/<repo>/issues/<n>`)
+- `--issue-author <login>` (requires `--issue-url`; GitHub login that opened the issue. `--issue-url` and `--issue-author` are written into the receipt as `existing_issue_url` and `existing_issue_author`, with `repo` derived from the URL, so an issue from a third-party reporter lifts the cold-path precondition cap)
 - `--timeout <sec>` (default `360`; on timeout the reviewer process is killed)
 - `--out <path>` (receipt path; paths inside the worktree or with a missing parent directory are refused before the reviewer runs; default is a temp file in the system temp dir, and exit `2` if that dir is inside the repo)
 - `--print-prompt` (print the review prompt and exit, to paste into any reviewer)
 - `--skip-check` (do not run `check` after verifying the receipt)
-- `--json` (emit structured JSON; `notes` carries the same warnings as human output, e.g. when `--author-model` is missing)
+- `--json` (emit structured JSON; `notes` carries the same warnings as human output, e.g. the `--allow-unspecified-author` waiver)
 - `--repo <path>`, `--config <path>`, `--no-config`, `--profile {oss-pr,internal-dev}`
 
 Adapters (the diff never goes into argv):
 - `claude`: `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`, prompt on stdin
 - `codex`: `codex exec --sandbox read-only -`, prompt on stdin
 - `gemini`: `gemini -p` with a fixed short instruction, diff on stdin
-- `custom`: `--cmd` split with `shlex`, never run through a shell, prompt on stdin. A `{prompt_file}` placeholder (e.g. `--agent custom --cmd "mycli --prompt-file {prompt_file}"`) is replaced inside its argv token with the path of a private temp file outside the repo holding the prompt (no shell); the prompt is still also sent on stdin, and the file is deleted afterwards.
+- `custom`: `--cmd` split with `shlex`, never run through a shell, prompt on stdin. A `{prompt_file}` placeholder (e.g. `--agent custom --cmd "mycli --prompt-file {prompt_file}"`) is replaced inside its argv token with the path of a private temp file outside the repo holding the prompt (no shell); stdin is empty (the prompt is only in the file), and the file is deleted afterwards.
 
 Read-only enforcement: `codex` uses its CLI sandbox (`--sandbox read-only`). `claude` uses `--permission-mode plan`, `--no-session-persistence`, and `--disallowedTools Edit,Write,NotebookEdit,Bash`, so it reads files only and cannot run tests or git commands. `gemini` and `custom` have no CLI-level read-only flag and rely on the prompt plus the post-run check. For every adapter, `review` snapshots `git status` (tracked changes and untracked files) before and after the reviewer runs and exits `2` if anything changed. `codex`, `gemini`, and `custom` reviewers may run commands; any new untracked file they create (e.g. `__pycache__`) trips the snapshot, so set `PYTHONDONTWRITEBYTECODE=1` and keep a `.gitignore` covering caches such as `.pytest_cache`.
 
-Reviewer context: the diff, full commit messages (subject + body), and the optional PR body (`--pr-body`) and issue URL (`--issue-url`). Lockfiles, binary files, SVGs, and single-file diffs over 20,000 chars are listed in `changed_files` with `+`/`-` counts but their diff body is omitted (the reviewer can read them from disk). The total inline diff is capped at 80,000 chars with an explicit truncation note.
+Reviewer context: the diff, full commit messages (subject + body), and the optional PR body (`--pr-body`) and issue URL (`--issue-url`). Lockfiles, binary files, SVGs, and single-file diffs over 20,000 chars are listed in `changed_files` with `+`/`-` counts but their diff body is omitted (the reviewer can read them from disk). Inline diffs are ordered prod -> test -> doc -> other, so docs never push tests out of the 80,000-char total cap; past the cap an explicit truncation note follows.
 
 What the reviewer checks, in order:
-1. Precondition extraction (always, even when leaning `SHIP`): every non-default flag, config, state, platform, or multi-step sequence needed to hit the bug.
+1. Precondition extraction (always, even when leaning `SHIP`): `niche_preconditions` lists, for the single narrowest bug the change targets, only the non-default flags, config, states, platforms, or multi-step sequences that must all hold at once to hit it; no OR-scenarios from a multi-fix PR, no ordinary runtime events (transient lock contention, network hiccups, normal restarts).
 2. Caller reachability (`caller_reachability`: `verified` | `unverified` | `unreachable`); never assume reachability when callers are not visible.
 3. Regression risk for existing user setups.
 4. Complexity vs. real user impact.
@@ -69,14 +70,14 @@ Reviewer output: one JSON object (a fenced `json` code block is accepted) with f
 - `evidence_refs` (list)
 Malformed, empty, or missing fields -> exit `2`. When the reviewer CLI fails with empty stderr, the error message includes the tail of its stdout (e.g. a login error printed on stdout).
 
-Receipt: `review` writes `review_source` (`"cli"`), `adapter`, `author_model` (`"unspecified"` without `--author-model`), `summary`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`) to `--out` or a temp file outside the repo. It then runs `verify` on it: distinct model family (`MISSING_AUTHOR_MODEL` without `--author-model`, unless `--allow-unspecified-author`), freshness, cold-path cap, plus `check` unless `--skip-check`.
+Receipt: `review` writes `review_source` (`"cli"`), `adapter`, `author_model` (`"unspecified"` under `--allow-unspecified-author`), `summary`, `caller_reachability`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`), plus `existing_issue_url`, `existing_issue_author`, and `repo` when `--issue-url` is given, to `--out` or a temp file outside the repo. It then runs `verify` on it: distinct model family (skipped under `--allow-unspecified-author`), freshness, cold-path cap, caller-reachability consistency, plus `check` unless `--skip-check`.
 
-Refusals (exit `2`): before the reviewer runs, a dirty tracked worktree with `--head HEAD`, bad `--cmd` quoting, an invalid `--model`, a system temp dir inside the repo without `--out`, or an `--out` with a missing parent directory; after it runs, any file changed or created during review, for any `--head` spelling.
+Refusals (exit `2`): before the reviewer runs, a missing or placeholder `--author-model` without `--allow-unspecified-author`, `--issue-author` without `--issue-url`, a dirty tracked worktree with `--head HEAD`, bad `--cmd` quoting, an invalid `--model`, a system temp dir inside the repo without `--out`, or an `--out` with a missing parent directory; after it runs, any file changed or created during review, for any `--head` spelling.
 
 Exit codes:
 - `0`: `SHIP` and verify/check pass
 - `1`: `FIX_FIRST`, `DROP`, or a verify/check failure
-- `2`: missing reviewer CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config, git, or usage error
+- `2`: missing or placeholder `--author-model` (checked before any agent runs), missing reviewer CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config, git, or usage error
 
 Trust boundary: the reviewer's JSON is self-declared by the reviewer model and is not cryptographically attested. A reviewer can be wrong. Treat `review` as a strong judgment filter and `check` as the deterministic floor.
 
@@ -105,7 +106,7 @@ What it blocks: weakened or skipped tests (`TEST_SKIP_OR_ONLY_ADDED` for uncondi
 - `--skip-check` (validate receipt + live `HEAD` binding only)
 - Also accepts `--repo`, `--base`, `--profile`, `--config`, `--no-config`, `--draft`, `--fake-timers`, `--allow-dirty`, `--json` (always inspects live `HEAD`; no `--head` flag).
 
-Receipt schema: 7 required fields (`head_sha` 40-char SHA-1 or 64-char SHA-256, `verdict` in `SHIP|FIX|DROP`, `author_model`, `reviewer_model`, `checked_at` ISO-8601 UTC, `niche_preconditions`, `evidence_refs`) + optional `repo` (`owner/repo`), `existing_issue_url` (`https://github.com/<repo>/issues/<n>`), `existing_issue_author`. Receipts written by `review` also carry `review_source`, `adapter`, `summary`, `failure_mode_hits`, and `findings`. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
+Receipt schema: 7 required fields (`head_sha` 40-char SHA-1 or 64-char SHA-256, `verdict` in `SHIP|FIX|DROP`, `author_model`, `reviewer_model`, `checked_at` ISO-8601 UTC, `niche_preconditions`, `evidence_refs`) + optional `repo` (`owner/repo`), `existing_issue_url` (`https://github.com/<repo>/issues/<n>`), `existing_issue_author`. Receipts written by `review` also carry `review_source`, `adapter`, `summary`, `caller_reachability`, `failure_mode_hits`, and `findings`. `caller_reachability` must be `verified`, `unverified`, or `unreachable` (`INVALID_CALLER_REACHABILITY`); `unverified` warns `CALLER_REACHABILITY_UNVERIFIED`; `SHIP` with `unreachable` fails `UNREACHABLE_SHIP_CONTRADICTION`, and `SHIP` with `correctness_bug` in `failure_mode_hits` fails `BUG_HIT_SHIP_CONTRADICTION`. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
 
 ## init
 

@@ -2,7 +2,8 @@
 """Refresh merged-PR badge stats and edit the community opt-in list.
 
 Stats come only from public GitHub search results for the maintainer and for
-handles listed in stats/opt-in.yml. Nothing is ever added to PR bodies.
+handles listed in stats/opt-in.yml, plus the public star counts of the repos
+the maintainer's merged PRs landed in. Nothing is ever added to PR bodies.
 
 Usage:
   python3 scripts/update_stats.py [--dry-run] [--stats-dir DIR]
@@ -28,6 +29,7 @@ import urllib.request
 from typing import Any, Callable, Sequence
 
 SEARCH_URL = "https://api.github.com/search/issues"
+REPO_API_PREFIX = "https://api.github.com/repos/"
 USER_AGENT = "no-slop-pr-stats"
 PER_PAGE = 100
 SEARCH_RESULT_CAP = 1000
@@ -44,8 +46,15 @@ OPT_IN_FILE = "opt-in.yml"
 STATS_FILE = "merged-prs.json"
 MAINTAINER_BADGE_FILE = "badge-maintainer.json"
 COMMUNITY_BADGE_FILE = "badge-community.json"
+STARS_BADGE_FILE = "badge-stars.json"
 
-COUNT_KEYS = ("maintainer_merged_prs", "maintainer_repos", "community_opt_in_merged_prs", "community_opt_in_contributors")
+COUNT_KEYS = (
+    "maintainer_merged_prs",
+    "maintainer_repos",
+    "maintainer_repo_stars",
+    "community_opt_in_merged_prs",
+    "community_opt_in_contributors",
+)
 OPT_IN_KEYS = ("contributors", "repos")
 
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
@@ -81,7 +90,7 @@ class OptIn:
 
 
 def _strip_comment(value: str) -> str:
-    return re.split(r"\s+#", value, maxsplit=1)[0].strip()
+    return re.split(r"(?:^|\s+)#", value, maxsplit=1)[0].strip()
 
 
 def _unquote(value: str) -> str:
@@ -297,9 +306,21 @@ def community_query(login: str, repos: Sequence[str]) -> str:
     return query + "".join(f" repo:{r}" for r in repos)
 
 
+def repo_stars(repo_url: str, token: str, fetch: FetchFn) -> int:
+    """Return `stargazers_count` for one GitHub repository API URL."""
+    if not repo_url.startswith(REPO_API_PREFIX):
+        raise FetchError(f"unexpected repository_url in search results: {repo_url!r}")
+    stars = fetch(repo_url, token).get("stargazers_count")
+    if not isinstance(stars, int) or isinstance(stars, bool) or stars < 0:
+        raise FetchError(f"unexpected repository response for {repo_url}")
+    return stars
+
+
 def compute_counts(opt_in: OptIn, token: str, fetch: FetchFn) -> dict[str, int]:
     maint_total, maint_items = search_prs(MAINTAINER_QUERY, token, fetch)
-    repo_urls = {item.get("repository_url") for item in maint_items if isinstance(item, dict) and item.get("repository_url")}
+    urls = [item.get("repository_url") for item in maint_items if isinstance(item, dict)]
+    repo_urls = _dedupe_casefold([url for url in urls if isinstance(url, str) and url])
+    stars_total = sum(repo_stars(url, token, fetch) for url in repo_urls)
     community_total = 0
     for login in opt_in.contributors:
         total, _ = search_prs(community_query(login, opt_in.repos), token, fetch, all_pages=False)
@@ -307,6 +328,7 @@ def compute_counts(opt_in: OptIn, token: str, fetch: FetchFn) -> dict[str, int]:
     return {
         "maintainer_merged_prs": maint_total,
         "maintainer_repos": len(repo_urls),
+        "maintainer_repo_stars": stars_total,
         "community_opt_in_merged_prs": community_total,
         "community_opt_in_contributors": len(opt_in.contributors),
     }
@@ -321,8 +343,20 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def render_badges(stats: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return Shields.io endpoint payloads (maintainer, community) for a stats dict."""
+def compact_count(n: int) -> str:
+    """Short count for badges, always rounded down: 999, 1.2k, 99.9k, 657k, 1M, 1.2M, 657M."""
+    for size, suffix in ((1_000_000, "M"), (1_000, "k")):
+        if n >= size:
+            tenths = n * 10 // size
+            if tenths >= 1000:
+                return f"{n // size}{suffix}"
+            whole, frac = divmod(tenths, 10)
+            return f"{whole}.{frac}{suffix}" if frac else f"{whole}{suffix}"
+    return str(n)
+
+
+def render_badges(stats: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Return Shields.io endpoint payloads (maintainer, community, stars) for a stats dict."""
     maintainer = {
         "schemaVersion": 1,
         "label": "merged PRs",
@@ -336,7 +370,13 @@ def render_badges(stats: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]
         "message": f"{community_prs} from {_plural(stats['community_opt_in_contributors'], 'contributor')}",
         "color": "blue" if community_prs > 0 else "lightgrey",
     }
-    return maintainer, community
+    stars = {
+        "schemaVersion": 1,
+        "label": "merged into repos with",
+        "message": f"{compact_count(stats['maintainer_repo_stars'])}\u2605",
+        "color": "yellow",
+    }
+    return maintainer, community, stars
 
 
 def dump_json(data: dict[str, Any]) -> str:
@@ -349,7 +389,7 @@ def utc_now() -> str:
 
 
 def build_stats(counts: dict[str, int], previous: dict[str, Any] | None, now: str) -> dict[str, Any]:
-    """Keep the previous `updated_at` when all four counts are unchanged."""
+    """Keep the previous `updated_at` when every count is unchanged."""
     unchanged = previous is not None and all(previous.get(k) == counts[k] for k in COUNT_KEYS)
     updated_at = previous.get("updated_at") if unchanged and previous is not None else None
     stats: dict[str, Any] = {k: counts[k] for k in COUNT_KEYS}
@@ -358,8 +398,13 @@ def build_stats(counts: dict[str, int], previous: dict[str, Any] | None, now: st
 
 
 def render_outputs(stats: dict[str, Any]) -> dict[str, str]:
-    maintainer, community = render_badges(stats)
-    return {STATS_FILE: dump_json(stats), MAINTAINER_BADGE_FILE: dump_json(maintainer), COMMUNITY_BADGE_FILE: dump_json(community)}
+    maintainer, community, stars = render_badges(stats)
+    return {
+        STATS_FILE: dump_json(stats),
+        MAINTAINER_BADGE_FILE: dump_json(maintainer),
+        COMMUNITY_BADGE_FILE: dump_json(community),
+        STARS_BADGE_FILE: dump_json(stars),
+    }
 
 
 def _read_text(path: str) -> str | None:

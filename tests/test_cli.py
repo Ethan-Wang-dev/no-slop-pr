@@ -33,7 +33,7 @@ class TestCLI(unittest.TestCase):
 
     def test_review_flag_defaults_and_aliases(self) -> None:
         args = build_parser().parse_args(["review"])
-        self.assertEqual((args.timeout, args.pr_body, args.issue_url, args.allow_unspecified_author), (360, None, None, False))
+        self.assertEqual((args.timeout, args.pr_body, args.issue_url, args.issue_author, args.allow_unspecified_author), (360, None, None, None, False))
         self.assertEqual(build_parser().parse_args(["review", "--draft", "pr.md"]).pr_body, "pr.md")
         code, out, _ = _run_cli(["review", "--help"])
         self.assertEqual(code, 0)

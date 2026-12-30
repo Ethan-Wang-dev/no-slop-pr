@@ -13,6 +13,7 @@
 [![llms.txt](https://img.shields.io/badge/llms.txt-agent--ready-6e5494.svg)](llms.txt)
 <br>
 [![Maintainer merged PRs](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/stats/badge-maintainer.json)](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
+[![Stars of repos merged into](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/stats/badge-stars.json)](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
 [![Community merged PRs](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/stats/badge-community.json)](https://github.com/Ethan-Wang-dev/no-slop-pr/tree/main/stats)
 
 <sub>社区计数只统计通过 Issue 主动登记的用户。我们从不往 PR 正文里加任何标记。</sub>
@@ -53,7 +54,7 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 
 | 命令 | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | 找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
+| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | `--author-model` 缺失或为占位值（在调用任何 Agent 前检查）、找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
 | `check` / `verify` | `PASS` | 闸门 `FAIL` | CLI 参数、配置或 git 错误 |
 
 **信任边界：** 审查者返回的 JSON 由审查模型自行声明，没有密码学证明。`review` 是一道有力的判断过滤，`check` 是确定性的底线。
@@ -66,8 +67,8 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 1. 先运行零 Token 硬闸门，不过关的 diff 不花任何 Agent Token：
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
    所有报错都在代码、测试、commit 或 PR 草稿里修掉，然后重新运行。
-2. 运行 Agent 审查。把你自己的模型 id 传给 --author-model（必填：不传则 verify
-   以 MISSING_AUTHOR_MODEL 失败），让 review 选一个和你不同模型家族的审查 CLI。
+2. 运行 Agent 审查。把你自己的模型 id 传给 --author-model（必填：不传则 review
+   在调用任何 Agent 前以退出码 2 结束），让 review 选一个和你不同模型家族的审查 CLI。
    check 已经跑过，所以加 --skip-check：
      uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
    FIX_FIRST：逐条修掉 findings，提交后重新运行 check 和 review。
@@ -102,7 +103,7 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 | --- | --- |
 | **PR 本身** | 靠 `check` 在 `git push` 前守住最小 diff、诚实测试和零泄露的硬底线 |
 | **维护者** | 队列更干净，少收罕见拼凑、过度设计和夹带私货的补丁 |
-| **提交者** | 靠 `review` 在提上 GitHub 前拦住冷门前提和过度设计；这套做法沉淀自 [9 个开源仓库的 80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（2026-12-30 核验） |
+| **提交者** | 靠 `review` 在提上 GitHub 前拦住冷门前提和过度设计；这套做法沉淀自 9 个开源仓（合计 657k★）的 [80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（2026-12-30 核验） |
 
 ## 核心工作流：Agent 审查 + 硬闸门
 
@@ -121,7 +122,7 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 - **看到维护者能看到的上下文**：diff、完整提交说明（标题与正文），以及可选的 PR 描述（`--pr-body`）和关联 Issue（`--issue-url`）。
 - **也能贴到任何地方**：`--print-prompt` 打印审查提示词，交给你想用的任何审查者。
 - **查静态规则查不了的**：先列出触发 bug 所需的前提条件，确认真实调用方能否走到改动代码，再看回归风险、复杂度与真实用户影响、正确性 bug，最后是上面 4 类判断失误和测试是否诚实。审查者给出 `SHIP`、`FIX_FIRST` 或 `DROP`，每条 finding 附带修法。
-- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`；第 1 步已经跑过 `check` 时就加上它）。`--author-model` 实际上是必填：不传时 findings 照常输出，但 verify 以 `MISSING_AUTHOR_MODEL` 失败，除非传 `--allow-unspecified-author`。
+- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`；第 1 步已经跑过 `check` 时就加上它）。`--author-model` 必填：不传（或传 `unspecified` 这类占位值）时，`review` 在调用任何 Agent 前以 `2` 退出，不花 Token，除非传 `--allow-unspecified-author`。
 
 ### 底层：`no-slop-pr verify`
 
@@ -138,16 +139,17 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 ```text
 no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|custom]
                   [--cmd "CMD"] [--model M] [--author-model M] [--allow-unspecified-author]
-                  [--pr-body FILE] [--issue-url URL] [--timeout SEC]
+                  [--pr-body FILE] [--issue-url URL [--issue-author LOGIN]] [--timeout SEC]
                   [--out PATH] [--print-prompt] [--skip-check] [--json]
                   [--repo PATH] [--config PATH] [--profile oss-pr|internal-dev]
 ```
 
 - `--head` 默认 `HEAD`，`--agent` 默认 `auto`，`--timeout` 默认 `360` 秒。
 - `--model` 指定审查模型（`custom` 时忽略）；`--author-model` 是写这次改动的模型。
-- 不传 `--author-model` 时，审查照常运行并输出 findings，但回执里的 `author_model` 为 `"unspecified"`，verify 以 `MISSING_AUTHOR_MODEL` 失败（退出码 `1`）。`--allow-unspecified-author` 是显式豁免：跳过不同模型家族检查，并在输出里注明。
+- 不传 `--author-model`，或传占位 id（`unspecified`、`unknown`、`none`、`n/a`）时，`review` 在调用任何 Agent 前直接以 `2` 退出，不花 Token。`--allow-unspecified-author` 是显式豁免：审查照常运行，回执里的 `author_model` 为 `"unspecified"`，跳过不同模型家族检查，并在输出里注明。之后对这份回执单独运行 `no-slop-pr verify`，仍会报 `MISSING_AUTHOR_MODEL`。
 - `--pr-body FILE`（别名 `--draft`）把 PR 描述加入审查上下文，上限 20,000 字符。
 - `--issue-url URL` 加入关联 Issue，格式必须是 `https://github.com/<owner>/<repo>/issues/<n>`。
+- `--issue-author LOGIN`（需配合 `--issue-url`）填写提 Issue 的 GitHub 用户名。两者以 `existing_issue_url` 和 `existing_issue_author` 写入回执，`repo` 从 URL 推出，所以第三方提交的 Issue 可以解除冷路径前提上限。
 - `--model` 必须是非空、不含空白字符、不以 `-` 开头的模型 id。
 - `--out` 指定回执路径，落在工作树内或父目录不存在的路径，会在审查者运行前被拒绝。不传 `--out` 时，回执写到仓库外的临时文件；如果系统临时目录在仓库内，`review` 以 `2` 退出并要求传 `--out`。
 
@@ -158,19 +160,19 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 | `claude` | `claude -p --permission-mode plan --no-session-persistence --disallowedTools Edit,Write,NotebookEdit,Bash`，提示词走 stdin |
 | `codex` | `codex exec --sandbox read-only -`，提示词走 stdin |
 | `gemini` | `gemini -p` 加一句固定短指令，diff 走 stdin |
-| `custom` | `--cmd` 用 `shlex` 切分（从不经过 shell），提示词走 stdin |
+| `custom` | `--cmd` 用 `shlex` 切分（从不经过 shell），提示词走 stdin；用 `{prompt_file}` 时只写进临时文件 |
 
-`--cmd` 支持 `{prompt_file}` 占位符，例如 `--agent custom --cmd "mycli --prompt-file {prompt_file}"`。提示词会写入仓库外的私有临时文件，argv 片段里的占位符替换为该文件路径（不经过 shell），提示词仍会同时走 stdin，运行结束后删除该文件。
+`--cmd` 支持 `{prompt_file}` 占位符，例如 `--agent custom --cmd "mycli --prompt-file {prompt_file}"`。提示词会写入仓库外的私有临时文件，argv 片段里的占位符替换为该文件路径（不经过 shell），stdin 留空（提示词只在文件里），运行结束后删除该文件。
 
 **只读如何保证。** `codex` 跑在自身 CLI 沙箱里（`--sandbox read-only`）。`claude` 带 `--permission-mode plan`、`--no-session-persistence` 和 `--disallowedTools Edit,Write,NotebookEdit,Bash`。由于禁用了 Bash，`claude` 审查者只能读文件，跑不了测试和 git 命令。`gemini` 和 `custom` 没有 CLI 层面的只读参数，只靠提示词加运行后检查。对所有适配器，`review` 都会在审查者运行前后各拍一次 `git status` 快照（已跟踪改动和未跟踪文件），有任何变化就以 `2` 退出。
 
 `codex`、`gemini` 和 `custom` 审查者可以执行命令，它们留下的任何新未跟踪文件（例如 `__pycache__`）都会触发这次快照比对。建议设置 `PYTHONDONTWRITEBYTECODE=1`，并在 `.gitignore` 里覆盖 `.pytest_cache` 等缓存目录。
 
-**审查者能看到什么。** diff、完整提交说明（标题与正文），以及可选的 PR 描述和 Issue 链接。锁文件、二进制文件、SVG 和单文件 diff 超过 20,000 字符的文件会列在 `changed_files` 里并附 `+`/`-` 行数，但不内联 diff 正文，审查者可以从磁盘读取。内联 diff 总量上限 80,000 字符，超出时附明确的截断说明。
+**审查者能看到什么。** diff、完整提交说明（标题与正文），以及可选的 PR 描述和 Issue 链接。锁文件、二进制文件、SVG 和单文件 diff 超过 20,000 字符的文件会列在 `changed_files` 里并附 `+`/`-` 行数，但不内联 diff 正文，审查者可以从磁盘读取。内联 diff 按 prod、test、doc、其他文件的顺序排列，文档不会把测试挤出 80,000 字符的总量上限；超出上限时附明确的截断说明。
 
 **审查顺序。** 提示词要求审查者按以下顺序检查：
 
-1. 前提条件提取，无条件执行，即使倾向 `SHIP` 也要做：列出触发 bug 所需的每个非默认开关、配置、状态、平台或多步操作序列。
+1. 前提条件提取，无条件执行，即使倾向 `SHIP` 也要做：只针对改动所修的那一个最窄的 bug，`niche_preconditions` 只列必须同时成立的非默认开关、配置、状态、平台或多步操作序列。不把多处修复的 PR 里各自独立的 OR 场景拼成一张清单，也不列普通运行时事件（短暂锁竞争、网络抖动、正常重启）。
 2. 调用方可达性：`verified`、`unverified` 或 `unreachable`。看不到调用方时，不得假定可达。
 3. 对用户现有配置的回归风险。
 4. 复杂度与真实用户影响是否相称。
@@ -195,9 +197,9 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 输出格式错误、为空或缺字段时，退出码为 `2`。审查 CLI 失败且 stderr 为空时，报错信息会附上 stdout 的末尾内容（例如把登录错误打印到 stdout 的 CLI）。
 
-**回执内容。** `review_source` 为 `"cli"`、`adapter`、`author_model`（未传 `--author-model` 时为 `"unspecified"`）、`summary`、`failure_mode_hits`、`findings`、当前实际 head 的 `head_sha`、UTC 时间 `checked_at`，以及 `verdict`（`FIX_FIRST` 存为 `FIX`）。
+**回执内容。** `review_source` 为 `"cli"`、`adapter`、`author_model`（使用 `--allow-unspecified-author` 时为 `"unspecified"`）、`summary`、`caller_reachability`、`failure_mode_hits`、`findings`、当前实际 head 的 `head_sha`、UTC 时间 `checked_at`，以及 `verdict`（`FIX_FIRST` 存为 `FIX`）。传了 `--issue-url` 时还会记录 `existing_issue_url`、`existing_issue_author`（来自 `--issue-author`）和 `repo`。
 
-**拒绝执行的情况（退出码 `2`）。** 审查者运行前：`--head HEAD` 且已跟踪文件有未提交改动、`--cmd` 引号不配对、`--model` 不合法、未传 `--out` 而系统临时目录在仓库内、`--out` 的父目录不存在。审查者运行后：审查期间有任何文件被改动或新建，不论 `--head` 怎么写。超时会杀掉审查进程。
+**拒绝执行的情况（退出码 `2`）。** 审查者运行前：`--author-model` 缺失或为占位值且未传 `--allow-unspecified-author`、只传 `--issue-author` 没传 `--issue-url`、`--head HEAD` 且已跟踪文件有未提交改动、`--cmd` 引号不配对、`--model` 不合法、未传 `--out` 而系统临时目录在仓库内、`--out` 的父目录不存在。审查者运行后：审查期间有任何文件被改动或新建，不论 `--head` 怎么写。超时会杀掉审查进程。
 
 </details>
 
@@ -215,7 +217,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 **`no-slop-pr verify` 细则**
 
-- **回执结构与时效**：校验放在 git 仓库外部的精简 JSON 回执（去掉伪精确打分）：严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256）、`verdict == "SHIP"`、作者与审查者归属不同模型家族（剥离服务商路径、`us.`/`eu.`/`ap.`/`global.` 等 Bedrock 前缀、`[...]` 上下文标签和日期后缀，并将 `opus`/`sonnet`/`haiku`/`fable` 归一到 `claude`）、时效窗口（默认 `<= 6h`，拒绝超前超过 `5m` 的未来时间戳）、冷路径前提上限（`<= 1` 条，超出则需附带匹配 `repo` 的 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue）、非空 `evidence_refs`、回执未被 git 跟踪，并默认串联执行 `check`（除非显式传 `--skip-check`）。`require_distinct_reviewer_model` 为 `true` 时，空值、`unspecified`、`unknown`、`none`、`n/a` 这类模型 id 视为缺失（`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`）。
+- **回执结构与时效**：校验放在 git 仓库外部的精简 JSON 回执（去掉伪精确打分）：严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256）、`verdict == "SHIP"`、作者与审查者归属不同模型家族（剥离服务商路径、`us.`/`eu.`/`ap.`/`global.` 等 Bedrock 前缀、`[...]` 上下文标签和日期后缀，并将 `opus`/`sonnet`/`haiku`/`fable` 归一到 `claude`）、时效窗口（默认 `<= 6h`，拒绝超前超过 `5m` 的未来时间戳）、冷路径前提上限（`<= 1` 条，超出则需附带匹配 `repo` 的 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue）、非空 `evidence_refs`、回执未被 git 跟踪，并默认串联执行 `check`（除非显式传 `--skip-check`）。`caller_reachability` 只能是 `verified`、`unverified` 或 `unreachable`（否则报 `INVALID_CALLER_REACHABILITY`）；`unverified` 告警 `CALLER_REACHABILITY_UNVERIFIED`；`SHIP` 搭配 `unreachable` 报错 `UNREACHABLE_SHIP_CONTRADICTION`，`SHIP` 而 `failure_mode_hits` 含 `correctness_bug` 报错 `BUG_HIT_SHIP_CONTRADICTION`。`require_distinct_reviewer_model` 为 `true` 时，空值、`unspecified`、`unknown`、`none`、`n/a` 这类模型 id 视为缺失（`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`）。
 - **自声明信任边界**：`author_model`、`reviewer_model` 与 `existing_issue_author` 属于自声明一致性核对，缺少密码学层面的独立审查或作者身份证明。`verify` 只确认当前 `HEAD` 对应一份格式合法的 `SHIP` 回执，拦不住审查者敷衍放行。
 
 </details>

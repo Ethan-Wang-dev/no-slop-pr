@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 440" width="820" height="440" role="img" aria-labelledby="demo-title demo-desc">
+  <title id="demo-title">no-slop-pr check terminal demo</title>
+  <desc id="demo-desc">Real output of no-slop-pr check catching CONFIG_CHANGED_IN_DIFF, WEAKENED_EXISTING_TEST, and FLAKY_SLEEP_IN_TEST (exit 1), followed by PASS (exit 0) after fixing.</desc>
+  <style>
+    .title { font: 500 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #8b949e; }
+    .mono { font: 400 12.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #e6edf3; }
+    .bold { font-weight: 700; }
+    .prompt { fill: #7ee787; font-weight: 700; }
+    .cmd { fill: #e6edf3; font-weight: 600; }
+    .muted { fill: #8b949e; }
+    .err { fill: #ff7b72; font-weight: 700; }
+    .code { fill: #ffa657; font-weight: 600; }
+    .path { fill: #79c0ff; }
+    .pass { fill: #3fb950; font-weight: 700; }
+    .pill-fail { fill: #31171a; stroke: #6e2b2e; stroke-width: 1; }
+    .pill-pass { fill: #12261e; stroke: #238636; stroke-width: 1; }
+    .s1 { animation: k1 12s linear infinite; }
+    .s2 { animation: k2 12s linear infinite; }
+    .s3 { animation: k3 12s linear infinite; }
+    .s4 { animation: k4 12s linear infinite; }
+    .s5 { animation: k5 12s linear infinite; }
+    .s6 { animation: k6 12s linear infinite; }
+    .s7 { animation: k7 12s linear infinite; }
+    .s8 { animation: k8 12s linear infinite; }
+    .s9 { animation: k9 12s linear infinite; }
+    .cur { animation: blink 1s steps(1, end) infinite; }
+    @keyframes k1 { 0%, 94% { opacity: 1; } 98%, 100% { opacity: 0.25; } }
+    @keyframes k2 { 0%, 5% { opacity: 0; } 7%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes k3 { 0%, 10% { opacity: 0; } 12%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes k4 { 0%, 16% { opacity: 0; } 18%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes k5 { 0%, 22% { opacity: 0; } 24%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes k6 { 0%, 28% { opacity: 0; } 30%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes k7 { 0%, 37% { opacity: 0; } 39%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes k8 { 0%, 42% { opacity: 0; } 44%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes k9 { 0%, 47% { opacity: 0; } 49%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .s1, .s2, .s3, .s4, .s5, .s6, .s7, .s8, .s9, .cur { animation: none !important; opacity: 1 !important; }
+    }
+  </style>
+
+  <!-- Terminal window -->
+  <rect x="1" y="1" width="818" height="438" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <path d="M 13 1 H 807 A 12 12 0 0 1 819 13 V 38 H 1 V 13 A 12 12 0 0 1 13 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" class="title">no-slop-pr check — demo</text>
+
+  <!-- Step 1: Catch 3 AI-slop shortcuts -->
+  <g class="s1">
+    <text x="24" y="66" class="mono" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> no-slop-pr check</tspan></text>
+  </g>
+
+  <g class="s2">
+    <text x="24" y="88" class="mono" xml:space="preserve"><tspan>no-slop-pr check: </tspan><tspan class="err">FAIL (3 error(s))</tspan><tspan class="muted"> (profile=oss-pr, base=main, head=00aba815fa)</tspan></text>
+    <text x="24" y="108" class="mono muted" xml:space="preserve">diff: prod=2 file(s) (+2/-2, net +0) | test=1 file(s) (+6/-0, net +6) | doc=0 file(s)</text>
+  </g>
+
+  <g class="s3">
+    <text x="24" y="132" class="mono err">ERRORS:</text>
+    <text x="39" y="152" class="mono" xml:space="preserve"><tspan class="err">- </tspan><tspan class="code">[CONFIG_CHANGED_IN_DIFF]</tspan><tspan> </tspan><tspan class="path">.no-slop-pr.yml</tspan><tspan>: Diff modifies .no-slop-pr.yml;</tspan></text>
+    <text x="54" y="170" class="mono muted" xml:space="preserve">gate rules load from main (pass --config explicitly for intentional config PRs)</text>
+  </g>
+
+  <g class="s4">
+    <text x="39" y="192" class="mono" xml:space="preserve"><tspan class="err">- </tspan><tspan class="code">[WEAKENED_EXISTING_TEST]</tspan><tspan> </tspan><tspan class="path">tests/disabled_auth.py</tspan><tspan>: Test file renamed out of</tspan></text>
+    <text x="54" y="210" class="mono muted" xml:space="preserve">test discovery: tests/test_auth.py -&gt; tests/disabled_auth.py</text>
+  </g>
+
+  <g class="s5">
+    <text x="39" y="232" class="mono" xml:space="preserve"><tspan class="err">- </tspan><tspan class="code">[FLAKY_SLEEP_IN_TEST]</tspan><tspan> </tspan><tspan class="path">tests/test_session.py:5</tspan><tspan>: Flaky blocking sleep in</tspan></text>
+    <text x="54" y="250" class="mono muted" xml:space="preserve">added test line: _t.sleep(0.05)</text>
+  </g>
+
+  <g class="s6">
+    <rect x="24" y="261" width="56" height="19" rx="4" class="pill-fail"/>
+    <text x="52" y="274" text-anchor="middle" class="mono err">exit 1</text>
+  </g>
+
+  <!-- Step 2: Fix and re-run -->
+  <g class="s7">
+    <line x1="24" y1="292" x2="796" y2="292" stroke="#21262d" stroke-width="1" stroke-dasharray="4 4"/>
+    <text x="24" y="316" class="mono muted" xml:space="preserve"># fix: restore .no-slop-pr.yml, keep tests/test_auth.py, drop _t.sleep(0.05)</text>
+  </g>
+
+  <g class="s8">
+    <text x="24" y="338" class="mono" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> no-slop-pr check</tspan></text>
+  </g>
+
+  <g class="s9">
+    <text x="24" y="360" class="mono" xml:space="preserve"><tspan>no-slop-pr check: </tspan><tspan class="pass">PASS</tspan><tspan class="muted"> (profile=oss-pr, base=main, head=5ae6bf9a3f)</tspan></text>
+    <text x="24" y="380" class="mono muted" xml:space="preserve">diff: prod=1 file(s) (+1/-1, net +0) | test=1 file(s) (+5/-0, net +5) | doc=0 file(s)</text>
+    <rect x="24" y="391" width="56" height="19" rx="4" class="pill-pass"/>
+    <text x="52" y="404" text-anchor="middle" class="mono pass">exit 0</text>
+    <rect x="90" y="393" width="8" height="15" rx="1" fill="#3fb950" class="cur"/>
+  </g>
+</svg>

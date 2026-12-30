@@ -1,0 +1,18 @@
+# Example configuration for no-slop-pr (planned v0.1 schema)
+profile: oss-pr # oss-pr | internal-dev
+
+budget:
+  max_prod_net_lines: 35
+  max_test_net_lines: 90
+  allow_doc_changes: false
+
+checks:
+  block_weakened_tests: true
+  block_flaky_sleep_in_tests: true
+  block_ai_trailers: true
+  extra_blocked_patterns: []
+
+verify:
+  require_distinct_reviewer_model: true
+  max_receipt_age_hours: 6
+  max_niche_preconditions_without_issue: 1

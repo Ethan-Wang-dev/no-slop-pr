@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "no-slop-pr"
-version = "0.1.1"
+version = "0.2.0"
 description = "Lightweight zero-dependency pre-push quality gate for AI-assisted pull requests"
 readme = "README.md"
 license = { file = "LICENSE" }

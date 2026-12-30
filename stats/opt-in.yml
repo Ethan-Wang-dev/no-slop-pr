@@ -1,0 +1,11 @@
+# Community opt-in list for the "opt-in community PRs" badge.
+# Handles listed under `contributors` agreed to have their public merged PRs
+# (outside their own repos) counted on the community badge.
+# Add yourself: open an issue titled `opt-in`. Remove yourself: open an issue titled `opt-out`.
+# A workflow edits this file using the issue author's login, so nobody can list someone else.
+# No markers are ever added to PRs; counts come from public GitHub search only.
+# `repos` is an optional allowlist of owner/name; when non-empty, only merged PRs
+# in those repos count toward the community badge.
+
+contributors: []
+repos: []

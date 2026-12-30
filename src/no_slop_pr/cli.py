@@ -13,6 +13,7 @@ from no_slop_pr import __version__
 from no_slop_pr.checks import CheckResult, Finding, run_check
 from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, VALID_PROFILES, ConfigError, load_config, render_config_yaml
 from no_slop_pr.git_ops import GitError, detect_base_ref, get_hook_path, get_repo_root
+from no_slop_pr.review import AGENT_CHOICES, run_review_command
 from no_slop_pr.verify import VerifyResult, receipt_template, verify_receipt
 
 _FALLBACK_HOOK = (
@@ -97,6 +98,23 @@ def build_parser() -> argparse.ArgumentParser:
     vp.add_argument("--skip-check", action="store_true", help="Only validate receipt + live HEAD binding")
     _add_common_flags(vp)
 
+    rp = sub.add_parser("review", help="Run a local agent CLI as adversarial reviewer, write a receipt, then verify it")
+    rp.add_argument("--repo", default=".", help="Path inside git repository (default: .)")
+    rp.add_argument("--base", default=None, help="Base git ref (default: auto-detect)")
+    rp.add_argument("--head", default="HEAD", help="Head git ref to review (default: HEAD)")
+    rp.add_argument("--agent", choices=AGENT_CHOICES, default="auto", help="Agent CLI adapter (default: auto = first of claude, codex, gemini on PATH)")
+    rp.add_argument("--cmd", default=None, help="Command for --agent custom (shlex-split; prompt is sent on stdin)")
+    rp.add_argument("--model", default=None, help="Reviewer model passed to the agent CLI (ignored for custom)")
+    rp.add_argument("--author-model", default=None, help="Model that wrote the change; auto picks a different-family reviewer")
+    rp.add_argument("--timeout", type=int, default=180, help="Agent CLI timeout in seconds (default: 180)")
+    rp.add_argument("--out", default=None, help="Receipt output path outside the repo (default: new file in system temp dir)")
+    rp.add_argument("--print-prompt", action="store_true", help="Print the assembled review prompt and exit without running an agent")
+    rp.add_argument("--skip-check", action="store_true", help="Verify receipt + HEAD binding only, skip objective checks")
+    rp.add_argument("--profile", choices=VALID_PROFILES, default=None, help="Built-in profile override")
+    rp.add_argument("--config", default=None, help="Explicit path to .no-slop-pr.yml")
+    rp.add_argument("--no-config", action="store_true", help="Ignore base-branch .no-slop-pr.yml")
+    rp.add_argument("--json", action="store_true", help="Emit JSON output")
+
     ip = sub.add_parser("init", help="Write starter .no-slop-pr.yml and/or install pre-push hook")
     ip.add_argument("--repo", default=".", help="Path inside git repository (default: .)")
     ip.add_argument("--profile", choices=VALID_PROFILES, default="oss-pr", help="Starter profile")
@@ -141,6 +159,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "init":
             return _cmd_init(args)
+        if args.command == "review":
+            return run_review_command(args)
         if args.command == "verify" and args.template:
             print(json.dumps(receipt_template(), indent=2))
             return 0

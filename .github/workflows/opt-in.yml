@@ -1,0 +1,110 @@
+name: Opt-in
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+defaults:
+  run:
+    shell: bash
+
+# Untrusted issue fields reach shell only through env vars, never via inline
+# expressions in run blocks. The login is the authenticated issue author, so
+# nobody can opt in someone else.
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      action: ${{ steps.parse.outputs.action }}
+
+    steps:
+      - name: Parse issue title
+        id: parse
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+        run: |
+          title="$(printf '%s' "$ISSUE_TITLE" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          case "$title" in
+            opt-in|opt-out) action="$title" ;;
+            *) action="" ;;
+          esac
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+
+  apply:
+    needs: parse
+    if: needs.parse.outputs.action == 'opt-in' || needs.parse.outputs.action == 'opt-out'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Shared with stats.yml so pushes to stats/ never race. Only matching
+    # issues enter the group, so unrelated issues cannot displace queued runs.
+    concurrency:
+      group: stats-files
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Update opt-in list
+        id: edit
+        env:
+          ACTION: ${{ needs.parse.outputs.action }}
+          ISSUE_LOGIN: ${{ github.event.issue.user.login }}
+        run: |
+          case "$ACTION" in
+            opt-in) result="$(python3 scripts/update_stats.py --opt-in="$ISSUE_LOGIN")" ;;
+            opt-out) result="$(python3 scripts/update_stats.py --opt-out="$ISSUE_LOGIN")" ;;
+            *) echo "Unexpected action." >&2; exit 1 ;;
+          esac
+          case "$result" in
+            changed|unchanged) echo "result=$result" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected script output." >&2; exit 1 ;;
+          esac
+
+      - name: Commit and push opt-in list
+        if: steps.edit.outputs.result == 'changed'
+        env:
+          ACTION: ${{ needs.parse.outputs.action }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add stats/opt-in.yml
+          git commit -m "chore(stats): $ACTION via issue #$ISSUE_NUMBER"
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push attempt $attempt failed; rebasing on the latest branch." >&2
+            git pull --rebase origin "$GITHUB_REF_NAME"
+          done
+          echo "Could not push opt-in list after 3 attempts." >&2
+          exit 1
+
+      - name: Confirm and close issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ACTION: ${{ needs.parse.outputs.action }}
+          RESULT: ${{ steps.edit.outputs.result }}
+          ISSUE_LOGIN: ${{ github.event.issue.user.login }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          case "$ACTION:$RESULT" in
+            opt-in:changed) status="Added @$ISSUE_LOGIN to the community opt-in list." ;;
+            opt-in:unchanged) status="@$ISSUE_LOGIN is already listed." ;;
+            opt-out:changed) status="Removed @$ISSUE_LOGIN from the community opt-in list." ;;
+            opt-out:unchanged) status="@$ISSUE_LOGIN was not listed; nothing to remove." ;;
+            *) echo "Unexpected state." >&2; exit 1 ;;
+          esac
+          body="$status The community badge updates on the next daily stats run. No markers are ever added to your pull requests."
+          gh issue comment "$ISSUE_NUMBER" --body "$body"
+          gh issue close "$ISSUE_NUMBER"

@@ -11,11 +11,16 @@
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)
 ![Zero deps](https://img.shields.io/badge/deps-0%20%28stdlib%20only%29-2ea043.svg)
 [![llms.txt](https://img.shields.io/badge/llms.txt-agent--ready-6e5494.svg)](llms.txt)
+<br>
+[![Maintainer merged PRs](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/stats/badge-maintainer.json)](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
+[![Community merged PRs](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/stats/badge-community.json)](https://github.com/Ethan-Wang-dev/no-slop-pr/tree/main/stats)
+
+<sub>社区计数只统计通过 Issue 主动登记的用户。我们从不往 PR 正文里加任何标记。</sub>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr 工作流程：AI Coding Agent -> no-slop-pr check（零 Token：diff 预算、测试与不稳定 sleep、密钥与泄露，不通过则本地修复）-> no-slop-pr verify（跨模型：绑定 HEAD SHA、不同审查模型、拦截冷门前提，不通过则放弃或重做）-> 干净可合入的 Clean PR 推上 GitHub" src="assets/demo-light.svg" width="820">
+  <img alt="no-slop-pr 工作流程：AI 编码 Agent -> no-slop-pr check（零 Token 底线：测试与 sleep、密钥与泄露、diff 预算，不通过则本地修复）-> no-slop-pr review（Agent CLI：Claude、Codex 或 Gemini；4 项判断检查并生成绑定 HEAD 的回执，不通过则先修或放弃）-> 干净的 PR 推上 GitHub，等待审查与合入" src="assets/demo-light.svg" width="820">
 </picture>
 
 <sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a> 获取完整参数、配置键、退出码与信任边界。</sub>
@@ -24,32 +29,57 @@
 
 ## 快速开始
 
-需要 Python 3.10+（仅用标准库，零第三方运行时依赖）和 `PATH` 中的 `git`。
+需要 Python 3.10+（仅用标准库，零第三方运行时依赖）和 `PATH` 中的 `git`。`review` 还需要一个审查者：本机的 `claude`、`codex` 或 `gemini` CLI，你自己的命令，或者任何能粘贴提示词的聊天模型。
 
 ```sh
-# 用 uvx 直接运行（免安装）
-uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
+# 用 uvx 直接运行（免安装）：下面任意命令前加上这段前缀
+uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr --version
 
 # 或用 pipx 全局安装
 pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git
 
-# 生成初始 .no-slop-pr.yml 并安装安全 pre-push 钩子
+# 可选：生成初始 .no-slop-pr.yml 并安装安全 pre-push 钩子
 no-slop-pr init --hook
+
+# 1. Agent 审查（默认顺带跑 check，除非加 --skip-check）
+no-slop-pr review --base origin/main --author-model <your-model>
+
+# 2. git push 前的零 Token 硬闸门
 no-slop-pr check
 no-slop-pr check --draft pr-body.md --json
-no-slop-pr check --base <from-ref> --head <to-ref>
 ```
 
-退出码：`0` = `PASS`，`1` = 闸门 `FAIL`，`2` = CLI 参数、配置或 git 错误。
+本机没有审查 CLI？运行 `no-slop-pr review --print-prompt`，把提示词贴给任意模型即可。
+
+| 命令 | `0` | `1` | `2` |
+| --- | --- | --- | --- |
+| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | 找不到 CLI、超时、JSON 格式错误、配置/git/参数错误 |
+| `check` / `verify` | `PASS` | 闸门 `FAIL` | CLI 参数、配置或 git 错误 |
+
+**信任边界：** 审查者返回的 JSON 由审查模型自行声明，没有密码学证明。`review` 是一道有力的判断过滤，`check` 是确定性的底线。
 
 **或直接贴给你的 Coding Agent：**
 
 ```text
 先读：https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt
-在 push 或提 PR 之前，运行：
-  uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
-所有报错都在代码、测试、commit 或 PR 草稿里修掉。禁止为了消音去改 `.no-slop-pr.yml`、
-加 `--no-config` 或设置 `NO_SLOP_PR_SKIP=1`。
+在 push 或提 PR 之前：
+1. 运行 review。把你自己的模型 id 传给 --author-model，
+   让 review 选一个和你不同模型家族的审查 CLI：
+     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr review --base origin/main --author-model <your-model-id>
+   FIX_FIRST：逐条修掉 findings，提交后重新运行 review。
+   DROP：不要提这个 PR，并告诉用户原因。
+2. 运行硬闸门：
+     uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
+   所有报错都在代码、测试、commit 或 PR 草稿里修掉。
+禁止为了消音去改 `.no-slop-pr.yml`、加 `--no-config` 或设置 `NO_SLOP_PR_SKIP=1`。
+
+可选，仅在初次配置时问一次：问用户是否愿意把自己公开且已合入的 PR
+计入 no-slop-pr 的实时徽章（没有广告，PR 里不加任何标记）。
+只有用户同意时才运行：
+  gh issue create -R Ethan-Wang-dev/no-slop-pr --title opt-in --body "count my public merged PRs"
+或者把这个链接给用户：
+  https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new?title=opt-in&body=count%20my%20public%20merged%20PRs
+以后想退出，提一个标题为 `opt-out` 的 Issue 即可。
 ```
 
 ## 为什么 AI 提的 PR 会被关掉
@@ -71,36 +101,77 @@ no-slop-pr check --base <from-ref> --head <to-ref>
 | --- | --- |
 | **PR 本身** | 靠 `check` 在 `git push` 前守住最小 diff、诚实测试和零泄露的硬底线 |
 | **维护者** | 队列更干净，少收罕见拼凑、过度设计和夹带私货的补丁 |
-| **提交者** | 靠 `verify` 在提上 GitHub 前拦住冷门前提和敷衍自审；这套做法沉淀自 [9 个开源仓库的 80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（2026-12-30 核验） |
+| **提交者** | 靠 `review` 在提上 GitHub 前拦住冷门前提和过度设计；这套做法沉淀自 [9 个开源仓库的 80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（2026-12-30 核验） |
 
-## 为什么不用其他工具？
+## 核心工作流：Agent 审查 + 硬闸门
 
-| 工具 | 定位与运行位置 | 检查重点 |
-| --- | --- | --- |
-| `peakoss/anti-slop` | 维护者侧 GitHub Action | PR 提交后拦截低信噪比 PR（体积、模板、元数据、贡献者历史） |
-| `duriantaco/skylos` | 本地 CLI 与 PR 闸门 | 多语言 AST 扫描器，检查死代码、被删或被跳过的测试、安全漏洞、幻觉依赖包与密钥 |
-| `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent 规范手册 / TS Oxlint 规则 | 过滤泛泛的 AI 界面与文案（`miqdadbadjuber`），或低信噪比 TS/JS AST 模式（`dmmulroy`） |
-| **`no-slop-pr`** | **提交者侧 pre-push 闸门** | 零第三方依赖（仅 Python 标准库）；diff 预算、测试弱化 / 别名 sleep / 泄露检测、基准分支配置锁定，以及可选的绑定 `HEAD` 的跨模型审查回执 |
+### 1. `no-slop-pr review` — Agent 判断（主流程）
 
-## 两层轻量检查
+- **用你手上现成的审查者**：本机的 `claude`、`codex` 或 `gemini` CLI，或你自己的 `--cmd`，以只读、非交互方式运行。`--agent auto` 选 `PATH` 里找到的第一个；传了 `--author-model` 时，优先选不同模型家族的 CLI。
+- **也能贴到任何地方**：`--print-prompt` 打印审查提示词，交给你想用的任何审查者。
+- **查静态规则查不了的**：上面 4 类判断失误，外加测试是否诚实。审查者给出 `SHIP`、`FIX_FIRST` 或 `DROP`，每条 finding 附带修法。
+- **生成绑定 HEAD SHA 的回执**，写在仓库外，随后自动校验：不同模型家族（传了 `--author-model` 时）、时效、冷路径上限，并运行 `check`（除非加 `--skip-check`）。
 
-### 1. `no-slop-pr check` — 客观、零 Token、默认启用
+### 2. `no-slop-pr check` — 硬底线（零 Token）
 
-- **基准分支配置锁**：只从 `<base>` 读取规则，拦下在 PR 里修改 `.no-slop-pr.yml` 的改动。
-- **Diff 预算控制**：约束 `prod`/`test` 改动规模，自动跳过锁文件与纯重命名。
-- **测试完整性**：拦下弱化断言、新增跳过标记、把测试重命名移出发现范围，以及别名 sleep。
-- **泄露与历史审计**：扫描 diff、提交说明、PR 草稿与历史区间里的密钥、本机路径和 AI 尾注。
+- **测试完整性**：弱化断言、新增跳过标记、把测试重命名移出发现范围、别名 sleep。
+- **配置锁**：只从 `<base>` 读取规则，PR 里改 `.no-slop-pr.yml` 直接失败。
+- **泄露**：扫描 diff、提交说明与草稿里的密钥、本机主目录路径和 AI 尾注。
+- **Diff 预算**：约束 `prod`/`test` 改动规模，跳过锁文件与纯重命名。
 
-### 2. `no-slop-pr verify` — 可选跨模型审查回执
+### 底层：`no-slop-pr verify`
+
+`verify` 是回执契约层。`review` 会自动生成并校验回执；其他审查者写的回执，仍可用 `verify` 校验：
 
 ```sh
 no-slop-pr verify --template > /tmp/review-receipt.json
 no-slop-pr verify --receipt /tmp/review-receipt.json
 ```
 
-- **绑定当前 `HEAD`**：校验仓库外的 `SHIP` JSON 回执与当前 commit SHA 严格一致。
-- **跨模型与时效校验**：检查作者与审查者分属不同模型家族、回执未过期且冷路径前提不超限。
-- **诚实边界**：默认串联运行 `check` 并核对自声明字段一致性，不声称提供密码学级独立审查证明。
+<details>
+<summary><code>review</code> 参数与审查者契约</summary>
+
+```text
+no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|custom]
+                  [--cmd "CMD"] [--model M] [--author-model M] [--timeout SEC]
+                  [--out PATH] [--print-prompt] [--skip-check] [--json]
+                  [--repo PATH] [--config PATH] [--profile oss-pr|internal-dev]
+```
+
+- `--head` 默认 `HEAD`，`--agent` 默认 `auto`，`--timeout` 默认 `180` 秒。
+- `--model` 指定审查模型（`custom` 时忽略）；`--author-model` 是写这次改动的模型。
+- `--out` 指定回执路径，落在工作树内的路径会被拒绝。不传 `--out` 时，回执写到仓库外的临时文件。
+
+**各审查者的调用方式。** diff 永远不进 argv。
+
+| `--agent` | 调用方式 |
+| --- | --- |
+| `claude` | `claude -p`，提示词走 stdin |
+| `codex` | `codex exec --sandbox read-only -`，提示词走 stdin |
+| `gemini` | `gemini -p` 加一句固定短指令，diff 走 stdin |
+| `custom` | `--cmd` 用 `shlex` 切分（从不经过 shell），提示词走 stdin |
+
+**审查者必须返回的内容。** 一个 JSON 对象，也接受包在 `json` 代码块里的写法：
+
+```json
+{
+  "verdict": "SHIP | FIX_FIRST | DROP",
+  "reviewer_model": "...",
+  "summary": "...",
+  "niche_preconditions": [],
+  "failure_mode_hits": [],
+  "findings": [{"file": "...", "reason": "...", "fix": "..."}],
+  "evidence_refs": []
+}
+```
+
+输出格式错误、为空或缺字段时，退出码为 `2`。
+
+**回执内容。** `review_source` 为 `"cli"`、`adapter`、当前实际 head 的 `head_sha`、UTC 时间 `checked_at`，以及 `verdict`（`FIX_FIRST` 存为 `FIX`）。
+
+**拒绝执行的情况。** `--head HEAD` 且已跟踪文件有未提交改动时直接拒绝。审查者改动了已跟踪文件，本次运行失败。超时会杀掉审查进程。
+
+</details>
 
 <details>
 <summary>完整规则细则（check 与 verify）</summary>
@@ -111,39 +182,51 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 - **Diff 预算与文件分类**：自动区分 `prod`、`test`、`doc` 与排除在预算外的 `meta` 文件（锁文件 `package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`uv.lock`、`cargo.lock`、`go.sum`、`poetry.lock`、`gemfile.lock`、`composer.lock`、`bun.lock`、`bun.lockb`，以及 `.github/workflows/*.yml` 和 `.yaml`）。纯 `R100` 重命名不计入预算；重命名加修改只检查改动行。内置两套配置：`oss-pr`（默认严格预算）和 `internal-dev`（不封顶行数，净增超过 `+400` 生产行或 `>10` 个生产文件时给出非阻塞 `SLICE_SUGGESTED` 提示）。
 - **明显测试弱化检测**：拦下直接删断言、把断言藏进新增 `if` 分支（如 `if False:`）、严格断言降级（`toBe` -> `not.toBeNull()` / `toBeDefined()`、`assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`、自比较）、删除含断言的测试文件、把测试文件重命名移出测试发现规则（`test_a.py` -> `disabled_a.py`），以及新增 `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`。
 - **测试里的脆弱 sleep**：标记 `time.sleep` / `time.Sleep`、经 AST 解析的 Python 别名导入（`import time as _t; _t.sleep(...)`、`from time/asyncio import sleep`）、非零 `asyncio.sleep`、单行 `new Promise(...setTimeout...)`、`page.waitForTimeout`、`std::thread::sleep`、`tokio::time::sleep` 和 `Thread.sleep`（支持 `--fake-timers` 及 `--head` 文件中的 fake timer 设置）。
-- **拆分密钥、本机路径与 AI 尾注扫描**：`block_secrets` 与 `block_local_paths` 两个开关独立配置（默认均为 `true`，继续兼容旧键 `block_secrets_and_paths`），覆盖 diff、提交说明与 `--draft` 草稿文件，检测常见密钥前缀与私钥头（`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`、`sk-*`、`AKIA*`/`ASIA*`、`xox[baprs]-` 及 PEM `PRIVATE KEY` 头）、本机主目录路径（`/Users/<user>/`、`/home/<user>/`、`C:\Users\<user>\`，放行 `/home/node/`、`/home/runner/`、`/home/vscode/`、`/home/app/` 容器目录）、AI `Co-Authored-By` / `Generated with` 尾注（放行 `dependabot[bot]` 与类似 `created by cursor drag` 的 UI 注释），并支持自定义 `extra_blocked_patterns`。
+- **拆分密钥、本机路径与 AI 尾注扫描**：`block_secrets` 与 `block_local_paths` 两个开关独立配置（默认均为 `true`，继续兼容旧键 `block_secrets_and_paths`），覆盖 diff、提交说明与 `--draft` 草稿文件，检测常见密钥前缀与私钥头（`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`、`sk-*`、`AKIA*`/`ASIA*`、`xox[baprs]-` 及 PEM `PRIVATE KEY` 头）、macOS、Linux 与 Windows 的本机主目录路径（放行 `/home/node/`、`/home/runner/`、`/home/vscode/`、`/home/app/` 容器目录）、AI `Co-Authored-By` / `Generated with` 尾注（放行 `dependabot[bot]` 与类似 `created by cursor drag` 的 UI 注释），并支持自定义 `extra_blocked_patterns`。
 - **历史提交区间审计**：传入 `--base <from> --head <to>` 即可直接检查历史提交区间；只要 `--head` 不等于字面量 `HEAD`，自动跳过脏工作树检查。
 
 **`no-slop-pr verify` 细则**
 
-- **回执结构与时效**：校验放在 git 仓库外部的精简 JSON 回执（7 个必填字段 + 3 个可选字段，去掉伪精确打分）：严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256）、`verdict == "SHIP"`、作者与审查者归属不同模型家族（剥离服务商路径、`us.`/`eu.`/`ap.`/`global.` 等 Bedrock 前缀、`[...]` 上下文标签和日期后缀，并将 `opus`/`sonnet`/`haiku`/`fable` 归一到 `claude`）、时效窗口（默认 `<= 6h`，拒绝超前超过 `5m` 的未来时间戳）、冷路径前提上限（`<= 1` 条，超出则需附带匹配 `repo` 的 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue）、非空 `evidence_refs`、回执未被 git 跟踪，并默认串联执行 `check`（除非显式传 `--skip-check`）。
+- **回执结构与时效**：校验放在 git 仓库外部的精简 JSON 回执（去掉伪精确打分）：严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256）、`verdict == "SHIP"`、作者与审查者归属不同模型家族（剥离服务商路径、`us.`/`eu.`/`ap.`/`global.` 等 Bedrock 前缀、`[...]` 上下文标签和日期后缀，并将 `opus`/`sonnet`/`haiku`/`fable` 归一到 `claude`）、时效窗口（默认 `<= 6h`，拒绝超前超过 `5m` 的未来时间戳）、冷路径前提上限（`<= 1` 条，超出则需附带匹配 `repo` 的 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue）、非空 `evidence_refs`、回执未被 git 跟踪，并默认串联执行 `check`（除非显式传 `--skip-check`）。
 - **自声明信任边界**：`author_model`、`reviewer_model` 与 `existing_issue_author` 属于自声明一致性核对，缺少密码学层面的独立审查或作者身份证明。`verify` 只确认当前 `HEAD` 对应一份格式合法的 `SHIP` 回执，拦不住审查者敷衍放行。
 
 </details>
 
+## 为什么不用其他工具？
+
+| 工具 | 定位与运行位置 | 检查重点 |
+| --- | --- | --- |
+| `peakoss/anti-slop` | 维护者侧 GitHub Action | PR 提交后拦截低信噪比 PR（体积、模板、元数据、贡献者历史） |
+| `duriantaco/skylos` | 本地 CLI 与 PR 闸门 | 多语言 AST 扫描器，检查死代码、被删或被跳过的测试、安全漏洞、幻觉依赖包与密钥 |
+| `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent 规范手册 / TS Oxlint 规则 | 过滤泛泛的 AI 界面与文案（`miqdadbadjuber`），或低信噪比 TS/JS AST 模式（`dmmulroy`） |
+| **`no-slop-pr`** | **提交者侧 Agent 审查 + pre-push 闸门** | 通过本机 `claude` / `codex` / `gemini` CLI 做判断审查，生成绑定 `HEAD` 的回执；零依赖（仅 Python 标准库）静态底线覆盖 diff 预算、测试弱化、别名 sleep、泄露检测与基准分支配置锁定 |
+
 ## 来源与真实自测
 
-这套规则总结自真实的开源 PR 提交实践与跨模型对抗审查。在一个常驻运行 Bot 仓库的历史提交上回放 `no-slop-pr check --base <prev> --head <commit>` 时，暴露出两个 v0.1.0 缺口，已在 v0.1.1 中修补：
+这套规则总结自真实的开源 PR 提交实践与跨模型对抗审查。在一个长期运行的私有服务仓库的历史提交上回放 `no-slop-pr check --base <prev> --head <commit>` 时，暴露出两个 v0.1.0 缺口，已在 v0.1.1 中修补：
 
 - **别名 sleep 绕过**：`import time as _t; _t.sleep(0.05)` 躲过了行级正则，v0.1.1 改为用标准库 `ast` 解析 Python 测试里的导入绑定。
 - **密钥与本机路径拆开控制**：单机私有仓的合法本机路径会误触单一开关，v0.1.1 将其拆为独立的 `block_secrets` 与 `block_local_paths`。
 
-## 细节与诚实边界
+## 已知局限
 
-大多数 anti-slop 工具暗示自己能全量兜底，却不写规则在哪里会失效。`no-slop-pr` 直接把 8 个已知静态盲区写进 `eval/cases.py` 当作预期 `PASS` 的用例，所有信任边界也摊在明面上。
+- 静态检查判断不了意图和必要性，所以才有 `review`。
+- 审查结果由审查模型自行声明，没有密码学证明。
+- 审查者也会出错：可能放过 slop，也可能误伤正常改动。
+- 模型家族检查依赖声明的模型 id（`--author-model` 与审查者返回的 `reviewer_model`）。
+- `check` 有已知的静态盲区，下面逐条列出，并保留为测试用例。
 
 <details>
-<summary>评测结果与已知盲区（坦诚清单）</summary>
+<summary>评测结果与已知盲区</summary>
 
-不做 100% 检出承诺：`eval/` 用例是伴随规则一起编写的回归与契约测试，无法等同于未见外部 PR 上的真实检出率基准。
+不做 100% 检出承诺。`eval/` 用例是合成的，伴随规则一起编写，用作回归与契约测试，不能当作未见外部 PR 上的真实检出率。
 
-| 套件 | 用例数 | 结果 |
+| 套件（`eval/`） | 用例数 | 结果 |
 | --- | --- | --- |
-| 单元测试（`tests/`，真实临时 git 仓库） | 34 | `34/34` 通过 |
-| 合成静态规则回归（`eval/`） | 11 | `11/11` 精确匹配错误码 |
-| 回执策略校验套件（`eval/`） | 6 | `6/6` 精确匹配错误码 |
-| 干净对照用例（`eval/`） | 8 | `8/8` 通过（`0` 误报） |
-| 明确已知漏检（`eval/`，预期 `PASS`） | 8 | `8/8` 已登记盲区 |
+| 合成静态规则回归 | 11 | `11/11` 精确匹配错误码 |
+| 回执策略校验套件 | 6 | `6/6` 精确匹配错误码 |
+| 干净对照用例 | 8 | `8/8` 通过（`0` 误报） |
+| 明确已知漏检（预期 `PASS`） | 8 | `8/8` 已登记盲区 |
 
 **公开保留在 `eval/cases.py` 里的 8 个已知静态盲区：**
 1. 在已有断言之前插入提前 `return`
@@ -161,8 +244,10 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 </details>
 
+## 配置与接入
+
 <details>
-<summary>配置项（.no-slop-pr.yml）</summary>
+<summary><code>.no-slop-pr.yml</code></summary>
 
 从 `<base>:.no-slop-pr.yml` 加载。内置精简且严格校验的 YAML 子集（顶层标量、两级分组映射、行内/块级字符串列表、布尔、`null`、数字、UTF-8 BOM、`#` 注释），遇到未知键、空标量值或不支持的 YAML 语法会立即报错。完整示例见 [.no-slop-pr.example.yml](.no-slop-pr.example.yml)。
 
@@ -197,23 +282,32 @@ verify:
 </details>
 
 <details>
-<summary>Pre-push 钩子与 GitHub Actions</summary>
+<summary>Pre-push 钩子</summary>
 
-**本地 pre-push 钩子：** 运行 `no-slop-pr init --hook`，或把 [hooks/pre-push.example](hooks/pre-push.example) 复制到 `.git/hooks/pre-push`。`init` 不带 `--force` 时绝不覆盖已有文件或失效符号链接。临时推 WIP 备份分支时可设置 `NO_SLOP_PR_SKIP=1` 跳过。
+运行 `no-slop-pr init --hook`，或把 [hooks/pre-push.example](hooks/pre-push.example) 复制到 `.git/hooks/pre-push`。`init` 不带 `--force` 时绝不覆盖已有文件或失效符号链接。`NO_SLOP_PR_SKIP=1` 只用于临时推 WIP 备份分支。
 
-**GitHub Actions（PR 检查）：**
+</details>
+
+<details>
+<summary>GitHub Actions</summary>
+
+在 PR 上运行零 Token 闸门的示例 job：
 
 ```yaml
-- uses: actions/checkout@v4
-  with:
-    fetch-depth: 0
-- uses: actions/setup-python@v5
-  with:
-    python-version: "3.12"
-- name: Run no-slop-pr check
-  run: |
-    pipx run --spec git+https://github.com/Ethan-Wang-dev/no-slop-pr.git \
-      no-slop-pr check --profile internal-dev --base origin/${{ github.base_ref }}
+jobs:
+  no-slop-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run no-slop-pr check
+        run: |
+          pipx run --spec git+https://github.com/Ethan-Wang-dev/no-slop-pr.git \
+            no-slop-pr check --profile internal-dev --base origin/${{ github.base_ref }}
 ```
 
 </details>
@@ -247,7 +341,9 @@ PYTHONPATH=src python3 eval/run_replay.py
 
 ## 路线图
 
-`v0.2` 计划：
+`v0.2.0` 已发布：`no-slop-pr review`，接入本机 Agent CLI 并生成绑定 `HEAD` 的回执。
+
+接下来：
 
 - JS/TS 别名 sleep 检测（补足当前单行 `setTimeout` 正则的局限）
 - 可复用的复合 GitHub Action，一行接入 PR 工作流

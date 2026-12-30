@@ -1,0 +1,55 @@
+name: Stats
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Shared with opt-in.yml so the two workflows never push at the same time.
+concurrency:
+  group: stats-files
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update-stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Refresh merged-PR stats
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/update_stats.py
+
+      - name: Commit and push changed stats
+        run: |
+          git add stats/*.json
+          if git diff --cached --quiet; then
+            echo "Stats unchanged; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(stats): refresh merged-PR badges"
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push attempt $attempt failed; rebasing on the latest branch." >&2
+            git pull --rebase origin "$GITHUB_REF_NAME"
+          done
+          echo "Could not push stats after 3 attempts." >&2
+          exit 1

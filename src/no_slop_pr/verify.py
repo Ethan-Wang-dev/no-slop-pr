@@ -11,13 +11,15 @@ from typing import Any
 
 from no_slop_pr.checks import CheckResult, Finding, GateResult, err, run_check
 from no_slop_pr.config import Config
-from no_slop_pr.git_ops import get_current_branch, get_head_sha, is_tracked_file
+from no_slop_pr.git_ops import is_tracked_file, resolve_head_ref
 
 VALID_VERDICTS = ("SHIP", "FIX", "DROP")
 REQUIRED_RECEIPT_FIELDS = frozenset(
     {"head_sha", "verdict", "author_model", "reviewer_model", "checked_at", "niche_preconditions", "evidence_refs"}
 )
-OPTIONAL_RECEIPT_FIELDS = frozenset({"existing_issue_url", "existing_issue_author", "repo"})
+OPTIONAL_RECEIPT_FIELDS = frozenset(
+    {"existing_issue_url", "existing_issue_author", "repo", "review_source", "adapter", "summary", "failure_mode_hits", "findings"}
+)
 ALLOWED_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS | OPTIONAL_RECEIPT_FIELDS
 
 _HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
@@ -138,6 +140,7 @@ def verify_receipt(
     config: Config,
     *,
     base_ref: str | None = None,
+    head_ref: str | None = None,
     draft_paths: list[str] | None = None,
     pr_author: str | None = None,
     fake_timers: bool = False,
@@ -148,7 +151,7 @@ def verify_receipt(
 ) -> VerifyResult:
     """Verify an independent-review receipt against live HEAD and objective checks."""
     now = now_override or datetime.datetime.now(datetime.timezone.utc)
-    live_head, branch = get_head_sha(repo_root), get_current_branch(repo_root)
+    live_head, branch = resolve_head_ref(repo_root, head_ref)
     findings: list[Finding] = []
     res = VerifyResult(config.profile, branch, live_head, findings, receipt_path)
 
@@ -237,7 +240,7 @@ def verify_receipt(
 
     if not skip_check:
         chk = run_check(
-            repo_root, config, base_ref=base_ref, draft_paths=draft_paths,
+            repo_root, config, base_ref=base_ref, head_ref=head_ref, draft_paths=draft_paths,
             fake_timers=fake_timers, allow_dirty=allow_dirty, explicit_config=explicit_config,
         )
         res.check_result = chk

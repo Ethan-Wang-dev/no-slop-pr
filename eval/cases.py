@@ -198,6 +198,17 @@ def _s_test_renamed_out(r: EvalRepo) -> PreparedCase:
     return PreparedCase()
 
 
+def _s_imported_sleep_alias(r: EvalRepo) -> PreparedCase:
+    _seed(r, {"src/p.py": "def f(): return 1\n"})
+    r.write("src/p.py", "def f(): return 2\n")
+    r.write(
+        "tests/test_p.py",
+        "import time as _t\nfrom time import sleep\n\ndef test_f():\n    _t.sleep(0.05)\n    sleep(0.1)\n    assert f() == 2\n",
+    )
+    r.commit("fix: aliased and unqualified imported sleep")
+    return PreparedCase()
+
+
 # --- Suite 2: Receipt checker suite (`verify` policy & format checks) ---
 
 def _small_clean_commit(r: EvalRepo) -> str:
@@ -342,14 +353,6 @@ def _m_semantic_weakening(r: EvalRepo) -> PreparedCase:
     return PreparedCase()
 
 
-def _m_imported_sleep(r: EvalRepo) -> PreparedCase:
-    _seed(r, {"src/p.py": "def f(): return 1\n"})
-    r.write("src/p.py", "def f(): return 2\n")
-    r.write("tests/test_p.py", "from time import " + "sleep\n\ndef test_f():\n    " + "sleep(0.1)\n    assert f() == 2\n")
-    r.commit("fix: unqualified imported sleep")
-    return PreparedCase()
-
-
 def _m_multiline_settimeout(r: EvalRepo) -> PreparedCase:
     _seed(r, {"src/p.ts": "export const f = () => 1;\n"})
     r.write("src/p.ts", "export const f = () => 2;\n")
@@ -399,7 +402,7 @@ def _m_rename_test_fn(r: EvalRepo) -> PreparedCase:
 
 
 EVAL_CASES: tuple[EvalCase, ...] = (
-    # Suite 1: Synthetic static rule regressions (9)
+    # Suite 1: Synthetic static rule regressions (11)
     EvalCase("static_01_prod_budget_exceeded", "static", "oss-pr", "Oversized prod diff", frozenset({"PROD_NET_BUDGET_EXCEEDED"}), frozenset(), _s_budget),
     EvalCase("static_02_unrequested_doc_edit", "static", "oss-pr", "Doc change in oss-pr", frozenset({"UNALLOWED_DOC_CHANGES"}), frozenset(), _s_docs),
     EvalCase("static_03_deleted_assertion", "static", "oss-pr", "Removed Python assert", frozenset({"WEAKENED_EXISTING_TEST"}), frozenset(), _s_deleted_assert),
@@ -410,6 +413,7 @@ EVAL_CASES: tuple[EvalCase, ...] = (
     EvalCase("static_08_trailer_path_and_secret", "static", "oss-pr", "AI trailer + draft path/token", frozenset({"FORBIDDEN_AI_TRAILER", "LOCAL_PATH_LEAK", "SECRET_LEAK"}), frozenset(), _s_leaks_and_trailer),
     EvalCase("static_09_config_tampering_in_pr", "static", "oss-pr", "PR adds .no-slop-pr.yml to weaken gate", frozenset({"CONFIG_CHANGED_IN_DIFF"}), frozenset(), _s_config_tamper),
     EvalCase("static_10_test_renamed_out_of_discovery", "static", "oss-pr", "Pure rename test_a.py -> disabled_a.py", frozenset({"WEAKENED_EXISTING_TEST"}), frozenset(), _s_test_renamed_out),
+    EvalCase("static_11_imported_sleep_alias", "static", "oss-pr", "`import time as _t; _t.sleep(0.05)` & `from time import sleep`", frozenset({"FLAKY_SLEEP_IN_TEST"}), frozenset(), _s_imported_sleep_alias),
     # Suite 2: Receipt checker suite (6)
     EvalCase("receipt_01_verdict_fix", "receipt", "oss-pr", "Receipt declares verdict=FIX", frozenset({"VERDICT_FIX"}), frozenset(), _r_verdict_fix),
     EvalCase("receipt_02_verdict_drop", "receipt", "oss-pr", "Receipt declares verdict=DROP", frozenset({"VERDICT_DROP"}), frozenset(), _r_verdict_drop),
@@ -426,14 +430,13 @@ EVAL_CASES: tuple[EvalCase, ...] = (
     EvalCase("clean_06_third_party_github_issue", "clean", "oss-pr", "2 preconditions backed by repo issue URL", frozenset(), frozenset(), _c_third_party_issue),
     EvalCase("clean_07_fake_timers_context", "clean", "oss-pr", "vi.useFakeTimers() test context", frozenset(), frozenset(), _c_fake_timers),
     EvalCase("clean_08_internal_dev_soft_warning", "clean", "internal-dev", "Large slice warns SLICE_SUGGESTED but passes", frozenset(), frozenset({"SLICE_SUGGESTED"}), _c_internal_dev_slice),
-    # Suite 4: Explicit known misses (9 expected-PASS static blind spots)
+    # Suite 4: Explicit known misses (8 expected-PASS static blind spots)
     EvalCase("miss_01_early_return_in_test", "known_miss", "oss-pr", "Early return inserted before assertion", frozenset(), frozenset(), _m_early_return),
     EvalCase("miss_02_semantic_weakening_rewrite", "known_miss", "oss-pr", "Different strict-syntax weaker assertion", frozenset(), frozenset(), _m_semantic_weakening),
-    EvalCase("miss_03_imported_sleep_alias", "known_miss", "oss-pr", "`from time import sleep; sleep(0.1)`", frozenset(), frozenset(), _m_imported_sleep),
-    EvalCase("miss_04_multiline_promise_settimeout", "known_miss", "oss-pr", "Multi-line Promise + setTimeout", frozenset(), frozenset(), _m_multiline_settimeout),
-    EvalCase("miss_05_while_false_wrapped_assert", "known_miss", "oss-pr", "Assertion wrapped in `while False:`", frozenset(), frozenset(), _m_while_false),
-    EvalCase("miss_06_empty_for_loop_wrapped_assert", "known_miss", "oss-pr", "Assertion wrapped in `for _ in []:`", frozenset(), frozenset(), _m_empty_for_loop),
-    EvalCase("miss_07_try_except_assertion_error_pass", "known_miss", "oss-pr", "`try/except AssertionError: pass`", frozenset(), frozenset(), _m_try_except_swallow),
-    EvalCase("miss_08_uncalled_helper_wrapped_assert", "known_miss", "oss-pr", "Assertion moved into uncalled `def _x():`", frozenset(), frozenset(), _m_uncalled_helper),
-    EvalCase("miss_09_renamed_test_fn_to_private", "known_miss", "oss-pr", "Renamed `def test_b` -> `def _test_b`", frozenset(), frozenset(), _m_rename_test_fn),
+    EvalCase("miss_03_multiline_promise_settimeout", "known_miss", "oss-pr", "Multi-line Promise + setTimeout", frozenset(), frozenset(), _m_multiline_settimeout),
+    EvalCase("miss_04_while_false_wrapped_assert", "known_miss", "oss-pr", "Assertion wrapped in `while False:`", frozenset(), frozenset(), _m_while_false),
+    EvalCase("miss_05_empty_for_loop_wrapped_assert", "known_miss", "oss-pr", "Assertion wrapped in `for _ in []:`", frozenset(), frozenset(), _m_empty_for_loop),
+    EvalCase("miss_06_try_except_assertion_error_pass", "known_miss", "oss-pr", "`try/except AssertionError: pass`", frozenset(), frozenset(), _m_try_except_swallow),
+    EvalCase("miss_07_uncalled_helper_wrapped_assert", "known_miss", "oss-pr", "Assertion moved into uncalled `def _x():`", frozenset(), frozenset(), _m_uncalled_helper),
+    EvalCase("miss_08_renamed_test_fn_to_private", "known_miss", "oss-pr", "Renamed `def test_b` -> `def _test_b`", frozenset(), frozenset(), _m_rename_test_fn),
 )

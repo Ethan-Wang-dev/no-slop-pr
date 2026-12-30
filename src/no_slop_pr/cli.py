@@ -86,7 +86,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    _add_common_flags(sub.add_parser("check", help="Run objective diff, commit, and draft checks"))
+    cp = sub.add_parser("check", help="Run objective diff, commit, and draft checks")
+    _add_common_flags(cp)
+    cp.add_argument("--head", default=None, help="Head git ref to inspect (default: HEAD)")
 
     vp = sub.add_parser("verify", help="Verify an independent review receipt + live HEAD + checks")
     vp.add_argument("--receipt", default=None, help="Path to review receipt JSON (stored outside git)")
@@ -154,7 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         common = dict(base_ref=base_ref, draft_paths=args.draft, fake_timers=args.fake_timers, allow_dirty=args.allow_dirty, explicit_config=explicit_cfg)
 
         res: CheckResult | VerifyResult = (
-            run_check(repo_root, cfg, **common)
+            run_check(repo_root, cfg, head_ref=args.head, **common)
             if args.command == "check"
             else verify_receipt(repo_root, args.receipt, cfg, pr_author=args.author, skip_check=args.skip_check, **common)
         )

@@ -30,6 +30,26 @@ class TestConfig(unittest.TestCase):
         self.assertFalse(dev.budget.require_prod_files)
         self.assertEqual(dev.budget.warn_prod_net_lines, 400)
         self.assertEqual(dev.budget.warn_prod_files, 10)
+        self.assertTrue(oss.checks.block_secrets and oss.checks.block_local_paths)
+        self.assertTrue(dev.checks.block_secrets and dev.checks.block_local_paths)
+
+    def test_split_secret_and_local_path_toggles_and_legacy_compat(self) -> None:
+        split = build_config(parse_minimal_yaml("checks:\n  block_secrets: true\n  block_local_paths: false\n"))
+        self.assertTrue(split.checks.block_secrets)
+        self.assertFalse(split.checks.block_local_paths)
+
+        legacy_off = build_config(parse_minimal_yaml("checks:\n  block_secrets_and_paths: false\n"))
+        self.assertFalse(legacy_off.checks.block_secrets)
+        self.assertFalse(legacy_off.checks.block_local_paths)
+
+        legacy_override = build_config(
+            parse_minimal_yaml("checks:\n  block_secrets_and_paths: true\n  block_local_paths: false\n")
+        )
+        self.assertTrue(legacy_override.checks.block_secrets)
+        self.assertFalse(legacy_override.checks.block_local_paths)
+
+        with self.assertRaises(ConfigError):
+            build_config(parse_minimal_yaml("checks:\n  block_secrets_and_paths: 'yes'\n"))
 
     def test_render_config_yaml_and_example_roundtrip(self) -> None:
         for prof in ("oss-pr", "internal-dev"):

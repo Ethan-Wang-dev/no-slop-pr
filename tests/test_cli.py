@@ -94,8 +94,24 @@ class TestCLI(unittest.TestCase):
             drop_rcpt = repo.write_receipt(make_receipt(sha, verdict="DROP", checked_at=fresh), "drop.json")
             self.assertEqual(_run_cli(["verify", "--repo", repo.root, "--receipt", drop_rcpt, "--json"])[0], 1)
 
-            # Bad base ref -> exit 2
+            # Bad base or head ref -> exit 2 (clean stderr, no traceback)
             self.assertEqual(_run_cli(["check", "--repo", repo.root, "--base", "no-such-ref"])[0], 2)
+            for bad_head in ("no-such-head", "", "--bad-flag"):
+                code_bh, _, err_bh = _run_cli(["check", "--repo", repo.root, f"--head={bad_head}"])
+                self.assertEqual(code_bh, 2)
+                self.assertIn("Head ref not found", err_bh)
+                self.assertNotIn("Traceback", err_bh)
+
+            # Historical --head succeeds even when worktree is dirty
+            base_sha = repo.git("rev-parse", "main")
+            repo.write("src/app.py", "def f(): return 999\n")  # dirty worktree
+            code_hist, out_hist, err_hist = _run_cli(
+                ["check", "--repo", repo.root, "--base", base_sha, "--head", sha, "--json"]
+            )
+            self.assertEqual(code_hist, 0, err_hist)
+            payload = json.loads(out_hist)
+            self.assertEqual(payload["verdict"], "PASS")
+            self.assertEqual(payload["head_sha"], sha)
 
         with tempfile.TemporaryDirectory() as non_git:
             self.assertEqual(_run_cli(["check", "--repo", non_git])[0], 2)

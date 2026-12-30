@@ -33,7 +33,8 @@ class BudgetConfig:
 class ChecksConfig:
     block_weakened_tests: bool = True
     block_flaky_sleep_in_tests: bool = True
-    block_secrets_and_paths: bool = True
+    block_secrets: bool = True
+    block_local_paths: bool = True
     block_ai_trailers: bool = True
     extra_blocked_patterns: tuple[str, ...] = ()
     ignore_paths: tuple[str, ...] = ()
@@ -56,7 +57,11 @@ class Config:
 
 
 _SECTION_TYPES: dict[str, type] = {"budget": BudgetConfig, "checks": ChecksConfig, "verify": VerifyConfig}
-_SECTION_KEYS = {sec: frozenset(f.name for f in fields(cls)) for sec, cls in _SECTION_TYPES.items()}
+_LEGACY_SECTION_KEYS: dict[str, frozenset[str]] = {"checks": frozenset({"block_secrets_and_paths"})}
+_SECTION_KEYS = {
+    sec: frozenset(f.name for f in fields(cls)) | _LEGACY_SECTION_KEYS.get(sec, frozenset())
+    for sec, cls in _SECTION_TYPES.items()
+}
 _LIST_KEYS = frozenset({"extra_blocked_patterns", "ignore_paths"})
 _TOP_KEYS = frozenset({"profile", *_SECTION_TYPES})
 
@@ -295,7 +300,11 @@ def build_config(raw: dict[str, Any], profile_override: str | None = None, sourc
 
     merged: dict[str, Any] = {}
     for sec, cls in _SECTION_TYPES.items():
-        sec_raw, sec_base = raw.get(sec) or {}, getattr(base, sec)
+        sec_raw, sec_base = dict(raw.get(sec) or {}), getattr(base, sec)
+        if sec == "checks" and "block_secrets_and_paths" in sec_raw:
+            legacy = _coerce_field("checks.block_secrets_and_paths", "bool", sec_raw.pop("block_secrets_and_paths"))
+            sec_raw.setdefault("block_secrets", legacy)
+            sec_raw.setdefault("block_local_paths", legacy)
         merged[sec] = cls(
             **{
                 f.name: _coerce_field(f"{sec}.{f.name}", str(f.type), sec_raw[f.name])

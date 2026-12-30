@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 import fnmatch
@@ -13,12 +14,11 @@ from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, Config, ConfigError
 from no_slop_pr.git_ops import (
     detect_base_ref,
     get_commit_messages,
-    get_current_branch,
     get_dirty_tracked_files,
-    get_head_sha,
     get_numstat,
     get_unified_diff,
     read_file_at_ref,
+    resolve_head_ref,
 )
 
 # ---------------------------------------------------------------------------
@@ -348,10 +348,101 @@ def _norm_indented(text: str) -> str:
     return text[:ind] + " ".join(text[ind:].split())
 
 
-def _file_uses_fake_timers(repo_root: str, file_diff: FileDiff) -> bool:
-    content = read_file_at_ref(repo_root, "HEAD", file_diff.path) or ""
+def _file_uses_fake_timers(file_diff: FileDiff, content: str) -> bool:
     lines = content.splitlines() if content else [dl.text for h in file_diff.hunks for dl in h.added]
     return any(not _is_comment(ln) and _FAKE_TIMER_RE.search(ln) for ln in lines)
+
+
+def _is_zero_sleep_arg(call: ast.Call) -> bool:
+    if len(call.args) == 1 and not call.keywords:
+        arg = call.args[0]
+    elif not call.args and len(call.keywords) == 1 and call.keywords[0].arg == "delay":
+        arg = call.keywords[0].value
+    else:
+        return False
+    return isinstance(arg, ast.Constant) and not isinstance(arg.value, bool) and isinstance(arg.value, (int, float)) and arg.value == 0
+
+
+def _scan_py_stmts_bindings(stmts: list[ast.stmt], scope: dict[str, str]) -> None:
+    """Collect `time`/`asyncio` sleep imports in the current lexical scope."""
+    for stmt in stmts:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                name = alias.asname or alias.name.split(".", 1)[0]
+                if alias.name == "time":
+                    scope[name] = "time_mod"
+                elif alias.name in ("asyncio", "asyncio.tasks"):
+                    scope[name] = "asyncio_mod"
+        elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module in ("time", "asyncio", "asyncio.tasks"):
+            kind = "time_sleep" if stmt.module == "time" else "asyncio_sleep"
+            for alias in stmt.names:
+                if alias.name in ("sleep", "*"):
+                    scope[alias.asname or "sleep"] = kind
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if stmt.name in scope:
+                scope[stmt.name] = "other"
+        else:
+            for attr in ("body", "orelse", "finalbody"):
+                sub = getattr(stmt, attr, None)
+                if isinstance(sub, list) and sub and isinstance(sub[0], ast.stmt):
+                    _scan_py_stmts_bindings(sub, scope)
+            for handler in getattr(stmt, "handlers", ()):
+                _scan_py_stmts_bindings(handler.body, scope)
+            for case in getattr(stmt, "cases", ()):
+                _scan_py_stmts_bindings(case.body, scope)
+
+
+def _arg_names(args: ast.arguments) -> list[str]:
+    names = [a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
+    if args.vararg:
+        names.append(args.vararg.arg)
+    if args.kwarg:
+        names.append(args.kwarg.arg)
+    return names
+
+
+def _walk_py_sleeps(node: ast.AST, scope: dict[str, str], added_lines: dict[int, str], hits: list[tuple[int, str, str]]) -> None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        outer = (
+            (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords))
+            if isinstance(node, ast.ClassDef)
+            else (*(getattr(node, "decorator_list", ())), *node.args.defaults, *(d for d in node.args.kw_defaults if d is not None))
+        )
+        for expr in outer:
+            _walk_py_sleeps(expr, scope, added_lines, hits)
+        child_scope = dict(scope)
+        if not isinstance(node, ast.ClassDef):
+            for name in _arg_names(node.args):
+                if name in child_scope:
+                    child_scope[name] = "other"
+        if isinstance(node.body, list):
+            _scan_py_stmts_bindings(node.body, child_scope)
+            for stmt in node.body:
+                _walk_py_sleeps(stmt, child_scope, added_lines, hits)
+        else:
+            _walk_py_sleeps(node.body, child_scope, added_lines, hits)
+        return
+
+    if isinstance(node, ast.Call):
+        end_ln = getattr(node, "end_lineno", None) or node.lineno
+        hit_ln = node.lineno if node.lineno in added_lines else next((ln for ln in range(node.lineno, end_ln + 1) if ln in added_lines), None)
+        if hit_ln is not None:
+            kind: str | None = None
+            if isinstance(node.func, ast.Name):
+                cand = scope.get(node.func.id)
+                if cand in ("time_sleep", "asyncio_sleep"):
+                    kind = cand
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "sleep" and isinstance(node.func.value, ast.Name):
+                cand = scope.get(node.func.value.id)
+                if cand in ("time_mod", "asyncio_mod"):
+                    kind = cand
+            if kind in ("time_mod", "time_sleep"):
+                hits.append((hit_ln, "blocking sleep", added_lines[hit_ln]))
+            elif kind in ("asyncio_mod", "asyncio_sleep") and not _is_zero_sleep_arg(node):
+                hits.append((hit_ln, "asyncio.sleep", added_lines[hit_ln]))
+
+    for child in ast.iter_child_nodes(node):
+        _walk_py_sleeps(child, scope, added_lines, hits)
 
 
 def _check_weakened_tests(file_diff: FileDiff, findings: list[Finding]) -> None:
@@ -419,9 +510,36 @@ def _check_weakened_tests(file_diff: FileDiff, findings: list[Finding]) -> None:
             err(findings, "WEAKENED_EXISTING_TEST", f"Replaced strict assertion with weaker check: {s.text.strip()[:90]}", file_diff.path, s.line_no)
 
 
-def _check_flaky_sleeps(repo_root: str, file_diff: FileDiff, fake_timers: bool, findings: list[Finding]) -> None:
-    if fake_timers or _file_uses_fake_timers(repo_root, file_diff):
+def _check_flaky_sleeps(
+    repo_root: str,
+    file_diff: FileDiff,
+    fake_timers: bool,
+    findings: list[Finding],
+    *,
+    head_ref: str = "HEAD",
+) -> None:
+    content = read_file_at_ref(repo_root, head_ref, file_diff.path) or ""
+    if fake_timers or _file_uses_fake_timers(file_diff, content):
         return
+    if file_diff.path.lower().endswith(".py") and content:
+        try:
+            tree = ast.parse(content)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            added_lines = {dl.line_no: dl.text for h in file_diff.hunks for dl in h.added}
+            if not added_lines:
+                return
+            mod_scope = {"time": "time_mod", "asyncio": "asyncio_mod"}
+            _scan_py_stmts_bindings(tree.body, mod_scope)
+            hits: list[tuple[int, str, str]] = []
+            _walk_py_sleeps(tree, mod_scope, added_lines, hits)
+            seen: set[int] = set()
+            for line_no, desc, text in sorted(hits, key=lambda x: x[0]):
+                if line_no not in seen:
+                    seen.add(line_no)
+                    err(findings, "FLAKY_SLEEP_IN_TEST", f"Flaky {desc} in added test line: {text.strip()[:90]}", file_diff.path, line_no)
+            return
     for hunk in file_diff.hunks:
         for dl in hunk.added:
             if _is_comment(dl.text):
@@ -433,11 +551,12 @@ def _check_flaky_sleeps(repo_root: str, file_diff: FileDiff, fake_timers: bool, 
 
 
 def _scan_text(text: str, source: str, line_no: int | None, config: Config, extra: list[tuple[re.Pattern[str], str]], findings: list[Finding]) -> None:
-    if config.checks.block_secrets_and_paths:
+    if config.checks.block_local_paths:
         for pat, desc in _LOCAL_PATH_PATTERNS:
             if pat.search(text):
                 err(findings, "LOCAL_PATH_LEAK", f"Found {desc} in {source}", source, line_no)
                 break
+    if config.checks.block_secrets:
         for pat, desc in _SECRET_PATTERNS:
             if pat.search(text):
                 err(findings, "SECRET_LEAK", f"Potential {desc} detected in {source}", source, line_no)
@@ -457,7 +576,10 @@ def _check_budgets(metrics: DiffMetrics, config: Config, findings: list[Finding]
     if metrics.binary_files:
         err(findings, "BINARY_FILES_IN_DIFF", f"Unexpected binary file(s): {', '.join(metrics.binary_files[:5])}", metrics.binary_files[0])
     if not metrics.prod_files:
-        (err if b.require_prod_files else warn)(findings, "ZERO_PROD_FILES", "Diff touches 0 production files")
+        if b.require_prod_files:
+            err(findings, "ZERO_PROD_FILES", "Diff touches 0 production files")
+        elif not (b.allow_doc_changes and metrics.doc_files and not metrics.test_files and not metrics.binary_files):
+            warn(findings, "ZERO_PROD_FILES", "Diff touches 0 production files")
 
     for code, label, actual, limit in (
         ("PROD_NET_BUDGET_EXCEEDED", "Production net lines", metrics.prod_net, b.max_prod_net_lines),
@@ -495,6 +617,7 @@ def run_check(
     config: Config,
     *,
     base_ref: str | None = None,
+    head_ref: str | None = None,
     draft_paths: list[str] | None = None,
     fake_timers: bool = False,
     allow_dirty: bool = False,
@@ -502,16 +625,17 @@ def run_check(
 ) -> CheckResult:
     """Run all objective `no-slop-pr check` rules against a git repository."""
     resolved_base = detect_base_ref(repo_root, base_ref)
-    head_sha, branch = get_head_sha(repo_root), get_current_branch(repo_root)
+    head_sha, branch = resolve_head_ref(repo_root, head_ref)
+    auditing_live_head = head_ref is None or head_ref.strip() == "HEAD"
     findings: list[Finding] = []
     metrics = DiffMetrics()
 
-    if not allow_dirty:
+    if auditing_live_head and not allow_dirty:
         dirty = get_dirty_tracked_files(repo_root)
         if dirty:
             err(findings, "DIRTY_TRACKED_WORKTREE", f"Commit or clean {len(dirty)} dirty tracked file(s): {', '.join(dirty[:4])}", dirty[0])
 
-    for st in get_numstat(repo_root, resolved_base):
+    for st in get_numstat(repo_root, resolved_base, head_sha):
         if st.path == DEFAULT_CONFIG_FILENAME or st.old_path == DEFAULT_CONFIG_FILENAME:
             (warn if explicit_config else err)(
                 findings,
@@ -542,19 +666,19 @@ def run_check(
     _check_budgets(metrics, config, findings)
 
     extra = [(re.compile(p), p) for p in config.checks.extra_blocked_patterns]
-    for fd in parse_unified_diff(get_unified_diff(repo_root, resolved_base)):
+    for fd in parse_unified_diff(get_unified_diff(repo_root, resolved_base, head_sha)):
         if _is_ignored(fd.path, config.checks.ignore_paths):
             continue
         if classify_file(fd.path) == "test":
             if config.checks.block_weakened_tests:
                 _check_weakened_tests(fd, findings)
             if config.checks.block_flaky_sleep_in_tests:
-                _check_flaky_sleeps(repo_root, fd, fake_timers, findings)
+                _check_flaky_sleeps(repo_root, fd, fake_timers, findings, head_ref=head_sha)
         for hunk in fd.hunks:
             for dl in hunk.added:
                 _scan_text(dl.text, fd.path, dl.line_no, config, extra, findings)
 
-    for sha, msg in get_commit_messages(repo_root, resolved_base):
+    for sha, msg in get_commit_messages(repo_root, resolved_base, head_sha):
         for idx, line in enumerate(msg.splitlines(), start=1):
             _scan_text(line, f"commit:{sha[:8]}", idx, config, extra, findings)
 

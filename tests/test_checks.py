@@ -9,6 +9,7 @@ from tests.helpers import TempGitRepo
 
 from no_slop_pr.checks import classify_file, run_check
 from no_slop_pr.config import build_config, load_config, parse_minimal_yaml, profile_defaults
+from no_slop_pr.git_ops import GitError
 
 # Synthetic test payloads built via concatenation so this file itself stays clean under self-checks.
 SYNTH_LOCAL_MAC = "/Users" + "/devuser/workspace/project/app.py"
@@ -194,6 +195,35 @@ class TestBudgetsAndWarnings(unittest.TestCase):
             dirty_res = run_check(repo.root, profile_defaults("internal-dev"))
             self.assertIn("DIRTY_TRACKED_WORKTREE", _err_codes(dirty_res))
 
+    def test_doc_only_diff_suppresses_zero_prod_warning_when_allowed(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/a.py", "x = 1\n")
+            repo.write("README.md", "# Title\n")
+            repo.commit("chore: base")
+            repo.checkout_new("docs/update")
+            repo.write("README.md", "# Title\nUpdated usage.\n")
+            repo.commit("docs: update readme")
+
+            dev_res = run_check(repo.root, profile_defaults("internal-dev"))
+            self.assertTrue(dev_res.passed, dev_res.findings)
+            self.assertNotIn("ZERO_PROD_FILES", _warn_codes(dev_res))
+
+            oss_res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertFalse(oss_res.passed)
+            self.assertTrue({"ZERO_PROD_FILES", "UNALLOWED_DOC_CHANGES"}.issubset(_err_codes(oss_res)))
+
+        # Non-doc zero-prod diffs (test-only) still emit ZERO_PROD_FILES warning under internal-dev
+        with TempGitRepo() as repo:
+            repo.write("src/a.py", "x = 1\n")
+            repo.commit("chore: base")
+            repo.checkout_new("test/only")
+            repo.write("tests/test_a.py", "def test_a():\n    assert 1 == 1\n")
+            repo.commit("test: add test without prod change")
+
+            res = run_check(repo.root, profile_defaults("internal-dev"))
+            self.assertTrue(res.passed, res.findings)
+            self.assertIn("ZERO_PROD_FILES", _warn_codes(res))
+
 
 class TestWeakenedTestsAndDiffSpoofing(unittest.TestCase):
     def _setup(self, repo: TempGitRepo, test_path: str, test_body: str) -> None:
@@ -377,6 +407,93 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             cfg = build_config(parse_minimal_yaml("profile: oss-pr\nchecks:\n  extra_blocked_patterns: ['NEBULA_KEY']\n"))
             res = run_check(repo.root, cfg, draft_paths=[draft])
             self.assertTrue({"LOCAL_PATH_LEAK", "SECRET_LEAK", "FORBIDDEN_AI_TRAILER", "BLOCKED_PATTERN_MATCH"}.issubset(_err_codes(res)))
+
+    def test_aliased_and_bare_python_sleeps(self) -> None:
+        positive_cases = [
+            ("module_alias", "import time as _t\ndef test_x():\n    _t.sleep(0.05)\n"),
+            ("bare_time_sleep", "from time import sleep\ndef test_x():\n    sleep(1)\n"),
+            ("aliased_time_sleep", "from time import sleep as pause\ndef test_x():\n    pause(0.2)\n"),
+            ("aliased_asyncio_sleep", "from asyncio import sleep as a_sleep\nasync def test_x():\n    await a_sleep(1)\n"),
+            ("module_asyncio_alias", "import asyncio as aio\nasync def test_x():\n    await aio.sleep(0.5)\n"),
+            ("local_import_alias", "def test_x():\n    import time as _t\n    _t.sleep(0.05)\n"),
+        ]
+        for label, body in positive_cases:
+            with self.subTest(case=label), TempGitRepo() as repo:
+                self._seed(repo)
+                repo.write("tests/test_alias.py", body)
+                repo.commit(f"test: {label}")
+                res = run_check(repo.root, profile_defaults("oss-pr"))
+                self.assertIn("FLAKY_SLEEP_IN_TEST", _err_codes(res))
+
+        negative_cases = [
+            ("aliased_async_zero_yield", "from asyncio import sleep as s\nasync def test_x():\n    await s(0)\n    await s(0.0)\n"),
+            ("module_async_zero_yield", "import asyncio as aio\nasync def test_x():\n    await aio.sleep(0)\n"),
+            ("commented_imports", "# from time import sleep\n# import time as _t\ndef test_x():\n    sleep(1)\n    _t.sleep(1)\n"),
+            ("method_on_unrelated_obj", "from time import sleep\ndef test_x(worker):\n    worker.sleep(1)\n"),
+            ("local_shadow_def", "from time import sleep\ndef test_x():\n    def sleep(n): return n\n    sleep(1)\n"),
+            ("fake_timer_exempt", "from freezegun import freeze_time\nimport time as _t\n@freeze_time('2026-01-01')\ndef test_x():\n    _t.sleep(0.05)\n"),
+        ]
+        for label, body in negative_cases:
+            with self.subTest(case=label), TempGitRepo() as repo:
+                self._seed(repo)
+                repo.write("tests/test_clean.py", body)
+                repo.commit(f"test: {label}")
+                res = run_check(repo.root, profile_defaults("oss-pr"))
+                self.assertTrue(res.passed, res.findings)
+
+    def test_split_block_secrets_and_block_local_paths(self) -> None:
+        with TempGitRepo() as repo:
+            self._seed(repo)
+            repo.write("src/w.py", f"P = '{SYNTH_LOCAL_MAC}'\nT = '{SYNTH_GH_TOKEN}'\n")
+            repo.commit("fix: local path and token")
+
+            allow_paths_cfg = build_config(
+                parse_minimal_yaml("profile: internal-dev\nchecks:\n  block_secrets: true\n  block_local_paths: false\n")
+            )
+            res = run_check(repo.root, allow_paths_cfg)
+            self.assertIn("SECRET_LEAK", _err_codes(res))
+            self.assertNotIn("LOCAL_PATH_LEAK", _err_codes(res))
+
+            # Local path alone passes when block_local_paths: false
+            repo.write("src/w.py", f"P = '{SYNTH_LOCAL_MAC}'\n")
+            repo.commit("fix: remove token keep local path")
+            res_path_only = run_check(repo.root, allow_paths_cfg)
+            self.assertTrue(res_path_only.passed, res_path_only.findings)
+
+    def test_head_ref_audits_historical_commit_even_with_dirty_worktree(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/w.py", "def run(): return 1\n")
+            base_sha = repo.commit("chore: base")
+            repo.checkout_new("feat/history")
+
+            repo.write("src/w.py", "def run(): return 2\n")
+            repo.write("tests/test_w.py", "import time as _t\ndef test_w():\n    _t.sleep(0.05)\n    assert run() == 2\n")
+            bad_sha = repo.commit("fix: add aliased sleep")
+
+            repo.write("tests/test_w.py", "def test_w():\n    assert run() == 2\n")
+            clean_sha = repo.commit("fix: remove sleep")
+
+            # Make working tree dirty on tracked file
+            repo.write("src/w.py", "def run(): return 999\n")
+
+            # Historical bad commit is caught cleanly without DIRTY_TRACKED_WORKTREE
+            bad_res = run_check(repo.root, profile_defaults("oss-pr"), base_ref=base_sha, head_ref=bad_sha)
+            self.assertEqual(bad_res.head_sha, bad_sha)
+            self.assertIn("FLAKY_SLEEP_IN_TEST", _err_codes(bad_res))
+            self.assertNotIn("DIRTY_TRACKED_WORKTREE", _err_codes(bad_res))
+
+            # Historical clean commit passes without DIRTY_TRACKED_WORKTREE
+            clean_res = run_check(repo.root, profile_defaults("oss-pr"), base_ref=base_sha, head_ref=clean_sha)
+            self.assertEqual(clean_res.head_sha, clean_sha)
+            self.assertTrue(clean_res.passed, clean_res.findings)
+
+            # Live HEAD (omitted or explicit "HEAD") still blocks dirty worktree
+            for live_head in (None, "HEAD"):
+                live_res = run_check(repo.root, profile_defaults("oss-pr"), base_ref=base_sha, head_ref=live_head)
+                self.assertIn("DIRTY_TRACKED_WORKTREE", _err_codes(live_res))
+
+            with self.assertRaises(GitError):
+                run_check(repo.root, profile_defaults("oss-pr"), base_ref=base_sha, head_ref="no-such-head-ref")
 
 
 if __name__ == "__main__":

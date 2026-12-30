@@ -74,7 +74,27 @@ def get_dirty_tracked_files(repo: str) -> list[str]:
 
 
 def _ref_exists(repo: str, ref: str) -> bool:
+    if not ref or ref.startswith("-"):
+        return False
     return run_git(repo, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])[0] == 0
+
+
+def resolve_head_ref(repo: str, head_ref: str | None = None) -> tuple[str, str]:
+    """Resolve target head ref (default `HEAD`) to `(commit_sha, branch_or_ref)`."""
+    if head_ref is None:
+        return get_head_sha(repo), get_current_branch(repo)
+    cleaned = head_ref.strip()
+    if not cleaned or cleaned.startswith("-"):
+        raise GitError(f"Head ref not found: {head_ref!r}")
+    rc, out, _ = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{cleaned}^{{commit}}"])
+    if rc != 0 or not out.strip():
+        raise GitError(f"Head ref not found: {head_ref!r}")
+    sha = out.strip()
+    if cleaned == "HEAD":
+        return sha, get_current_branch(repo)
+    rc_b, out_b, _ = run_git(repo, ["rev-parse", "--abbrev-ref", cleaned])
+    label = out_b.strip() if rc_b == 0 and out_b.strip() else cleaned
+    return sha, label
 
 
 def detect_base_ref(repo: str, explicit_base: str | None = None) -> str:
@@ -96,10 +116,13 @@ def detect_base_ref(repo: str, explicit_base: str | None = None) -> str:
     raise GitError("Unable to auto-detect base ref; pass --base <ref>")
 
 
-def get_numstat(repo: str, base_ref: str) -> list[FileStat]:
-    """Return rename-aware per-file diff stats for `base_ref...HEAD`."""
+def get_numstat(repo: str, base_ref: str, head_ref: str = "HEAD") -> list[FileStat]:
+    """Return rename-aware per-file diff stats for `base_ref...head_ref`."""
     out = _git_ok(
-        repo, ["diff", "--numstat", "-z", "-M", f"{base_ref}...HEAD"], f"git diff --numstat failed for {base_ref}...HEAD", require_nonempty=False
+        repo,
+        ["diff", "--numstat", "-z", "-M", f"{base_ref}...{head_ref}"],
+        f"git diff --numstat failed for {base_ref}...{head_ref}",
+        require_nonempty=False,
     )
     tokens, stats, i = out.split("\x00"), [], 0
     while i < len(tokens):
@@ -120,17 +143,22 @@ def get_numstat(repo: str, base_ref: str) -> list[FileStat]:
     return stats
 
 
-def get_unified_diff(repo: str, base_ref: str) -> str:
+def get_unified_diff(repo: str, base_ref: str, head_ref: str = "HEAD") -> str:
     return _git_ok(
         repo,
-        ["diff", "-U0", "-M", "--no-color", "--no-ext-diff", f"{base_ref}...HEAD"],
-        f"git diff failed for {base_ref}...HEAD",
+        ["diff", "-U0", "-M", "--no-color", "--no-ext-diff", f"{base_ref}...{head_ref}"],
+        f"git diff failed for {base_ref}...{head_ref}",
         require_nonempty=False,
     )
 
 
-def get_commit_messages(repo: str, base_ref: str) -> list[tuple[str, str]]:
-    out = _git_ok(repo, ["log", "--format=%H%x1f%B%x1e", f"{base_ref}..HEAD"], f"git log failed for {base_ref}..HEAD", require_nonempty=False)
+def get_commit_messages(repo: str, base_ref: str, head_ref: str = "HEAD") -> list[tuple[str, str]]:
+    out = _git_ok(
+        repo,
+        ["log", "--format=%H%x1f%B%x1e", f"{base_ref}..{head_ref}"],
+        f"git log failed for {base_ref}..{head_ref}",
+        require_nonempty=False,
+    )
     commits: list[tuple[str, str]] = []
     for raw in out.split("\x1e"):
         chunk = raw.strip("\n")

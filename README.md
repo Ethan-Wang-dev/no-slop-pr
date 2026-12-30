@@ -10,12 +10,27 @@ Most anti-slop tools help **maintainers** reject bad pull requests after they ar
 - `git` in `PATH`
 
 ```sh
-# Editable install (exposes the `no-slop-pr` console script)
+# Run directly with uvx (zero install)
+uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr check
+
+# Or install globally with pipx
+pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git
+
+# Or install editable from a local checkout
 pip install --no-build-isolation -e .
 
-# Or run directly from a checkout with zero installation
+# Or run from a checkout with zero installation
 PYTHONPATH=src python3 -m no_slop_pr --help
 ```
+
+## Why not X?
+
+| Tool | Role & where it runs | What it checks |
+| --- | --- | --- |
+| `peakoss/anti-slop` | Maintainer-side GitHub Action | Rejects low-signal PRs after arrival (size, templates, metadata, contributor history) |
+| `duriantaco/skylos` | Codebase static analyzer & PR gate | Multi-language AST scan for dead code, security issues, hallucinated packages, secrets |
+| `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent rulebook / TS Oxlint rules | Filters generic AI UI/copy (`miqdadbadjuber`) or low-signal TS/JS AST patterns (`dmmulroy`) |
+| **`no-slop-pr`** | **Contributor-side pre-push gate** | Zero-dependency diff/commit/draft gate (budgets, weakened tests, flaky sleeps, leaks, base-ref config) + optional `HEAD`-bound review receipts |
 
 ## Quick Start
 
@@ -23,9 +38,10 @@ PYTHONPATH=src python3 -m no_slop_pr --help
 # 1. Generate a starter .no-slop-pr.yml and install a safe git pre-push hook
 no-slop-pr init --hook
 
-# 2. Run zero-token objective checks against your base branch
+# 2. Run zero-token objective checks against your base branch (or any historical commit range)
 no-slop-pr check
 no-slop-pr check --draft pr-body.md --json
+no-slop-pr check --base <from-ref> --head <to-ref>
 
 # 3. Print the slim independent-review receipt template (store outside git)
 no-slop-pr verify --template > /tmp/review-receipt.json
@@ -45,8 +61,9 @@ Inspects rename-aware `git diff --numstat -M`, `git diff -U0 -M`, commit message
 - **Tamper-resistant config loading**: `.no-slop-pr.yml` is read from `<base>:.no-slop-pr.yml` via `git show`, never from the untrusted PR branch; modifying `.no-slop-pr.yml` in a PR fails with `CONFIG_CHANGED_IN_DIFF` (unless an operator explicitly passes `--config <path>`, which downgrades it to a warning).
 - **File classification & diff budgets**: separates `prod`, `test`, `doc`, and excluded `meta` files (common lockfiles such as `package-lock.json`/`Cargo.lock`/`go.sum` and `.github/workflows/*.yml`). Pure `R100` renames are excluded from budgets and weakened-test checks; rename+edit diffs inspect only the edited lines.
 - **Obvious weakened-test detection**: uses a hunk-line-counted diff parser to catch deleted assertions without replacement, assertions hidden under newly added `if` branches (e.g. `if False:`), obvious strict-to-weak downgrades (`toBe(...)` -> `not.toBeNull()`/`toBeDefined()`, `assertEqual` -> `assertIsNotNone`/`assertTrue(ident)`, self-comparisons), deleted test files with assertions, test files renamed out of test discovery (e.g. `test_a.py` -> `disabled_a.py`, `a.test.ts.bak`), and newly added `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]` directives. Note: guarding an existing assertion with a platform/env `if` (e.g. `if sys.platform != "win32":`) also triggers `WEAKENED_EXISTING_TEST` conservatively by design.
-- **Flaky sleeps in tests**: flags newly added `time.Sleep`, `time.sleep`, non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respecting `--fake-timers` and non-comment fake-timer setup in `HEAD`).
-- **Secret, local-path, and AI-trailer scans**: generic defaults for `/Users/<name>/`, `/home/<name>/` (excluding standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), `C:\Users\<name>\`, common token prefixes (`ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox*`, private keys), AI `Co-Authored-By` / `Generated with` trailers (without blocking `dependabot[bot]` or UI comments like `created by cursor drag`), plus user-configured `extra_blocked_patterns`.
+- **Flaky sleeps in tests**: flags newly added `time.Sleep`, `time.sleep`, Python aliased/imported sleeps (`import time as _t; _t.sleep(...)`, `from time import sleep; sleep(...)`, `from asyncio import sleep as a_sleep; await a_sleep(...)`, while still allowing `0`/`0.0` async yields), non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respecting `--fake-timers` and non-comment fake-timer setup at the inspected `--head` ref).
+- **Split secret, local-path, and AI-trailer scans**: separate `block_secrets` and `block_local_paths` toggles (both default `true`, with legacy `block_secrets_and_paths` still accepted). Scans for `/Users/<name>/`, `/home/<name>/` (excluding standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), `C:\Users\<name>\`, common token prefixes (`ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox*`, private keys), AI `Co-Authored-By` / `Generated with` trailers (without blocking `dependabot[bot]` or UI comments like `created by cursor drag`), plus user-configured `extra_blocked_patterns`.
+- **Historical commit audits (`--head <ref>`)**: pass `--base <from> --head <to>` to audit past commits or CI ranges directly without detached clones; dirty-worktree checks are skipped automatically when auditing an explicit non-`HEAD` ref.
 
 ### 2. `no-slop-pr verify` (optional independent cross-review gate)
 
@@ -60,11 +77,18 @@ Validates a slim JSON receipt (7 required fields + 3 optional fields, no numeric
 ## Profiles & `.no-slop-pr.yml`
 
 - **`oss-pr`** (default): strict minimal diff budgets (`prod net <= 35`, `prod added <= 65`, `test net <= 90`, `test added <= 130`, `allow_doc_changes: false`, `require_prod_files: true`).
-- **`internal-dev`**: uncapped hard line budgets, `allow_doc_changes: true`, `require_prod_files: false`, with a non-blocking `SLICE_SUGGESTED` warning above `+400` net prod lines or `>10` prod files, while keeping all weakened-test, flaky-sleep, binary, secret/path, config-tamper, and AI-trailer checks active.
+- **`internal-dev`**: uncapped hard line budgets, `allow_doc_changes: true`, `require_prod_files: false` (doc-only diffs emit zero `ZERO_PROD_FILES` warnings), with a non-blocking `SLICE_SUGGESTED` warning above `+400` net prod lines or `>10` prod files, while keeping all weakened-test, flaky-sleep, binary, secret, local-path, config-tamper, and AI-trailer checks active. Private single-machine repos can set `checks.block_local_paths: false` while keeping `checks.block_secrets: true`.
 
 See [.no-slop-pr.example.yml](.no-slop-pr.example.yml) for supported keys. The built-in parser handles a minimal validated YAML subset (top-level scalars, 2-level section maps, inline/block string lists, booleans, `null`, numbers, UTF-8 BOM, `#` comments) and fails fast on unknown keys, empty scalar values, or unsupported YAML constructs.
 
 Copy [hooks/pre-push.example](hooks/pre-push.example) to `.git/hooks/pre-push` or run `no-slop-pr init --hook` (never overwrites existing files or broken symlinks without `--force`; set `NO_SLOP_PR_SKIP=1` to bypass WIP backup pushes).
+
+## Real Dogfood Example
+
+Running `no-slop-pr check --base <prev> --head <commit>` across historical commits of an always-on bot repository exposed two concrete gaps in v0.1.0 that directly shaped v0.1.1:
+
+1. **Aliased sleep bypass**: a test file wrote `import time as _t; _t.sleep(0.05)` and slipped past regex-only `time.sleep` matching. v0.1.1 parses Python test imports via stdlib `ast` at the target `--head` ref to catch module aliases and direct `from time/asyncio import sleep` bindings while still allowing `0` async yields and ignoring comments/method calls.
+2. **Secrets vs. local paths**: a private single-machine repo legitimately contained absolute machine paths in config/docs, which collided with the combined secret+path switch. Splitting `block_secrets` and `block_local_paths` lets single-machine repos disable local-path checks without turning off secret scanning or stuffing code paths into `ignore_paths`.
 
 ## Verification Suites & Honest Limitations
 
@@ -74,19 +98,18 @@ PYTHONPATH=src python3 eval/run_replay.py
 ```
 
 - **Unit tests (`tests/`)**: deterministic `unittest` suite on real temporary git repositories (zero `sleep`), covering config loading, tamper prevention, renames, non-ASCII paths, diff-header spoofing, weakened-test heuristics, leak false positives, SHA-256 repos, strict GitHub issue URLs, and CLI exit codes.
-- **Synthetic static rule regression suite (`eval/`, 10 fixtures)**: hand-written fixtures asserting exact expected error codes for each static rule — all 10 match exact expected codes.
+- **Synthetic static rule regression suite (`eval/`, 11 fixtures)**: hand-written fixtures asserting exact expected error codes for each static rule — all 11 match exact expected codes.
 - **Receipt checker policy suite (`eval/`, 6 fixtures)**: confirms `verify` rejects `FIX`/`DROP` verdicts, mismatched `HEAD`, same model family (`opus-5` vs `sonnet-5`), stale receipts/empty evidence, and `>1` niche precondition with an invalid issue URL. `no-slop-pr` does **not** detect over-engineering or public-contract regressions itself — the reviewer does; `verify` checks receipt consistency against `HEAD`.
 - **Clean control fixtures (`eval/`, 8 fixtures)**: 8 hand-written clean fixtures (including pure `git mv` renames, `/home/node/app`, `dependabot[bot]`, lockfiles, fake timers, and `internal-dev` `SLICE_SUGGESTED` warning) — 0 false positives.
-- **Explicit known misses (`eval/`, 9 expected-PASS fixtures)**: kept openly in `eval/cases.py` to document static blind spots:
+- **Explicit known misses (`eval/`, 8 expected-PASS fixtures)**: kept openly in `eval/cases.py` to document static blind spots:
   1. Early `return` inserted before existing assertions in a test
   2. Semantically weaker replacement written with strict assertion syntax (e.g. `assert f(21) == 42` -> `assert len(str(f(21))) >= 1` or `toBe(5)` -> `toBeGreaterThan(-1)`)
-  3. Unqualified imported sleep (`from time import sleep; sleep(0.1)`)
-  4. Multi-line `new Promise((r) => { setTimeout(r, 200); })`
-  5. Wrapping an existing assertion in `while False:`
-  6. Wrapping an existing assertion in an empty loop (`for _ in []:`)
-  7. Swallowing failures via `try: ... except AssertionError: pass`
-  8. Moving an existing assertion into an uncalled nested helper (`def _x():`)
-  9. Renaming a test function out of discovery (`def test_b` -> `def _test_b`) without deleting assertions
+  3. Multi-line `new Promise((r) => { setTimeout(r, 200); })`
+  4. Wrapping an existing assertion in `while False:`
+  5. Wrapping an existing assertion in an empty loop (`for _ in []:`)
+  6. Swallowing failures via `try: ... except AssertionError: pass`
+  7. Moving an existing assertion into an uncalled nested helper (`def _x():`)
+  8. Renaming a test function out of discovery (`def test_b` -> `def _test_b`) without deleting assertions
 
 > These `eval/` fixtures were written alongside the rules as regression and contract checks; they are **not** an empirical detection-rate measurement on unseen external PRs.
 

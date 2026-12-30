@@ -1,4 +1,4 @@
-# Example configuration for no-slop-pr (v0.1 schema)
+# Example configuration for no-slop-pr (v0.1.1 schema)
 # Loaded from `<base>:.no-slop-pr.yml` so PR diffs cannot weaken their own rules.
 # Supported YAML subset: flat keys, 2-level sections, inline/block lists, scalars, `#` comments.
 profile: oss-pr # oss-pr | internal-dev
@@ -16,7 +16,8 @@ budget:
 checks:
   block_weakened_tests: true
   block_flaky_sleep_in_tests: true
-  block_secrets_and_paths: true
+  block_secrets: true
+  block_local_paths: true # set false in private single-machine repos while keeping block_secrets: true
   block_ai_trailers: true
   extra_blocked_patterns: []
 

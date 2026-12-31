@@ -28,6 +28,7 @@ from no_slop_pr.git_ops import (
     list_committed_changed_paths,
     list_worktree_changed_paths,
     remove_worktree,
+    resolve_commit_sha,
     run_git,
 )
 from no_slop_pr.intake import wrap_untrusted_block
@@ -37,10 +38,13 @@ from no_slop_pr.pipeline.guards import (
     check_repro_tamper,
     check_untrusted_sensitive_paths,
     extract_repro_file_candidates,
+    inspect_repro_command,
+    is_issue_endorsed,
     normalize_repo_rel_path,
 )
-from no_slop_pr.pipeline.state import LOGS_DIRNAME, atomic_write_text, save_state
+from no_slop_pr.pipeline.state import LOGS_DIRNAME, atomic_write_text, sanitize_utf8_text, save_state
 from no_slop_pr.prompts import FIX_PROMPT, PR_DRAFT_TEMPLATE, REPRO_PROMPT
+from no_slop_pr.verify import verify_receipt
 
 _PHASE_RANK: dict[str, int] = {
     "init": 0,
@@ -167,7 +171,7 @@ def _write_log(state_dir: str, name: str, *, header: str, res: AgentExecResult) 
         f"--- STDOUT ---\n{res.stdout}\n\n"
         f"--- STDERR ---\n{res.stderr}\n"
     )
-    return atomic_write_text(log_path, body)
+    return atomic_write_text(log_path, sanitize_utf8_text(body))
 
 
 def format_brief_for_prompt(
@@ -317,17 +321,21 @@ def _extract_coder_summary(stdout: str, fallback_title: str) -> str:
     try:
         data = select_json_object(stdout, ("summary",))
         if isinstance(data.get("summary"), str) and data["summary"].strip():
-            return data["summary"].strip()
+            return sanitize_utf8_text(data["summary"].strip())
     except AgentError:
         pass
     lines = [ln.strip() for ln in stdout.strip().splitlines() if ln.strip()]
     if lines:
-        return " ".join(lines[-3:])[:400]
-    return f"Minimal root-cause fix for: {fallback_title}"
+        return sanitize_utf8_text(" ".join(lines[-3:])[:400])
+    return sanitize_utf8_text(f"Minimal root-cause fix for: {fallback_title}")
 
 
 _COMMIT_AI_ATTR_RE = re.compile(
-    r"(?:Co-Authored-" r"By\s*:?|(?:Generated|Created|Written)\s+(?:with|by)\b).*",
+    r"(?:Co-Authored-" r"By\s*:?.*(?:"
+    r"claude|gemini|anthropic|openai|chatgpt|gpt|copilot|cursor|windsurf|codex|antigravity|devin|aider|noreply@anthropic\.com"
+    r").*|"
+    r"(?:Generated|Created|Written)\s+(?:with|by)\s+"
+    r"(?:Claude|Codex|Gemini|Copilot|GPT|Cursor|Aider|ChatGPT|Anthropic|OpenAI|Windsurf|Antigravity|Devin|AI)\b.*)",
     re.IGNORECASE,
 )
 _COMMIT_LOCAL_PATH_RE = re.compile(
@@ -424,26 +432,70 @@ def _can_reuse_existing_worktree(state: RunState) -> bool:
     return wt_root == os.path.realpath(state.worktree_path) and sym == f"refs/heads/{state.branch_name}"
 
 
-def _load_review_stage_from_receipt(state: RunState, options: RunOptions) -> ReviewStageResult:
-    receipt_path = state.review_receipt_path or ""
-    raw: dict[str, Any] = {}
-    if receipt_path and os.path.isfile(receipt_path):
-        try:
-            with open(receipt_path, "r", encoding="utf-8") as fh:
-                loaded = json.load(fh)
-            if isinstance(loaded, dict):
-                raw = loaded
-        except (OSError, ValueError):
-            raw = {}
-    verdict = str(raw.get("verdict") or (state.attempts[-1].review_verdict if state.attempts and state.attempts[-1].review_verdict else "SHIP"))
-    reviewer_model = str(raw.get("reviewer_model") or options.reviewer_model or "unspecified")
+def _load_verified_review_stage(
+    state: RunState,
+    options: RunOptions,
+    *,
+    worktree: str,
+    cfg: Config,
+    live_head: str,
+    effective_issue_policy: str,
+) -> ReviewStageResult:
+    receipt_path = (state.review_receipt_path or "").strip()
+    if not receipt_path or not os.path.isfile(receipt_path):
+        raise PipelineError(f"Cannot resume verified checkpoint: review receipt not found ({receipt_path or 'missing'})")
+    try:
+        with open(receipt_path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise PipelineError(f"Cannot resume verified checkpoint: failed to read review receipt {receipt_path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise PipelineError(f"Cannot resume verified checkpoint: review receipt {receipt_path} must be a JSON object")
+
+    endorsed = is_issue_endorsed(
+        state.brief,
+        issue_policy=effective_issue_policy,
+        confirmed_issue=options.confirmed_issue,
+    )
+    verify_cfg = (
+        replace(cfg, verify=replace(cfg.verify, require_distinct_reviewer_model=False))
+        if options.allow_same_model
+        else cfg
+    )
+    vres = verify_receipt(
+        worktree,
+        receipt_path,
+        verify_cfg,
+        base_ref=state.base_sha,
+        head_ref="HEAD",
+        skip_check=True,
+        explicit_config=bool(options.config_path),
+        issue_endorsed=endorsed,
+    )
+    if not vres.passed:
+        err_summary = "; ".join(f"[{f.code}] {f.message}" for f in vres.errors[:5])
+        raise PipelineError(f"Cannot resume verified checkpoint: review receipt verification failed ({err_summary})")
+
+    verdict = raw.get("verdict")
+    rec_head = raw.get("head_sha")
+    if verdict != "SHIP" or not isinstance(rec_head, str) or rec_head.strip().lower() != live_head.lower():
+        raise PipelineError(
+            f"Cannot resume verified checkpoint: receipt verdict/head_sha invalid (verdict={verdict!r}, head={rec_head!r})"
+        )
+    rec_base = raw.get("base_ref")
+    if isinstance(rec_base, str) and rec_base.strip() and rec_base.strip() not in (state.base_ref, state.base_sha):
+        raise PipelineError(
+            f"Cannot resume verified checkpoint: receipt base_ref ({rec_base!r}) does not match state base ({state.base_ref!r})"
+        )
+
+    reviewer_model = str(raw.get("reviewer_model") or "")
     reachability = str(raw.get("caller_reachability") or "unverified")
     summary = str(raw.get("summary") or "")
     findings = raw.get("findings") if isinstance(raw.get("findings"), list) else []
     return ReviewStageResult(
         passed=True,
-        verdict=verdict,
-        receipt_path=receipt_path or "(unavailable)",
+        verdict="SHIP",
+        receipt_path=receipt_path,
         summary=summary,
         reviewer_model=reviewer_model,
         caller_reachability=reachability,
@@ -472,34 +524,36 @@ def render_pr_draft(
         regression_line = ""
     m = check_result.metrics
     red_tail = _relativize_worktree_paths(state.repro_red_output_tail or "(no output)", state.worktree_path)
-    return PR_DRAFT_TEMPLATE.format(
-        title=state.brief.title,
-        issue_line=issue_line,
-        coder_summary=coder_summary,
-        diff_stat=diff_stat,
-        repro_command=state.repro_command or "(skipped via --skip-repro)",
-        repro_red_exit_code=state.repro_red_exit_code if state.repro_red_exit_code is not None else "n/a",
-        repro_red_output_tail=red_tail,
-        repro_green_exit_code=last_attempt.repro_exit_code if last_attempt.repro_exit_code is not None else "n/a",
-        regression_line=regression_line,
-        profile=check_result.profile,
-        check_verdict="PASS" if check_result.passed else "FAIL",
-        prod_files=len(m.prod_files),
-        prod_added=m.prod_added,
-        prod_deleted=m.prod_deleted,
-        prod_net=m.prod_net,
-        test_files=len(m.test_files),
-        test_added=m.test_added,
-        test_deleted=m.test_deleted,
-        test_net=m.test_net,
-        doc_files=len(m.doc_files),
-        review_verdict=review_result.verdict,
-        author_model=options.coder_model or "unspecified",
-        reviewer_model=review_result.reviewer_model,
-        caller_reachability=review_result.caller_reachability,
-        review_receipt_path=review_result.receipt_path,
-        branch_name=state.branch_name or "(detached)",
-        worktree_path=state.worktree_path or "(none)",
+    return sanitize_utf8_text(
+        PR_DRAFT_TEMPLATE.format(
+            title=state.brief.title,
+            issue_line=issue_line,
+            coder_summary=coder_summary,
+            diff_stat=diff_stat,
+            repro_command=state.repro_command or "(skipped via --skip-repro)",
+            repro_red_exit_code=state.repro_red_exit_code if state.repro_red_exit_code is not None else "n/a",
+            repro_red_output_tail=red_tail,
+            repro_green_exit_code=last_attempt.repro_exit_code if last_attempt.repro_exit_code is not None else "n/a",
+            regression_line=regression_line,
+            profile=check_result.profile,
+            check_verdict="PASS" if check_result.passed else "FAIL",
+            prod_files=len(m.prod_files),
+            prod_added=m.prod_added,
+            prod_deleted=m.prod_deleted,
+            prod_net=m.prod_net,
+            test_files=len(m.test_files),
+            test_added=m.test_added,
+            test_deleted=m.test_deleted,
+            test_net=m.test_net,
+            doc_files=len(m.doc_files),
+            review_verdict=review_result.verdict,
+            author_model=options.coder_model or "unspecified",
+            reviewer_model=review_result.reviewer_model,
+            caller_reachability=review_result.caller_reachability,
+            review_receipt_path=review_result.receipt_path,
+            branch_name=state.branch_name or "(detached)",
+            worktree_path=state.worktree_path or "(none)",
+        )
     )
 
 
@@ -528,7 +582,7 @@ def _write_escalation_summary(state: RunState, state_dir: str, *, keep_worktree:
         else "The isolated worktree was removed because `--no-keep-worktree` was configured."
     )
     lines.extend(["", footer])
-    return atomic_write_text(os.path.join(state_dir, "escalation-summary.md"), "\n".join(lines) + "\n")
+    return atomic_write_text(os.path.join(state_dir, "escalation-summary.md"), sanitize_utf8_text("\n".join(lines) + "\n"))
 
 
 def _maybe_cleanup_worktree(state: RunState, state_dir: str, options: RunOptions) -> None:
@@ -576,7 +630,7 @@ def _finalize_completed_run(
         options=options,
         last_attempt=last_attempt,
     )
-    draft_path = atomic_write_text(os.path.join(state_dir, "pr-draft.md"), draft_md)
+    draft_path = atomic_write_text(os.path.join(state_dir, "pr-draft.md"), sanitize_utf8_text(draft_md))
     state.pr_draft_path = draft_path
     state.phase = "completed"
     state.stop_reason = None
@@ -678,7 +732,28 @@ def run_pipeline(
                 state.phase = "reproduced"
                 save_state(state_dir, state)
             elif explicit_repro:
-                to_lock = extract_repro_file_candidates(explicit_repro, worktree, options.repro_files)
+                repro_info = inspect_repro_command(explicit_repro, worktree, options.repro_files)
+                to_lock = list(repro_info.locked_files)
+                if not options.repro_files and not options.allow_repro_edit:
+                    if repro_info.missing_repo_paths:
+                        return _fail_run(
+                            state,
+                            state_dir,
+                            f"REPRO_NO_LOCKABLE_FILES: explicit --repro-cmd references nonexistent repo path(s): "
+                            f"{', '.join(repro_info.missing_repo_paths)}; fix the path or pass --repro-file <path> or --allow-repro-edit",
+                        )
+                    if (
+                        not to_lock
+                        and not repro_info.is_inline
+                        and not repro_info.has_external_script
+                        and repro_info.commands_executable
+                    ):
+                        return _fail_run(
+                            state,
+                            state_dir,
+                            "REPRO_NO_LOCKABLE_FILES: explicit --repro-cmd yielded 0 lockable repo files; "
+                            "pass --repro-file <path> to lock the reproduction file(s) explicitly or --allow-repro-edit to opt out",
+                        )
                 try:
                     cmd_res = run_local_command(explicit_repro, worktree, options.cmd_timeout)
                 except AgentError as exc:
@@ -694,6 +769,19 @@ def run_pipeline(
                     )
                 if cmd_res.exit_code == 0:
                     return _fail_run(state, state_dir, "REPRO_DID_NOT_FAIL")
+                if (
+                    not to_lock
+                    and not repro_info.is_inline
+                    and not repro_info.has_external_script
+                    and not options.repro_files
+                    and not options.allow_repro_edit
+                ):
+                    return _fail_run(
+                        state,
+                        state_dir,
+                        "REPRO_NO_LOCKABLE_FILES: explicit --repro-cmd yielded 0 lockable repo files; "
+                        "pass --repro-file <path> to lock the reproduction file(s) explicitly or --allow-repro-edit to opt out",
+                    )
                 try:
                     post_exp_raw = list_worktree_changed_paths(worktree, state.base_sha)
                     bad_exp_paths = check_untrusted_sensitive_paths(
@@ -813,14 +901,14 @@ def run_pipeline(
                 if post_prod_touched:
                     return _fail_run(state, state_dir, f"REPRO_MODIFIED_PROD_CODE: {', '.join(post_prod_touched)}")
 
-                extra_locked = extract_repro_file_candidates("", worktree, options.repro_files)
+                extra_locked = extract_repro_file_candidates(repro_cmd, worktree, options.repro_files)
                 safe_declared = [
                     p
                     for p in _filter_cache_paths(declared_clean)
                     if classify_file(p) == "test" or not file_exists_at_ref(worktree, state.base_sha, p)
                 ]
-                post_changed = _filter_cache_paths(post_raw_changed)
-                to_lock = sorted(set(safe_declared) | set(post_changed) | set(extra_locked))
+                pre_changed = _filter_cache_paths(raw_changed_repro)
+                to_lock = sorted(set(safe_declared) | set(pre_changed) | set(extra_locked))
                 try:
                     locked_hashes = hash_files(worktree, to_lock) if to_lock else {}
                 except GitError as exc:
@@ -832,9 +920,39 @@ def run_pipeline(
                 state.phase = "reproduced"
                 save_state(state_dir, state)
 
-        # Phase 5 resume fast-path: `verified` checkpoint -> synthesize `pr-draft.md` directly
+        # Phase 5 resume fast-path: `verified` checkpoint -> re-verify HEAD, clean worktree, check, and receipt before finalizing
         if rank == 5:
-            last_attempt = state.attempts[-1] if state.attempts else AttemptRecord(round_num=1)
+            if not state.attempts or not state.attempts[-1].head_sha or not state.attempts[-1].head_sha.strip():
+                raise PipelineError("Cannot resume verified checkpoint: missing verified attempt head_sha")
+            last_attempt = state.attempts[-1]
+            branch_err = _verify_expected_branch(worktree, state.branch_name)
+            if branch_err:
+                raise PipelineError(f"Cannot resume verified checkpoint: {branch_err}")
+            rc_st, status_out, status_err = run_git(worktree, ["status", "--porcelain", "-z"])
+            if rc_st != 0:
+                raise PipelineError(f"Cannot resume verified checkpoint: git status failed: {status_err.strip()}")
+            if status_out:
+                raise PipelineError("Cannot resume verified checkpoint: worktree is dirty (uncommitted or untracked changes)")
+            try:
+                live_head = resolve_commit_sha(worktree, "HEAD")
+                committed_paths = list_committed_changed_paths(worktree, state.base_sha, "HEAD")
+            except GitError as exc:
+                raise PipelineError(f"Cannot resume verified checkpoint: {exc}") from exc
+            expected_head = last_attempt.head_sha.strip()
+            if live_head.lower() != expected_head.lower():
+                raise PipelineError(
+                    f"Cannot resume verified checkpoint: live HEAD ({live_head[:12]}) != "
+                    f"verified attempt head_sha ({expected_head[:12]})"
+                )
+            bad_verified = check_untrusted_sensitive_paths(
+                committed_paths,
+                trust=state.brief.trust,
+                protected_paths=protected_paths,
+            )
+            if bad_verified:
+                raise PipelineError(
+                    f"Cannot resume verified checkpoint: UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(bad_verified)}"
+                )
             check_res = run_check(
                 worktree,
                 cfg,
@@ -842,7 +960,17 @@ def run_pipeline(
                 head_ref="HEAD",
                 explicit_config=bool(options.config_path),
             )
-            review_res = _load_review_stage_from_receipt(state, options)
+            if not check_res.passed:
+                err_summary = "; ".join(f"[{f.code}] {f.message}" for f in check_res.errors[:5])
+                raise PipelineError(f"Cannot resume verified checkpoint: check failed ({err_summary})")
+            review_res = _load_verified_review_stage(
+                state,
+                options,
+                worktree=worktree,
+                cfg=cfg,
+                live_head=live_head,
+                effective_issue_policy=effective_issue_policy,
+            )
             summary = state.coder_summary or _compose_overall_coder_summary(state.attempts, state.brief.title)
             return _finalize_completed_run(
                 state,

@@ -366,6 +366,23 @@ class RunState:
         raw_opts = data.get("run_options", {})
         if not isinstance(raw_opts, dict):
             raise ValueError("RunState: field 'run_options' must be an object")
+        for opt_str_key in (
+            "config_path",
+            "config_sha256",
+            "coder_agent",
+            "coder_cmd",
+            "coder_model",
+            "reviewer_agent",
+            "reviewer_cmd",
+            "reviewer_model",
+            "triage_agent",
+            "triage_cmd",
+            "triage_model",
+        ):
+            if opt_str_key in raw_opts:
+                _opt_str(raw_opts, opt_str_key, "RunState.run_options")
+        if "no_config" in raw_opts and raw_opts["no_config"] is not None and not isinstance(raw_opts["no_config"], bool):
+            raise ValueError("RunState.run_options: field 'no_config' must be a boolean or null")
         return cls(
             schema_version=sv,
             run_id=_req_str(data, "run_id", "RunState"),

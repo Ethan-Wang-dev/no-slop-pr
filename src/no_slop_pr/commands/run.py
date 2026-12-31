@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+import hashlib
 import json
 import os
 import shlex
 import sys
 from typing import Any
 
-from no_slop_pr.agent_runner import ADAPTERS, TRUST_NOTE, resolve_agent, resolve_coding_agent, run_readonly_agent
+from no_slop_pr.agent_runner import ADAPTERS, AGENT_CHOICES, TRUST_NOTE, resolve_agent, resolve_coding_agent, run_readonly_agent
 from no_slop_pr.commands.review import (
     ReviewError,
     build_prompt as build_review_prompt,
@@ -53,6 +54,7 @@ from no_slop_pr.pipeline import (
     is_issue_endorsed,
     load_state,
     run_pipeline,
+    sanitize_json_value,
     validate_off_repo_dir,
     validate_resumable_state,
 )
@@ -209,7 +211,10 @@ def _run_triage_stage(
         "issue_endorsed": endorsed,
         "trust_note": TRUST_NOTE,
     }
-    receipt_path = atomic_write_text(os.path.join(state_dir, "triage.json"), json.dumps(payload, indent=2) + "\n")
+    receipt_path = atomic_write_text(
+        os.path.join(state_dir, "triage.json"),
+        json.dumps(sanitize_json_value(payload), indent=2) + "\n",
+    )
     summary = triage["summary"]
     if triage["verdict"] == "GO" and errors:
         summary = f"{summary} (blocked: {', '.join(f.code for f in errors)})"
@@ -357,6 +362,28 @@ def _has_reusable_worktree(state: RunState) -> bool:
         return False
 
 
+def _sha256_file(path: str) -> str:
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError as exc:
+        raise PipelineError(f"Unable to read config file {path}: {exc}") from exc
+
+
+def _saved_opt_str(saved_opts: dict[str, Any], key: str) -> str | None:
+    val = saved_opts.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise PipelineError(f"Invalid persisted run_options[{key!r}]: expected string or null")
+    return val
+
+
+def _validate_agent_choice(role: str, agent: str) -> None:
+    if agent not in AGENT_CHOICES:
+        raise PipelineError(f"Invalid --{role}-agent {agent!r}; expected one of {', '.join(AGENT_CHOICES)}")
+
+
 def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config]:
     if args.max_rounds is not None and (args.max_rounds < MIN_RUN_ROUNDS or args.max_rounds > MAX_RUN_ROUNDS):
         raise PipelineError(f"--max-rounds must be between {MIN_RUN_ROUNDS} and {MAX_RUN_ROUNDS}, got {args.max_rounds}")
@@ -364,39 +391,91 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         raise PipelineError("--timeout must be a positive number of seconds")
     if args.cmd_timeout <= 0:
         raise PipelineError("--cmd-timeout must be a positive number of seconds")
+    if args.config is not None and args.no_config:
+        raise PipelineError("Cannot combine --config and --no-config")
 
     sources = [bool(args.brief), bool(args.issue), bool(args.resume)]
     if sum(sources) != 1:
         raise PipelineError("Specify exactly one input: --brief <path>, --issue <github-issue-url>, or --resume <state-path>")
 
-    triage_agent = args.triage_agent or args.reviewer_agent
-    triage_cmd = args.triage_cmd if args.triage_agent is not None or args.triage_cmd is not None else args.reviewer_cmd
-    if args.triage_model is not None:
-        triage_model = args.triage_model
-    elif args.triage_agent is None or triage_agent == args.reviewer_agent or triage_agent == "auto":
-        triage_model = args.reviewer_model
-    elif triage_agent in ADAPTERS and args.reviewer_model:
-        rev_fam = extract_model_family(args.reviewer_model)
-        triage_model = args.reviewer_model if rev_fam == ADAPTERS[triage_agent].family else None
-    else:
-        triage_model = None
-
-    _validate_agent_cmd_pair("coder", args.coder_agent, args.coder_cmd)
-    _validate_agent_cmd_pair("reviewer", args.reviewer_agent, args.reviewer_cmd)
-    _validate_agent_cmd_pair("triage", triage_agent, triage_cmd)
-    _validate_adapter_model_compat("coder", args.coder_agent, args.coder_model)
-    _validate_adapter_model_compat("reviewer", args.reviewer_agent, args.reviewer_model)
-    _validate_adapter_model_compat("triage", triage_agent, triage_model)
-
     if args.resume:
         state_dir, state = load_state(args.resume)
         saved_opts = state.run_options
+
+        saved_coder_agent = _saved_opt_str(saved_opts, "coder_agent")
+        saved_coder_cmd = _saved_opt_str(saved_opts, "coder_cmd")
+        saved_coder_model = _saved_opt_str(saved_opts, "coder_model")
+        saved_reviewer_agent = _saved_opt_str(saved_opts, "reviewer_agent")
+        saved_reviewer_cmd = _saved_opt_str(saved_opts, "reviewer_cmd")
+        saved_reviewer_model = _saved_opt_str(saved_opts, "reviewer_model")
+        saved_triage_agent = _saved_opt_str(saved_opts, "triage_agent")
+        saved_triage_cmd = _saved_opt_str(saved_opts, "triage_cmd")
+        saved_triage_model = _saved_opt_str(saved_opts, "triage_model")
+
+        coder_agent = args.coder_agent if args.coder_agent is not None else (saved_coder_agent or "auto")
+        if args.coder_cmd is not None:
+            coder_cmd = args.coder_cmd
+        elif args.coder_agent is not None and args.coder_agent != "custom":
+            coder_cmd = None
+        else:
+            coder_cmd = saved_coder_cmd
+        coder_model = args.coder_model if args.coder_model is not None else saved_coder_model
+
+        reviewer_agent = args.reviewer_agent if args.reviewer_agent is not None else (saved_reviewer_agent or "auto")
+        if args.reviewer_cmd is not None:
+            reviewer_cmd = args.reviewer_cmd
+        elif args.reviewer_agent is not None and args.reviewer_agent != "custom":
+            reviewer_cmd = None
+        else:
+            reviewer_cmd = saved_reviewer_cmd
+        reviewer_model = args.reviewer_model if args.reviewer_model is not None else saved_reviewer_model
+
+        if args.triage_agent is not None:
+            triage_agent = args.triage_agent
+        elif saved_triage_agent is not None and args.reviewer_agent is None:
+            triage_agent = saved_triage_agent
+        else:
+            triage_agent = reviewer_agent
+
+        if args.triage_cmd is not None:
+            triage_cmd = args.triage_cmd
+        elif args.triage_agent is not None:
+            triage_cmd = None
+        elif args.reviewer_agent is not None or args.reviewer_cmd is not None:
+            triage_cmd = reviewer_cmd
+        elif saved_triage_agent is not None or saved_triage_cmd is not None:
+            triage_cmd = saved_triage_cmd
+        else:
+            triage_cmd = reviewer_cmd
+
+        if args.triage_model is not None:
+            triage_model = args.triage_model
+        elif args.triage_agent is None and args.reviewer_model is None and "triage_model" in saved_opts:
+            triage_model = saved_triage_model
+        elif triage_agent == reviewer_agent or triage_agent == "auto":
+            triage_model = reviewer_model
+        elif triage_agent in ADAPTERS and reviewer_model:
+            rev_fam = extract_model_family(reviewer_model)
+            triage_model = reviewer_model if rev_fam == ADAPTERS[triage_agent].family else None
+        else:
+            triage_model = None
+
+        _validate_agent_choice("coder", coder_agent)
+        _validate_agent_choice("reviewer", reviewer_agent)
+        _validate_agent_choice("triage", triage_agent)
+        _validate_agent_cmd_pair("coder", coder_agent, coder_cmd)
+        _validate_agent_cmd_pair("reviewer", reviewer_agent, reviewer_cmd)
+        _validate_agent_cmd_pair("triage", triage_agent, triage_cmd)
+        _validate_adapter_model_compat("coder", coder_agent, coder_model)
+        _validate_adapter_model_compat("reviewer", reviewer_agent, reviewer_model)
+        _validate_adapter_model_compat("triage", triage_agent, triage_model)
+
         effective_allow_same_model = (
             args.allow_same_model if args.allow_same_model is not None else bool(saved_opts.get("allow_same_model", False))
         )
         het_err = check_heterogeneity(
-            args.coder_model,
-            args.reviewer_model,
+            coder_model,
+            reviewer_model,
             allow_same_model=effective_allow_same_model,
         )
         if het_err:
@@ -422,7 +501,43 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             if os.path.lexists(worktree_dir):
                 raise PipelineError(f"Worktree path already exists: {worktree_dir}; choose a different --worktree-dir")
 
-        effective_profile_override = args.profile if args.profile is not None else saved_opts.get("profile")
+        if args.no_config:
+            effective_no_config = True
+            effective_config_path: str | None = None
+            effective_config_sha256: str | None = None
+        elif args.config is not None:
+            effective_no_config = False
+            resolved_cfg = os.path.realpath(args.config)
+            if not os.path.isfile(resolved_cfg):
+                raise ConfigError(f"Config file not found: {args.config}")
+            effective_config_path = resolved_cfg
+            effective_config_sha256 = _sha256_file(resolved_cfg)
+        else:
+            effective_no_config = bool(saved_opts.get("no_config", False))
+            saved_cfg_path = _saved_opt_str(saved_opts, "config_path")
+            saved_cfg_sha = _saved_opt_str(saved_opts, "config_sha256")
+            if effective_no_config:
+                effective_config_path = None
+                effective_config_sha256 = None
+            elif saved_cfg_path:
+                if not os.path.isfile(saved_cfg_path):
+                    raise PipelineError(f"Persisted --config file is missing: {saved_cfg_path}")
+                actual_cfg_sha = _sha256_file(saved_cfg_path)
+                if saved_cfg_sha and actual_cfg_sha != saved_cfg_sha:
+                    raise PipelineError(
+                        f"Persisted --config file changed since checkpoint ({saved_cfg_path}); pass --config explicitly to override"
+                    )
+                effective_config_path = saved_cfg_path
+                effective_config_sha256 = actual_cfg_sha
+            else:
+                effective_config_path = None
+                effective_config_sha256 = None
+
+        effective_profile_override = (
+            args.profile
+            if args.profile is not None
+            else (None if args.config is not None else saved_opts.get("profile"))
+        )
         effective_mode = args.mode if args.mode is not None else str(saved_opts.get("mode") or "contributor")
         effective_test_cmd = args.test_cmd if args.test_cmd is not None else saved_opts.get("test_cmd")
         effective_issue_policy_arg = args.issue_policy if args.issue_policy is not None else saved_opts.get("issue_policy")
@@ -455,14 +570,50 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             )
         )
     else:
+        coder_agent = args.coder_agent or "auto"
+        coder_cmd = args.coder_cmd
+        coder_model = args.coder_model
+        reviewer_agent = args.reviewer_agent or "auto"
+        reviewer_cmd = args.reviewer_cmd
+        reviewer_model = args.reviewer_model
+        triage_agent = args.triage_agent or reviewer_agent
+        triage_cmd = args.triage_cmd if args.triage_agent is not None or args.triage_cmd is not None else reviewer_cmd
+        if args.triage_model is not None:
+            triage_model = args.triage_model
+        elif args.triage_agent is None or triage_agent == reviewer_agent or triage_agent == "auto":
+            triage_model = reviewer_model
+        elif triage_agent in ADAPTERS and reviewer_model:
+            rev_fam = extract_model_family(reviewer_model)
+            triage_model = reviewer_model if rev_fam == ADAPTERS[triage_agent].family else None
+        else:
+            triage_model = None
+
+        _validate_agent_cmd_pair("coder", coder_agent, coder_cmd)
+        _validate_agent_cmd_pair("reviewer", reviewer_agent, reviewer_cmd)
+        _validate_agent_cmd_pair("triage", triage_agent, triage_cmd)
+        _validate_adapter_model_compat("coder", coder_agent, coder_model)
+        _validate_adapter_model_compat("reviewer", reviewer_agent, reviewer_model)
+        _validate_adapter_model_compat("triage", triage_agent, triage_model)
+
         effective_allow_same_model = bool(args.allow_same_model)
         het_err = check_heterogeneity(
-            args.coder_model,
-            args.reviewer_model,
+            coder_model,
+            reviewer_model,
             allow_same_model=effective_allow_same_model,
         )
         if het_err:
             raise PipelineError(het_err)
+
+        effective_no_config = bool(args.no_config)
+        if effective_no_config or args.config is None:
+            effective_config_path = None
+            effective_config_sha256 = None
+        else:
+            resolved_cfg = os.path.realpath(args.config)
+            if not os.path.isfile(resolved_cfg):
+                raise ConfigError(f"Config file not found: {args.config}")
+            effective_config_path = resolved_cfg
+            effective_config_sha256 = _sha256_file(resolved_cfg)
 
         repo_root = get_repo_root(args.repo)
         base_ref = detect_base_ref(repo_root, args.base)
@@ -527,14 +678,26 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
     cfg = load_config(
         state.repo_root,
         base_ref=state.base_ref,
-        config_path=args.config,
+        config_path=effective_config_path,
         profile_override=effective_profile_override,
-        no_config=args.no_config,
+        no_config=effective_no_config,
     )
     effective_max_rounds = effective_max_rounds_arg if effective_max_rounds_arg is not None else cfg.run.max_rounds
     effective_issue_policy = effective_issue_policy_arg if effective_issue_policy_arg is not None else cfg.run.issue_policy
 
     state.run_options = {
+        "config_path": effective_config_path,
+        "config_sha256": effective_config_sha256,
+        "no_config": effective_no_config,
+        "coder_agent": coder_agent,
+        "coder_cmd": coder_cmd,
+        "coder_model": coder_model,
+        "reviewer_agent": reviewer_agent,
+        "reviewer_cmd": reviewer_cmd,
+        "reviewer_model": reviewer_model,
+        "triage_agent": triage_agent,
+        "triage_cmd": triage_cmd,
+        "triage_model": triage_model,
         "test_cmd": effective_test_cmd,
         "repro_cmd": effective_repro_cmd,
         "profile": cfg.profile,
@@ -557,14 +720,14 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         base_ref=state.base_ref,
         profile=cfg.profile,
         mode=effective_mode,
-        config_path=args.config,
-        no_config=args.no_config,
-        coder_agent=args.coder_agent,
-        coder_cmd=args.coder_cmd,
-        coder_model=args.coder_model,
-        reviewer_agent=args.reviewer_agent,
-        reviewer_cmd=args.reviewer_cmd,
-        reviewer_model=args.reviewer_model,
+        config_path=effective_config_path,
+        no_config=effective_no_config,
+        coder_agent=coder_agent,
+        coder_cmd=coder_cmd,
+        coder_model=coder_model,
+        reviewer_agent=reviewer_agent,
+        reviewer_cmd=reviewer_cmd,
+        reviewer_model=reviewer_model,
         triage_agent=triage_agent,
         triage_cmd=triage_cmd,
         triage_model=triage_model,

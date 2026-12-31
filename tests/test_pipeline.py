@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -16,13 +17,19 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from tests.helpers import FakeAgentBin, TempGitRepo
+from tests.helpers import FakeAgentBin, TempGitRepo, make_receipt
 
 from no_slop_pr.agent_runner import resolve_agent, resolve_coding_agent, run_coding_agent, run_local_command
 from no_slop_pr.cli import main
 from no_slop_pr.git_ops import create_worktree, hash_files, list_committed_changed_paths
 from no_slop_pr.models import AttemptRecord, RunState, TaskBrief
-from no_slop_pr.pipeline import extract_repro_file_candidates, load_state, save_state
+from no_slop_pr.pipeline import (
+    extract_repro_file_candidates,
+    is_sensitive_untrusted_path,
+    load_state,
+    save_state,
+)
+from no_slop_pr.pipeline.runner import _sanitize_commit_subject
 
 
 def _write_exec(path: str, code: str) -> str:
@@ -1368,8 +1375,18 @@ sys.stdout.write(json.dumps({"summary": "Fixed parse(None).", "files_changed": [
         head_v = subprocess.run(["git", "-C", wt_v, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
         receipt_v = os.path.join(sdir_v, "review-round-2.json")
         os.makedirs(sdir_v, exist_ok=True)
+        fresh_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
         with open(receipt_v, "w", encoding="utf-8") as rfh:
-            json.dump({"verdict": "SHIP", "reviewer_model": "gemini-2.5-pro", "caller_reachability": "verified", "summary": "Clean.", "findings": []}, rfh)
+            json.dump(
+                make_receipt(
+                    head_v,
+                    checked_at=fresh_ts,
+                    caller_reachability="verified",
+                    summary="Clean.",
+                    findings=[],
+                ),
+                rfh,
+            )
         st_verified = RunState(
             run_id="20260615-b8a-01",
             repo_root=os.path.realpath(self.repo.root),
@@ -1706,6 +1723,465 @@ else:
         self.assertEqual(st_nk["phase"], "escalated")
         self.assertIsNone(st_nk["worktree_path"])
         self.assertFalse(os.path.exists(wt_nk))
+
+    def _make_verified_checkpoint(self, name: str, *, src_body: str = "def parse(v):\n    return (v or '').strip()\n") -> tuple[str, str, str, str]:
+        sdir = self._state_dir(name)
+        wt = os.path.join(sdir, "worktree")
+        create_worktree(self.repo.root, wt, f"no-slop-pr/{name}", self.base_sha)
+        with open(os.path.join(wt, "src", "svc.py"), "w", encoding="utf-8") as fh:
+            fh.write(src_body)
+        subprocess.run(["git", "-C", wt, "add", "-A"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "fix: handle none"],
+            check=True,
+            capture_output=True,
+        )
+        head_sha = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        receipt_path = os.path.join(sdir, "review-round-1.json")
+        os.makedirs(sdir, exist_ok=True)
+        fresh_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+        with open(receipt_path, "w", encoding="utf-8") as rfh:
+            json.dump(
+                make_receipt(
+                    head_sha,
+                    checked_at=fresh_ts,
+                    caller_reachability="verified",
+                    summary="Minimal fix.",
+                    findings=[],
+                ),
+                rfh,
+            )
+        st = RunState(
+            run_id=f"20260615-{name}",
+            repo_root=os.path.realpath(self.repo.root),
+            base_ref="main",
+            base_sha=self.base_sha,
+            worktree_path=os.path.realpath(wt),
+            branch_name=f"no-slop-pr/{name}",
+            phase="verified",
+            brief=TaskBrief(source="brief", trust="trusted", title="Verified resume check", body="Fix parse(None)."),
+            repro_command="python3 -m unittest tests/test_svc.py",
+            repro_red_exit_code=1,
+            attempts=[
+                AttemptRecord(
+                    round_num=1,
+                    repro_exit_code=0,
+                    test_exit_code=0,
+                    check_verdict="PASS",
+                    review_verdict="SHIP",
+                    head_sha=head_sha,
+                )
+            ],
+            review_receipt_path=receipt_path,
+            coder_summary="Guard None in parse().",
+            run_options={
+                "profile": "oss-pr",
+                "max_rounds": 2,
+                "coder_agent": "auto",
+                "coder_model": "claude-opus-5",
+                "reviewer_agent": "auto",
+                "reviewer_model": "gemini-2.5-pro",
+            },
+        )
+        save_state(sdir, st)
+        return sdir, wt, head_sha, receipt_path
+
+    def test_25_r2_b1_verified_resume_rejects_unreviewed_commit_dirty_missing_receipt_and_check_fail(self) -> None:
+        # (a) Unreviewed extra commit (live HEAD != last_attempt.head_sha) -> exit 2, never completed
+        sdir_a, wt_a, _, _ = self._make_verified_checkpoint("r2b1-extra-commit")
+        with open(os.path.join(wt_a, "src", "svc.py"), "a", encoding="utf-8") as fh:
+            fh.write("# unreviewed extra line\n")
+        subprocess.run(["git", "-C", wt_a, "add", "-A"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", wt_a, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "chore: sneak extra"],
+            check=True,
+            capture_output=True,
+        )
+        code_a, _, err_a = self._run_cli("--resume", sdir_a)
+        self.assertEqual(code_a, 2, err_a)
+        self.assertIn("live HEAD", err_a)
+        self.assertFalse(os.path.exists(os.path.join(sdir_a, "pr-draft.md")))
+        self.assertEqual(load_state(sdir_a)[1].phase, "verified")
+
+        # (b) Deleted / missing review receipt -> exit 2, never silently falls back to SHIP
+        sdir_b, _, _, receipt_b = self._make_verified_checkpoint("r2b1-missing-receipt")
+        os.unlink(receipt_b)
+        code_b, _, err_b = self._run_cli("--resume", sdir_b)
+        self.assertEqual(code_b, 2, err_b)
+        self.assertIn("review receipt not found", err_b)
+        self.assertFalse(os.path.exists(os.path.join(sdir_b, "pr-draft.md")))
+        self.assertEqual(load_state(sdir_b)[1].phase, "verified")
+
+        # (c) check FAIL (e.g., secret leak committed at matching head_sha with valid receipt) -> exit 2
+        synth_secret = "ghp" + "_" + ("a" * 30)
+        sdir_c, _, _, _ = self._make_verified_checkpoint(
+            "r2b1-check-fail",
+            src_body=f"TOKEN = {synth_secret!r}\ndef parse(v):\n    return (v or '').strip()\n",
+        )
+        code_c, _, err_c = self._run_cli("--resume", sdir_c)
+        self.assertEqual(code_c, 2, err_c)
+        self.assertIn("check failed", err_c)
+        self.assertIn("SECRET_LEAK", err_c)
+        self.assertFalse(os.path.exists(os.path.join(sdir_c, "pr-draft.md")))
+        self.assertEqual(load_state(sdir_c)[1].phase, "verified")
+
+        # (d) Dirty worktree (untracked file) -> exit 2
+        sdir_d, wt_d, _, _ = self._make_verified_checkpoint("r2b1-dirty-wt")
+        with open(os.path.join(wt_d, "stray.txt"), "w", encoding="utf-8") as fh:
+            fh.write("dirty\n")
+        code_d, _, err_d = self._run_cli("--resume", sdir_d)
+        self.assertEqual(code_d, 2, err_d)
+        self.assertIn("dirty", err_d)
+        self.assertFalse(os.path.exists(os.path.join(sdir_d, "pr-draft.md")))
+
+        # (e) Genuinely valid HEAD + clean worktree + check PASS + valid SHIP receipt -> exit 0
+        sdir_ok, _, _, _ = self._make_verified_checkpoint("r2b1-valid")
+        code_ok, out_ok, err_ok = self._run_cli("--resume", sdir_ok, "--json")
+        self.assertEqual(code_ok, 0, out_ok + err_ok)
+        st_ok = json.loads(out_ok)["state"]
+        self.assertEqual(st_ok["phase"], "completed")
+        self.assertTrue(os.path.isfile(st_ok["pr_draft_path"]))
+
+    def test_26_r2_b2_resume_preserves_config_no_config_and_bare_resume_models(self) -> None:
+        strict_cfg = self.repo.write_external(
+            "strict.yml",
+            "profile: oss-pr\nrun:\n  max_rounds: 1\n  protected_paths:\n    - infra/\n    - .github/workflows/\n",
+        )
+        untrusted_brief = self.repo.write_external(
+            "untrusted-r2b2.md",
+            "---\ntrust: untrusted\n---\n# Fix parse\n\nHandle None safely.\n",
+        )
+        reviewer, _ = self._make_dual_reviewer_stub("rev-r2b2")
+        infra_coder, _ = self._make_coder_stub(
+            "cod-r2b2-infra",
+            """
+with open("src/svc.py", "w", encoding="utf-8") as fh:
+    fh.write("def parse(v):\\n    return (v or '').strip()\\n")
+os.makedirs("infra", exist_ok=True)
+with open("infra/terraform.tf", "w", encoding="utf-8") as fh:
+    fh.write("resource \\"null\\" \\"x\\" {}\\n")
+sys.stdout.write(json.dumps({"summary": "edited infra", "files_changed": ["src/svc.py", "infra/terraform.tf"]}))
+""",
+        )
+        # Start run with --config strict.yml and stop at phase='isolated' by simulating an interrupted checkpoint
+        sdir = self._state_dir("s-r2b2-cfg")
+        # Use dry-run first? No: create a real run interrupted during repro (or start with a failing-on-init trick -> use SIGINT-like checkpoint via first run stopping on skip_repro=False with failing repro, then rewind phase to isolated)
+        # Better: run with --config strict.yml & repro script that creates a checkpoint at phase='isolated'
+        repro_fail = self.repo.write_external("r2b2_fail.py", "import sys\nsys.exit(0)\n")
+        code_init, _, err_init = self._run_cli(
+            "--brief", untrusted_brief,
+            "--config", strict_cfg,
+            "--skip-triage",
+            "--repro-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(repro_fail)}",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(infra_coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir, "--json",
+        )
+        self.assertEqual(code_init, 1, err_init)
+        _, saved = load_state(sdir)
+        self.assertEqual(saved.run_options["config_path"], os.path.realpath(strict_cfg))
+        self.assertTrue(saved.run_options["config_sha256"])
+        self.assertFalse(saved.run_options["no_config"])
+        self.assertEqual(saved.run_options["coder_model"], "claude-opus-5")
+        self.assertEqual(saved.run_options["reviewer_model"], "gemini-2.5-pro")
+
+        # Mark as interrupted at phase='isolated' (with skip_repro=True so resume goes straight to Fix)
+        saved.phase = "isolated"
+        saved.stop_reason = "INTERRUPTED"
+        saved.run_options["skip_repro"] = True
+        save_state(sdir, saved)
+
+        # Bare `no-slop-pr run --resume <state-dir>` (NO --repo, NO --config, NO --coder-*, NO --reviewer-*)
+        # MUST enforce custom protected_paths (`infra/`) AND restore all agent/model options!
+        out_res, err_res = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_res), contextlib.redirect_stderr(err_res):
+            code_res = main(["run", "--resume", sdir, "--json"])
+        self.assertEqual(code_res, 1, out_res.getvalue() + err_res.getvalue())
+        st_res = json.loads(out_res.getvalue())["state"]
+        self.assertEqual(st_res["phase"], "escalated")
+        reasons = st_res["attempts"][0]["blocking_reasons"]
+        self.assertTrue(
+            any("UNTRUSTED_SENSITIVE_PATH_MODIFIED" in r and "infra/terraform.tf" in r for r in reasons),
+            reasons,
+        )
+
+        # Reset checkpoint to isolated and verify modifying the persisted --config file fails fast with exit 2 (SHA-256 mismatch)
+        saved.phase = "isolated"
+        saved.stop_reason = "INTERRUPTED"
+        saved.attempts = []
+        save_state(sdir, saved)
+        with open(strict_cfg, "a", encoding="utf-8") as cfh:
+            cfh.write("# tampered\n")
+        out_mod, err_mod = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_mod), contextlib.redirect_stderr(err_mod):
+            code_mod = main(["run", "--resume", sdir])
+        self.assertEqual(code_mod, 2, err_mod.getvalue())
+        self.assertIn("changed since checkpoint", err_mod.getvalue())
+
+        # Deleting the persisted --config file fails fast with exit 2
+        os.unlink(strict_cfg)
+        out_del, err_del = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_del), contextlib.redirect_stderr(err_del):
+            code_del = main(["run", "--resume", sdir])
+        self.assertEqual(code_del, 2, err_del.getvalue())
+        self.assertIn("Persisted --config file is missing", err_del.getvalue())
+
+        # Bare resume happy path: works end-to-end with ONLY `no-slop-pr run --resume <state-dir>` (no model/agent flags)
+        clean_coder, _ = self._make_coder_stub(
+            "cod-r2b2-clean",
+            """
+with open("src/svc.py", "w", encoding="utf-8") as fh:
+    fh.write("def parse(v):\\n    return (v or '').strip()\\n")
+sys.stdout.write(json.dumps({"summary": "Clean bare resume fix.", "files_changed": ["src/svc.py"]}))
+""",
+        )
+        # Also test --no-config persistence when base branch has a restrictive .no-slop-pr.yml (max_prod_net_lines: 0)
+        self.repo.write(".no-slop-pr.yml", "profile: oss-pr\nbudget:\n  max_prod_net_lines: 0\n")
+        self.base_sha = self.repo.commit("chore: add zero prod budget config on main")
+        sdir_nc = self._state_dir("s-r2b2-noconfig")
+        code_nc0, _, err_nc0 = self._run_cli(
+            "--brief", self.brief_path,
+            "--no-config",
+            "--skip-triage",
+            "--repro-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(repro_fail)}",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(clean_coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_nc, "--json",
+        )
+        self.assertEqual(code_nc0, 1, err_nc0)
+        _, st_nc = load_state(sdir_nc)
+        self.assertTrue(st_nc.run_options["no_config"])
+        self.assertIsNone(st_nc.run_options["config_path"])
+        st_nc.phase = "isolated"
+        st_nc.stop_reason = "INTERRUPTED"
+        st_nc.run_options["skip_repro"] = True
+        save_state(sdir_nc, st_nc)
+
+        # Bare resume (NO --no-config, NO --coder-model, NO --reviewer-model) succeeds because no_config=True persisted!
+        out_nc, err_nc = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_nc), contextlib.redirect_stderr(err_nc):
+            code_nc = main(["run", "--resume", sdir_nc, "--json"])
+        self.assertEqual(code_nc, 0, out_nc.getvalue() + err_nc.getvalue())
+        self.assertEqual(json.loads(out_nc.getvalue())["state"]["phase"], "completed")
+
+    def test_27_r2_b3_repro_file_locking_patterns_and_fail_closed_explicit_repro(self) -> None:
+        self.repo.write("packages/api/tests/test_bug.py", "def test_x():\n    assert False\n")
+        self.repo.write("spec/bug_spec.rb", "describe 'bug' do\nend\n")
+        self.repo.write("scripts/check_bug.py", "import sys\nfrom src.svc import parse\nassert parse(None) == ''\n")
+        self.repo.write("scripts/repro.sh", "#!/bin/sh\nexit 1\n")
+        self.repo.write(
+            "tests/test_fail.py",
+            "import unittest\nfrom src.svc import parse\n"
+            "class T(unittest.TestCase):\n    def test_n(self):\n        self.assertEqual(parse(None), '')\n",
+        )
+        self.base_sha = self.repo.commit("test: add multi-layout repro files")
+
+        # 1. All 5+ common command forms lock their target files deterministically
+        self.assertEqual(
+            extract_repro_file_candidates("cd packages/api && pytest tests/test_bug.py", self.repo.root),
+            ["packages/api/tests/test_bug.py"],
+        )
+        self.assertEqual(
+            extract_repro_file_candidates("cd packages/api; pytest tests/test_bug.py", self.repo.root),
+            ["packages/api/tests/test_bug.py"],
+        )
+        self.assertEqual(
+            extract_repro_file_candidates("bundle exec rspec spec/bug_spec.rb:42", self.repo.root),
+            ["spec/bug_spec.rb"],
+        )
+        self.assertEqual(
+            extract_repro_file_candidates("bundle exec rspec spec/bug_spec.rb:42:10", self.repo.root),
+            ["spec/bug_spec.rb"],
+        )
+        self.assertEqual(
+            extract_repro_file_candidates("bash -lc 'pytest tests/test_svc.py'", self.repo.root),
+            ["tests/test_svc.py"],
+        )
+        self.assertEqual(
+            extract_repro_file_candidates("sh -c 'cd packages/api && pytest tests/test_bug.py'", self.repo.root),
+            ["packages/api/tests/test_bug.py"],
+        )
+        dir_locked = extract_repro_file_candidates("pytest tests/", self.repo.root)
+        self.assertIn("tests/test_svc.py", dir_locked)
+        self.assertIn("tests/test_fail.py", dir_locked)
+        self.assertEqual(
+            extract_repro_file_candidates("python scripts/check_bug.py", self.repo.root),
+            ["scripts/check_bug.py"],
+        )
+        self.assertEqual(
+            extract_repro_file_candidates("./scripts/repro.sh", self.repo.root),
+            ["scripts/repro.sh"],
+        )
+
+        # 2. Fail-closed explicit --repro-cmd: mistyped nonexistent path -> REPRO_NO_LOCKABLE_FILES
+        reviewer, _ = self._make_dual_reviewer_stub("rev-r2b3")
+        coder, cod_log = self._make_coder_stub(
+            "cod-r2b3",
+            """
+with open("src/svc.py", "w", encoding="utf-8") as fh:
+    fh.write("def parse(v):\\n    return (v or '').strip()\\n")
+sys.stdout.write(json.dumps({"summary": "Fixed parse(None).", "files_changed": ["src/svc.py"]}))
+""",
+        )
+        for label, bad_cmd in (
+            ("typo_pytest", "pytest tests/typo.py"),
+            ("typo_unittest", f"{shlex.quote(sys.executable)} -m unittest tests/typo.py"),
+            ("zero_lockable_false", "false"),
+            ("zero_lockable_unittest", f"{shlex.quote(sys.executable)} -m unittest"),
+        ):
+            with self.subTest(case=label):
+                sdir = self._state_dir(f"s-r2b3-{label}")
+                code, out, err = self._run_cli(
+                    "--brief", self.brief_path, "--skip-triage",
+                    "--repro-cmd", bad_cmd,
+                    "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+                    "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+                    "--state-dir", sdir, "--json",
+                )
+                self.assertEqual(code, 1, out + err)
+                st = json.loads(out)["state"]
+                self.assertEqual(st["phase"], "failed")
+                self.assertIn("REPRO_NO_LOCKABLE_FILES", st["stop_reason"])
+                self.assertIn("--repro-file", st["stop_reason"])
+                self.assertIn("--allow-repro-edit", st["stop_reason"])
+        self.assertEqual(self._read_jsonl(cod_log), [])
+
+        # 3. Same 0-lockable-file command succeeds with --repro-file OR --allow-repro-edit, and inline -c is allowed
+        sdir_rf = self._state_dir("s-r2b3-repro-file")
+        code_rf, out_rf, err_rf = self._run_cli(
+            "--brief", self.brief_path, "--skip-triage",
+            "--repro-cmd", f"{shlex.quote(sys.executable)} -m unittest discover -k test_n",
+            "--repro-file", "tests/test_fail.py",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_rf, "--json",
+        )
+        self.assertEqual(code_rf, 0, out_rf + err_rf)
+        self.assertIn("tests/test_fail.py", json.loads(out_rf)["state"]["repro_files"])
+
+        sdir_ae = self._state_dir("s-r2b3-allow-edit")
+        code_ae, out_ae, err_ae = self._run_cli(
+            "--brief", self.brief_path, "--skip-triage",
+            "--repro-cmd", f"{shlex.quote(sys.executable)} -m unittest discover -k test_n",
+            "--allow-repro-edit",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_ae, "--json",
+        )
+        self.assertEqual(code_ae, 0, out_ae + err_ae)
+
+        sdir_inline = self._state_dir("s-r2b3-inline")
+        inline_cmd = f"{shlex.quote(sys.executable)} -c \"from src.svc import parse; assert parse(None) == ''\""
+        code_in, out_in, err_in = self._run_cli(
+            "--brief", self.brief_path, "--skip-triage",
+            "--repro-cmd", inline_cmd,
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_inline, "--json",
+        )
+        self.assertEqual(code_in, 0, out_in + err_in)
+        self.assertEqual(json.loads(out_in)["state"]["phase"], "completed")
+
+        # 4. Agent-driven repro passes repro_cmd to extract_repro_file_candidates even if repro_files is empty
+        agent_repro_coder, _ = self._make_coder_stub(
+            "cod-r2b3-agent",
+            f"""
+if mode == "repro":
+    sys.stdout.write(json.dumps({{
+        "reproduced": True,
+        "repro_command": {f"{shlex.quote(sys.executable)} -m unittest tests/test_fail.py"!r},
+        "repro_files": [],
+        "summary": "reproduced via existing test",
+        "reason_if_not": ""
+    }}))
+else:
+    with open("src/svc.py", "w", encoding="utf-8") as fh:
+        fh.write("def parse(v):\\n    return (v or '').strip()\\n")
+    sys.stdout.write(json.dumps({{"summary": "Fixed parse(None).", "files_changed": ["src/svc.py"]}}))
+""",
+        )
+        sdir_ag = self._state_dir("s-r2b3-agent")
+        code_ag, out_ag, err_ag = self._run_cli(
+            "--brief", self.brief_path, "--skip-triage",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(agent_repro_coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_ag, "--json",
+        )
+        self.assertEqual(code_ag, 0, out_ag + err_ag)
+        self.assertIn("tests/test_fail.py", json.loads(out_ag)["state"]["repro_files"])
+
+    def test_28_r2_polish_coverage_lock_commit_subject_leading_slash_and_surrogates(self) -> None:
+        # 1. Commit subject sanitizer preserves legitimate English phrases while stripping AI tool attributions
+        self.assertEqual(
+            _sanitize_commit_subject("Files created by root are unreadable"),
+            "fix: Files created by root are unreadable",
+        )
+        self.assertEqual(
+            _sanitize_commit_subject("Document generated by template engine"),
+            "fix: Document generated by template engine",
+        )
+        self.assertEqual(
+            _sanitize_commit_subject("Fix crash " + "Generated " + "by Claude"),
+            "fix: Fix crash",
+        )
+        self.assertEqual(
+            _sanitize_commit_subject("Fix crash " + "Written " + "with Cursor"),
+            "fix: Fix crash",
+        )
+
+        # 2. protected_paths leading '/' matches repo-relative paths
+        self.assertTrue(is_sensitive_untrusted_path("infra/terraform.tf", protected_paths=("/infra/",)))
+        self.assertTrue(is_sensitive_untrusted_path("Makefile", protected_paths=("/Makefile",)))
+        self.assertFalse(is_sensitive_untrusted_path("src/svc.py", protected_paths=("/infra/",)))
+
+        # 3. Runtime .coverage created during repro_cmd does NOT get locked or deadlock Fix,
+        #    AND lone UTF-16 surrogates in coder summary do not raise UnicodeEncodeError when writing pr-draft.md
+        reviewer, _ = self._make_dual_reviewer_stub("rev-r2pol")
+        repro_cmd = self._repro_python_cmd()
+        cov_surrogate_coder, _ = self._make_coder_stub(
+            "cod-r2pol",
+            f"""
+if mode == "repro":
+    with open("tests/test_repro.py", "w", encoding="utf-8") as fh:
+        fh.write(
+            "import os, unittest\\nfrom src.svc import parse\\n"
+            "class T(unittest.TestCase):\\n"
+            "    def test_none(self):\\n"
+            "        with open('.coverage', 'w', encoding='utf-8') as cf:\\n"
+            "            cf.write(f'pid={{os.getpid()}}\\\\n')\\n"
+            "        self.assertEqual(parse(None), '')\\n"
+        )
+    sys.stdout.write(json.dumps({{
+        "reproduced": True,
+        "repro_command": {repro_cmd!r},
+        "repro_files": ["tests/test_repro.py"],
+        "summary": "repro creates .coverage at runtime",
+        "reason_if_not": ""
+    }}))
+else:
+    with open("src/svc.py", "w", encoding="utf-8") as fh:
+        fh.write("def parse(v):\\n    return (v or '').strip()\\n")
+    sys.stdout.write('{{"summary": "Guard None safely \\\\ud800 end", "files_changed": ["src/svc.py"]}}')
+""",
+        )
+        sdir = self._state_dir("s-r2pol")
+        code, out, err = self._run_cli(
+            "--brief", self.brief_path, "--skip-triage",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(cov_surrogate_coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir, "--json",
+        )
+        self.assertEqual(code, 0, out + err)
+        st = json.loads(out)["state"]
+        self.assertEqual(st["phase"], "completed")
+        self.assertIn("tests/test_repro.py", st["repro_files"])
+        self.assertNotIn(".coverage", st["repro_files"])
+        with open(st["pr_draft_path"], "r", encoding="utf-8") as dfh:
+            draft_text = dfh.read()
+        self.assertIn("Guard None safely ? end", draft_text)
+        # Also verify state.json round-trips cleanly without lone surrogates
+        with open(os.path.join(sdir, "state.json"), "r", encoding="utf-8") as sfh:
+            self.assertNotIn("\\ud800", sfh.read())
 
 
 if __name__ == "__main__":

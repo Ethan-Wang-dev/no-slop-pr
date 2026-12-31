@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import tempfile
+from typing import Any
 
 from no_slop_pr.git_ops import GitError, get_current_branch, get_repo_root, is_inside_repo
 from no_slop_pr.models import TERMINAL_RUN_PHASES, PipelineError, RunState
@@ -81,6 +82,25 @@ def atomic_write_text(path: str, content: str) -> str:
     return path
 
 
+def sanitize_utf8_text(text: str) -> str:
+    """Replace lone UTF-16 surrogates so text is guaranteed valid UTF-8."""
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def sanitize_json_value(value: Any) -> Any:
+    """Recursively sanitize strings inside JSON-serializable data so lone surrogates never persist."""
+    if isinstance(value, str):
+        return sanitize_utf8_text(value)
+    if isinstance(value, list):
+        return [sanitize_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (sanitize_utf8_text(k) if isinstance(k, str) else k): sanitize_json_value(v)
+            for k, v in value.items()
+        }
+    return value
+
+
 def save_state(state_dir: str, state: RunState) -> str:
     """Persist `state.json` (and initial `brief.json`) atomically inside `state_dir`."""
     try:
@@ -89,9 +109,9 @@ def save_state(state_dir: str, state: RunState) -> str:
         raise PipelineError(f"Unable to create state directory {state_dir}: {exc}") from exc
     brief_path = os.path.join(state_dir, BRIEF_FILENAME)
     if not os.path.exists(brief_path):
-        atomic_write_text(brief_path, json.dumps(state.brief.to_dict(), indent=2) + "\n")
+        atomic_write_text(brief_path, json.dumps(sanitize_json_value(state.brief.to_dict()), indent=2) + "\n")
     state_path = os.path.join(state_dir, STATE_FILENAME)
-    return atomic_write_text(state_path, json.dumps(state.to_dict(), indent=2) + "\n")
+    return atomic_write_text(state_path, json.dumps(sanitize_json_value(state.to_dict()), indent=2) + "\n")
 
 
 def load_state(path: str) -> tuple[str, RunState]:

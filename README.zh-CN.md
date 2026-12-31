@@ -6,7 +6,7 @@
 
 **仓库维护者阻拦 AI slop PR，我们专门创造 no AI slop PR。**
 
-一套零依赖的 **Code CLI + Agent Skill** 工具箱（`v0.4.0`），既支持分步执行（`triage`、`check`、`review`、`verify`），也支持一条命令跑完本地 Blueprint 闭环流水线（`no-slop-pr run`）。
+一套零依赖的 **Code CLI + Agent Skill** 工具箱（`v0.4.1`），既支持分步执行（`triage`、`check`、`review`、`verify`），也支持一条命令跑完本地 Blueprint 闭环流水线（`no-slop-pr run`）。
 
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -23,7 +23,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr v0.4.0 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、反作弊与受保护路径拦截）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
+  <img alt="no-slop-pr v0.4.1 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、反作弊与受保护路径拦截）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
 </picture>
 
 <sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a> 获取完整参数、配置键、退出码与信任边界，或安装内置 <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>。</sub>
@@ -68,7 +68,7 @@ no-slop-pr init --skill
 no-slop-pr init --agent
 ```
 
-### 3. 方式 A — 一条命令跑完 Blueprint 闭环（`no-slop-pr run`，`v0.4.0` 新增）
+### 3. 方式 A — 一条命令跑完 Blueprint 闭环（`no-slop-pr run`，`v0.4.1`）
 
 ```sh
 # 本地研发 / 自查发现的 Bug（受信任的 TaskBrief .md 或 .json）
@@ -158,7 +158,7 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 
 `no-slop-pr` 把内置 6 文件 Agent Skill（`skills/no-slop-pr/`）和五个核心命令（`run`、`triage`、`check`、`review`、`verify`）以及 `init` 串成一体。
 
-### 1. `no-slop-pr run` — 确定性 + Agent 协作的 Blueprint 闭环流水线（`v0.4.0`）
+### 1. `no-slop-pr run` — 确定性 + Agent 协作的 Blueprint 闭环流水线（`v0.4.1`）
 
 ```text
 输入与清洗 -> 写前筛选 -> 隔离 Worktree -> 复现先红并锁定
@@ -170,6 +170,13 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 - **防提示词注入清洗 + 维护者背书门控（Issue Endorsement Gate）**：`--issue` 输入一律标记为 `untrusted`，先剥离不可见/双向控制字符并 fail-closed 清理 HTML/Markdown 注释，包裹在 `<untrusted_issue_data>` 内，与本地仓库规范文档严格隔离。在 `run.issue_policy: require-endorsement`（`oss-pr` 默认值）下，只有 Issue 作者或评论者具备 GitHub `OWNER`、`MEMBER` 或 `COLLABORATOR` 身份（或人工显式传 `--confirmed-issue`）时，才放宽 `COLD_PATH_PRECONDITIONS` 冷路径上限。
 - **敏感路径硬拦 + SHA-256 复现文件锁**：不可信任务禁止修改 `run.protected_paths`（`.github/workflows/`、`.github/actions/`、`.git/`、钩子、`.no-slop-pr.yml`、`.mcp.json` 及各类 Agent 配置文件/目录）。复现阶段先在未改动基线上验证非零退出（Red），并用 SHA-256 锁定复现测试文件（支持 `--repro-file <path>`），修复轮次篡改复现测试会直接被拒（除非显式传 `--allow-repro-edit`）。
 - **可配置策略与校验续跑**：在基准分支 `.no-slop-pr.yml` 的 `run:` 段配置 `issue_policy`、`max_rounds`（`1..5`，默认 `2`）与 `protected_paths`，也支持 `--issue-policy`、`--max-rounds`、`--skip-triage`、`--skip-repro`、`--dry-run`、`--confirmed-issue` 命令行参数。每步落盘仓库外检查点，`--resume <state-dir>` 会恢复已保存的配置与模型，并在收尾前重新核验 `HEAD`、干净工作树、`check` 与审查回执。
+- **零 token 预取上下文**：调用 LLM 前，先用 AST 和符号匹配从 `base_sha` 提取相关代码，默认上限 `25000` 字节。跳过指向仓库外的符号链接、密钥文件和二进制文件，并过滤 `now`、`int` 等内建名。用 `--no-hydrate` 关闭。
+- **精简阶段交接**：阶段之间传递不超过 1.5KB（`1536B`）的结构化 JSON `StageHandoff`。提示词的静态前缀保持不变，便于命中缓存；动态内容放在 `=== DYNAMIC TASK PAYLOAD ===` 之后。
+- **L1/L2 审查分流**：`--review-lane auto` 对 L1 走 `fast`，对 L2 走 `dual`。满足任一条件即升级为 `dual (L2)`：生产代码净增超过 35 行、新增超过 65 行、triage 判定为 L2、涉及至少 3 个生产文件，或路径命中 `auth`、`security`、`migration`、`concurrency` 等高风险关键词。
+- **独立 Angle B 审查**：按严格维护者视角的 100 分制评分，另设 4 项一票否决。L2 需达到 90 分，L1 强制 `dual` 时需达到 85 分。`DROP` 立即终止，`FIX_FIRST` 进入重试。
+- **按级别检查 diff**：`check --tier {L1,L2}` 用于 `oss-pr`。L1（默认）上限为生产代码净增 35 行、新增 65 行；L2 为净增 70 行、新增 110 行。仓库自身的更严上限始终优先。
+- **可续跑的预算上限**：达到 `--max-tokens` 或 `--max-cost-usd` 后，以 `BUDGET_EXCEEDED` 停止，退出码为 `1`。预算不变时续跑不会产生新的 LLM 调用，调高后从中断处继续。
+- **本地用量账本**：全流程 token 与美元费用写在 `pr-draft.md` 的 `<!-- LOCAL-ONLY WORKSPACE FOOTER ... -->` 之下，仅供本地查看，不要复制到 GitHub PR 正文。
 - **绝不自动推送**：始终停在本地，保留干净特性分支、仓库外 worktree、审查回执和 `pr-draft.md`（若耗尽重试轮次则输出 `escalation-summary.md`）。
 
 ### 2. `no-slop-pr triage` + 内置 Agent Skill — 写前发现与 7 问止损门
@@ -211,6 +218,26 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 <details>
 <summary><code>run</code> 参数、阶段、Issue 背书门控与续跑契约</summary>
+
+`v0.4.1` 新增参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `--setup-cmd "CMD"` | 初始化 worktree，覆盖 `run.setup_cmd`；空字符串表示禁用。`untrusted` 运行会移除敏感环境变量 |
+| `--hydrate-max-bytes N` | 预取上下文的字节上限，默认取配置值或 `25000`；`0` 表示禁用 |
+| `--no-hydrate` | 关闭上下文预取 |
+| `--max-tokens N` | token 上限，达到后停止，可续跑 |
+| `--max-cost-usd X` | 美元费用上限，达到后停止，可续跑 |
+| `--no-max-cost-usd` | 取消美元费用上限 |
+| `--review-lane {auto,fast,dual}` | 审查通道；`auto` 对 L1 用 `fast`，对 L2 用 `dual` |
+| `--angle-b-agent {auto,claude,codex,gemini,custom}` | Angle B 使用的 Agent |
+| `--angle-b-cmd "CMD"` | Angle B 的自定义命令 |
+| `--angle-b-model M` | Angle B 使用的模型 |
+| `--coder-retry-agent {auto,claude,codex,gemini,custom}` | 第 2 轮起使用的编码 Agent |
+| `--coder-retry-cmd "CMD"` | 第 2 轮起使用的自定义编码命令 |
+| `--coder-retry-model M` | 第 2 轮起使用的编码模型 |
+
+`--angle-b-*`、`--coder-retry-agent` 和 `--coder-retry-cmd` 只能通过命令行设置，不能写入 `.no-slop-pr.yml` 的 `run:`。
 
 ```text
 no-slop-pr run (--brief FILE | --issue URL | --resume STATE_PATH)
@@ -388,9 +415,35 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="no-slop-pr v0.4.0 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、6 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
+  <img alt="no-slop-pr v0.4.1 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、6 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
 </picture>
 </div>
+
+## Token 效率实测对比（`v0.4.0` vs `v0.4.1`）
+
+测试仓库为合成的 Python 项目，共 18 个模块、6,269 行。两个版本使用相同的编码 CLI（Gemini）和独立审查 CLI（Claude Opus），测试任务为 448 行的 `src/app/parser.py` 中 `parse_rate_limit_header` 在收到 RFC 7231 HTTP-date 格式 `Retry-After` 时抛出 `ValueError`。
+
+| 指标 | `v0.4.0` | `v0.4.1` | 变化 |
+| --- | ---: | ---: | ---: |
+| 轮次与结果 | 2 轮（`FIX_FIRST` → `SHIP`） | 1 轮（`SHIP`，L1 `fast`） | — |
+| 总耗时 | 271.80s | **185.55s** | **-31.7%** |
+| CLI 调用次数 | 6（编码 4 + 审查 2） | 4（编码 3 + 审查 1） | -33.3% |
+| 编码 CLI token（不含缓存读取） | 188,321 | **132,935** | **-29.4%** |
+| 其中：输入 | 172,045 | 121,280 | -29.5% |
+| 其中：输出（含思考） | 16,276 | 11,655 | -28.4% |
+| 编码 CLI `cache_read` | 630,254 | **345,392** | **-45.2%** |
+| 审查 CLI token | 17,536 | **8,618** | **-50.9%** |
+| 审查 CLI 费用（USD） | $0.1533 | **$0.0707** | **-53.9%** |
+
+总量下降有一部分来自少跑一轮。分阶段看，每个阶段预取约 10.6KB 上下文（各阶段总 prompt 字节数从 `17.7KB` 升至 `45.5KB`）后：
+
+- `repro`：耗时 `-21.6%`，token `-18.8%`，`cache_read` `-51.8%`。
+- `fix` 第 1 轮：token `-6.4%`，`cache_read` `-25.7%`。
+- `triage`：token `+4.4%`，其中输出 `-12.5%`。该数据测于加入内建名过滤之前。
+
+另测了一处敏感路径改动：`src/app/auth.py` 的生产代码 `+14/-11`，净增 3 行，自动升级为 `dual (L2)`。Angle A 结论为 `SHIP`，Angle B 为 `APPROVE (91/100)`，未触发否决项。
+
+以上结果来自单个合成仓库的单次配对对比，实际用量会随仓库、Issue 和模型变化。
 
 ## 来源与真实自测
 
@@ -473,6 +526,12 @@ verify:
 run:
   issue_policy: require-endorsement # require-endorsement | always-strict | trust-issue（internal-dev 默认：trust-issue）
   max_rounds: 2                     # 有界修复/审查重试轮次（1..5）
+  setup_cmd: ""                     # worktree 初始化命令；空字符串表示禁用
+  hydrate_max_bytes: 25000          # 预取上下文的字节上限；0 表示禁用
+  max_tokens: null                  # token 总量上限；null 表示不限
+  max_cost_usd: null                # 美元费用上限；null 表示不限
+  review_lane: auto                 # auto | fast | dual
+  coder_retry_model: ""             # 第 2 轮起使用的编码模型（可选）
   protected_paths:                  # 不可信 Issue 禁止修改的路径
     - .github/workflows/
     - .github/actions/
@@ -553,6 +612,7 @@ PYTHONPATH=src python3 eval/run_replay.py
 
 ## 路线图
 
+- **`v0.4.1` 已发布**：零 token 上下文预取、`StageHandoff` 阶段交接、本地用量账本、可续跑的预算上限、L1/L2 审查分流与独立 Angle B 审查、第 2 轮起切换编码 Agent 或模型、`--setup-cmd` 初始化 worktree。AI 署名检测改为行首匹配，避免误报 PR 模板复选框和许可证合规文本；`tests/` 下的 fixture 归类为 `test`；Issue 评论改为读取最新分页。
 - **`v0.4.0` 已发布**：`no-slop-pr run` 本地 Blueprint 端到端 Bug-to-PR 闭环流水线（仓库外隔离 worktree、复现先红 SHA-256 锁定、有界跨模型修复与审查循环、带校验的 `--resume` 续跑、Issue 背书门控、防注入清洗、`.no-slop-pr.yml` 可配置 `run:` 策略），以及扩展后的 6 文件内置 Agent Skill（`SKILL.md` + 5 份参考手册）。
 - **`v0.3.0` 已发布**：`no-slop-pr triage`（写前 7 问止损门 + `--mode contributor|maintainer`）、内置开源 Agent Skill（`skills/no-slop-pr/`），以及 `no-slop-pr init --skill` / `--agent`。
 

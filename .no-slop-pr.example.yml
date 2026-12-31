@@ -1,4 +1,4 @@
-# Example configuration for no-slop-pr (v0.4.0 schema)
+# Example configuration for no-slop-pr (v0.4.1 schema)
 # Loaded from `<base>:.no-slop-pr.yml` so PR diffs cannot weaken their own rules.
 # Supported YAML subset: flat keys, 2-level sections, inline/block lists, scalars, `#` comments.
 profile: oss-pr # oss-pr | internal-dev
@@ -20,6 +20,7 @@ checks:
   block_local_paths: true # set false in private single-machine repos while keeping block_secrets: true
   block_ai_trailers: true
   extra_blocked_patterns: []
+  ignore_paths: []
 
 verify:
   require_distinct_reviewer_model: true
@@ -46,3 +47,9 @@ run:
     - AGENTS.md
     - CLAUDE.md
     - GEMINI.md
+  setup_cmd: "" # optional worktree bootstrap command run right after creating the worktree
+  hydrate_max_bytes: 25000 # max UTF-8 bytes for zero-token pre-hydration context (0 disables)
+  max_tokens: null # optional positive integer total token budget hard-stop across LLM stages
+  max_cost_usd: null # optional positive USD cost budget hard-stop across LLM stages
+  review_lane: auto # auto (L1=fast, L2=dual) | fast | dual
+  coder_retry_model: "" # optional coder model id for Round >= 2 retry escalation

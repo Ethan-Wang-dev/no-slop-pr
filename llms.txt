@@ -1,6 +1,6 @@
 # no-slop-pr
 
-> End-to-end Code CLI + Agent Skill toolkit (v0.4.0) for Python 3.10+ with zero third-party dependencies, serving upstream contributors, repository maintainers self-auditing their own repos, and local everyday bug fixes. `run` executes a local Blueprint Bug-to-PR closed-loop pipeline (intake & sanitization -> triage -> isolated off-repo worktree -> repro-first SHA-256 Red lock -> minimal fix Green -> `check` -> cross-model `review` -> bounded retry -> local `pr-draft.md`, never auto-pushing); `triage` runs a pre-code 7-question kill-switch before branching or coding; the bundled 6-file Agent Skill (`skills/no-slop-pr/`) encodes discovery, shift-left author anti-patterns, external issue etiquette, minimal origin fixes, and dual-perspective PR review; `check` enforces the zero-token hard floor; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) and writes a HEAD-bound receipt; `verify` validates review receipts.
+> End-to-end Code CLI + Agent Skill toolkit (v0.4.1) for Python 3.10+ with zero third-party dependencies, serving upstream contributors, repository maintainers self-auditing their own repos, and local everyday bug fixes. `run` executes a local Blueprint Bug-to-PR closed-loop pipeline (intake & sanitization -> triage -> isolated off-repo worktree -> repro-first SHA-256 Red lock -> minimal fix Green -> `check` -> cross-model `review` -> bounded retry -> local `pr-draft.md`, never auto-pushing); `triage` runs a pre-code 7-question kill-switch before branching or coding; the bundled 6-file Agent Skill (`skills/no-slop-pr/`) encodes discovery, shift-left author anti-patterns, external issue etiquette, minimal origin fixes, and dual-perspective PR review; `check` enforces the zero-token hard floor; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) and writes a HEAD-bound receipt; `verify` validates review receipts.
 
 ## Agent Execution Protocol
 
@@ -77,6 +77,28 @@ Key flags:
 - `--state-dir <dir>` (off-repo checkpoint/artifact directory; default `<tmpdir>/no-slop-pr-runs/<run-id>`), `--worktree-dir <dir>` (off-repo isolated worktree; default `<state-dir>/worktree`), `--branch <name>` (default `no-slop-pr/<slug>-<id>`)
 - `--issue-policy {require-endorsement,always-strict,trust-issue}` (default: config `run.issue_policy`, `require-endorsement` for `oss-pr`, `trust-issue` for `internal-dev`), `--confirmed-issue` (one-off operator vouch lifting `COLD_PATH_PRECONDITIONS` for a linked issue)
 - `--skip-triage`, `--skip-repro`, `--dry-run`, `--keep-worktree` / `--no-keep-worktree` (default `true`), `--cleanup-on-drop` / `--no-cleanup-on-drop` (default `true`), `--json`
+
+Key flags added in v0.4.1:
+- `--setup-cmd "CMD"`: run after worktree creation. Overrides `run.setup_cmd`; empty string disables. Sensitive env vars are stripped on untrusted runs.
+- `--hydrate-max-bytes N`: pre-hydration cap in UTF-8 bytes. Default: config or `25000`; `0` disables.
+- `--no-hydrate`: same as `--hydrate-max-bytes 0`.
+- `--max-tokens N`: total token budget across LLM stages.
+- `--max-cost-usd X`: total USD budget across LLM stages.
+- `--no-max-cost-usd`: disable the USD budget, overriding config and the value persisted for `--resume`.
+- `--review-lane {auto,fast,dual}`: default `auto`. `fast` runs Angle A; `dual` runs Angle A and Angle B.
+- `--angle-b-agent {auto,claude,codex,gemini,custom}`, `--angle-b-cmd "CMD"`, `--angle-b-model M`: Angle B reviewer. Defaults to the matching `--reviewer-*` values in a fresh session. The model must differ from coder model(s) unless `--allow-same-model` is set.
+- `--coder-retry-agent {auto,claude,codex,gemini,custom}`, `--coder-retry-cmd "CMD"`, `--coder-retry-model M`: coder for Round >= 2. Agent and command default to `--coder-agent` and `--coder-cmd`. The model overrides `run.coder_retry_model` and must differ from reviewer model(s) unless `--allow-same-model` is set.
+
+Guards added in v0.4.1:
+- Lane routing: `auto` selects `dual` (L2) if `prod_net > 35`, `prod_added > 65`, `triage_tier == "L2"`, there are `>= 3` prod files, or a path matches a high-risk keyword (`auth`/`oauth`, `security`, `permission`, `crypto`, `token`, `session`, `migration`, `state`/`statemachine`, `lock`/`deadlock`, `concurrency`, `scheduler`, `workflow`). Otherwise it selects `fast` (L1).
+- Angle B pass bar: `>= 90/100` for L2, or `>= 85/100` when `dual` is forced on L1. `vetoes` and `blocking_issues` must be empty. `DROP` aborts with `ANGLE_B_DROP`; `FIX_FIRST` starts a bounded retry.
+- Budget stop: `BUDGET_EXCEEDED`, `phase="escalated"`, exit `1`. `--resume` with an unchanged budget makes 0 new LLM calls. A raised budget resumes without re-running completed stages.
+- Pre-hydration: anchored to `base_sha`. Skips secrets, binaries, lockfiles, and symlinks that escape the repo root.
+- Stage handoff: structured JSON, at most `1536` bytes.
+
+Artifact changes in v0.4.1:
+- `state.json` contains `usage_ledger` with tokens and USD cost. Missing or corrupt CLI usage data is marked `estimated`.
+- `pr-draft.md` shows the ledger below the `LOCAL-ONLY WORKSPACE FOOTER` comment. Do not include that part in a GitHub PR body.
 
 Deterministic guards inside `run`:
 - **Model heterogeneity**: enforces distinct normalized model families between `--coder-model` and `--reviewer-model` before launching any agent unless `--allow-same-model` is passed.
@@ -221,9 +243,10 @@ Trust boundary: the reviewer's JSON is self-declared by the reviewer model and i
 - `--draft <file>` (repeatable; scan PR/issue draft text files)
 - `--fake-timers` (allow test sleeps under fake timers)
 - `--allow-dirty` (allow uncommitted tracked changes)
+- `--tier {L1,L2}` (budget tier for `oss-pr`: `L1` allows `<=35` net / `<=65` added prod lines, default; `L2` allows `<=70` net / `<=110` added; stricter repo caps still apply)
 - `--json` (emit structured JSON)
 
-What it blocks: weakened or skipped tests (`TEST_SKIP_OR_ONLY_ADDED` for unconditional skips such as `test.skip()`, `test.skip('name', fn)`, `describe.skip`, `test.skip(true, ...)`; Playwright-style conditional runtime skips `test.skip(condition, 'reason')` / `it.skip(condition, 'reason')` / `test.fixme(condition, 'reason')` only warn with `TEST_CONDITIONAL_SKIP_ADDED`), test files renamed out of discovery, flaky and aliased sleeps in tests, secrets, local home paths, AI trailers, `extra_blocked_patterns`, edits to `.no-slop-pr.yml`, and diff sprawl over the budget.
+What it blocks: weakened or skipped tests (`TEST_SKIP_OR_ONLY_ADDED` for unconditional skips such as `test.skip()`, `test.skip('name', fn)`, `describe.skip`, `test.skip(true, ...)`; Playwright-style conditional runtime skips `test.skip(condition, 'reason')` / `it.skip(condition, 'reason')` / `test.fixme(condition, 'reason')` only warn with `TEST_CONDITIONAL_SKIP_ADDED`), test files renamed out of discovery, flaky and aliased sleeps in tests, secrets, local home paths, line-start anchored AI trailers (PR template checkboxes and license compliance text do not trigger them; covers `Cline`, `Roo Code`, `OpenHands`, `SWE-agent`, `Qwen`, `DeepSeek`, etc.), `extra_blocked_patterns`, edits to `.no-slop-pr.yml`, and diff sprawl over the budget. Fixtures such as `tests/fixtures/*.md` and `tests/testdata/*.txt` classify as `test`, not `doc`.
 
 ## verify
 
@@ -257,7 +280,7 @@ Packaged both at repo root (`skills/no-slop-pr/`, compatible with `npx skills ad
 
 ## Exit Codes (check / verify / init)
 
-Global flag: `--version` (prints `no-slop-pr 0.4.0`).
+Global flag: `--version` (prints `no-slop-pr 0.4.1`).
 
 - `0`: `PASS` (or `init` / `verify --template` succeeded)
 - `1`: gate `FAIL` (or `init` overwrite conflict without `--force`)
@@ -293,6 +316,12 @@ Built-in minimal validated YAML subset (top-level keys, 2-level section maps, in
   - `issue_policy`: `require-endorsement` (`oss-pr`) | `trust-issue` (`internal-dev`); valid values: `require-endorsement`, `always-strict`, `trust-issue`
   - `max_rounds`: `2` (integer in `1..5`)
   - `protected_paths`: list of directory prefixes/globs/filenames blocked on untrusted issues (defaults to `.github/workflows/`, `.github/actions/`, `.git/`, `.githooks/`, `.husky/`, `.pre-commit-config.yaml`, `.no-slop-pr.yml`, `.mcp.json`, `.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)
+  - `setup_cmd`: `""` (worktree bootstrap command; empty disables it)
+  - `hydrate_max_bytes`: `25000` (pre-hydration cap in UTF-8 bytes; `0` disables it)
+  - `max_tokens`: `null` (optional positive integer total token budget)
+  - `max_cost_usd`: `null` (optional positive USD cost budget)
+  - `review_lane`: `auto` (`auto | fast | dual`)
+  - `coder_retry_model`: `""` (optional coder model id for Round >= 2; retry/Angle B agent and command flags are CLI-only)
 
 File classification:
 - `meta` (excluded from budgets): common lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `cargo.lock`, `go.sum`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `bun.lock`, `bun.lockb`) and `.github/workflows/*.yml|yaml`.
@@ -330,9 +359,10 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
 ## Links
 
 ### Docs & Templates
+- [AGENTS.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/AGENTS.md): Commands, architecture rules, and invariants for coding agents working on this repo
 - [README.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.md): Project overview, quick start, Blueprint `run` + standalone workflow, and collapsible reference docs
 - [README.zh-CN.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.zh-CN.md): Simplified Chinese README with full parity to README.md
-- [.no-slop-pr.example.yml](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/.no-slop-pr.example.yml): Full v0.4.0 configuration example including `run:` policy
+- [.no-slop-pr.example.yml](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/.no-slop-pr.example.yml): Full v0.4.1 configuration example including `run:` policy
 - [hooks/pre-push.example](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/hooks/pre-push.example): Safe POSIX git pre-push hook template
 - [LICENSE](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/LICENSE): MIT License
 
@@ -359,8 +389,11 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
   - [src/no_slop_pr/intake/brief.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/intake/brief.py): Local `.md` / `.json` `TaskBrief` loader
   - [src/no_slop_pr/intake/github.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/intake/github.py): GitHub Issue REST fetcher, endorsement metadata, and local repo contract reader
   - [src/no_slop_pr/intake/sanitize.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/intake/sanitize.py): Fail-closed untrusted text sanitization and `<untrusted_issue_data>` wrapping
-  - [src/no_slop_pr/pipeline/guards.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/guards.py): Model heterogeneity, protected-path, issue-policy, and SHA-256 repro-tamper guards
+  - [src/no_slop_pr/pipeline/guards.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/guards.py): Model heterogeneity, protected-path, issue-policy, SHA-256 repro-tamper, lane-routing, and Angle B verification guards
+  - [src/no_slop_pr/pipeline/handoff.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/handoff.py): Compact (`<=1536B`) structured JSON stage handoffs and cache-stable prompt composition
+  - [src/no_slop_pr/pipeline/hydrate.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/hydrate.py): Deterministic zero-token AST/symbol pre-hydrator anchored to `base_sha`
   - [src/no_slop_pr/pipeline/state.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/state.py): Off-repo atomic checkpoint persistence and `--resume` validation
+  - [src/no_slop_pr/pipeline/usage.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/usage.py): Full-pipeline Token/USD cost ledger and budget hard-stop checks
   - [src/no_slop_pr/pipeline/runner.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/runner.py): Blueprint Bug-to-PR closed-loop state machine and deterministic `pr-draft.md` synthesis
   - [src/no_slop_pr/checks/](https://github.com/Ethan-Wang-dev/no-slop-pr/tree/main/src/no_slop_pr/checks): Rename-aware diff parsing (`diff.py`), weakened-test & AST sleep checks (`hygiene.py`), leak & budget checks (`engine.py`)
   - [src/no_slop_pr/verify.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/verify.py): Cross-review receipt validator and model-family normalization

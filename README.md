@@ -6,7 +6,7 @@
 
 **Maintainers block AI slop PRs. We ship PRs with zero AI slop.**
 
-A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.0`) for shipping minimal, verified pull requests — either step-by-step (`triage`, `check`, `review`, `verify`) or through a single local Blueprint closed-loop runner (`no-slop-pr run`).
+A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.1`) for shipping minimal, verified pull requests — either step-by-step (`triage`, `check`, `review`, `verify`) or through a single local Blueprint closed-loop runner (`no-slop-pr run`).
 
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -23,7 +23,7 @@ A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.0`) for shipping min
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr v0.4.0 Blueprint Bug-to-PR closed-loop factory: accepts --issue (GitHub URL, sanitized and endorsement-gated) or --brief (bug.md for local dev and self-audit); runs 1. Triage (7-Q kill-switch and endorsement gate; DROP early with 0 worktree) -> 2. Isolate and Repro (off-repo worktree, fail-to-pass Red with SHA-256 lock) -> 3. Minimal Fix (fresh short session, Red to Green, any coding CLI) -> 4. 0-Token Check (base config lock, anti-cheat, protected paths) -> 5. Blind Review (heterogeneous model, verify receipt, SHIP), with fresh-session bounded retry (at most 2 rounds, else escalate to human) looping FAIL and FIX FIRST back to Minimal Fix, and producing a Verified Branch + pr-draft.md while stopping before git push with checkpoint --resume" src="assets/demo-light.svg" width="900">
+  <img alt="no-slop-pr v0.4.1 Blueprint Bug-to-PR closed-loop factory: accepts --issue (GitHub URL, sanitized and endorsement-gated) or --brief (bug.md for local dev and self-audit); runs 1. Triage (7-Q kill-switch and endorsement gate; DROP early with 0 worktree) -> 2. Isolate and Repro (off-repo worktree, fail-to-pass Red with SHA-256 lock) -> 3. Minimal Fix (fresh short session, Red to Green, any coding CLI) -> 4. 0-Token Check (base config lock, anti-cheat, protected paths) -> 5. Blind Review (heterogeneous model, verify receipt, SHIP), with fresh-session bounded retry (at most 2 rounds, else escalate to human) looping FAIL and FIX FIRST back to Minimal Fix, and producing a Verified Branch + pr-draft.md while stopping before git push with checkpoint --resume" src="assets/demo-light.svg" width="900">
 </picture>
 
 <sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries, or install the bundled <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>.</sub>
@@ -68,7 +68,7 @@ no-slop-pr init --skill
 no-slop-pr init --agent
 ```
 
-### 3. Option A — One-Command Blueprint Closed-Loop (`no-slop-pr run`, New in `v0.4.0`)
+### 3. Option A — One-Command Blueprint Closed-Loop (`no-slop-pr run`, Updated in `v0.4.1`)
 
 ```sh
 # Local dev / self-discovered bug (trusted TaskBrief .md or .json)
@@ -158,7 +158,7 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 
 `no-slop-pr` pairs a bundled 6-file Agent Skill (`skills/no-slop-pr/`) with five workflow CLI commands (`run`, `triage`, `check`, `review`, `verify`) plus `init`.
 
-### 1. `no-slop-pr run` — Deterministic + Agentic Blueprint Pipeline (`v0.4.0`)
+### 1. `no-slop-pr run` — Deterministic + Agentic Blueprint Pipeline (`v0.4.1`)
 
 ```text
 Intake & Sanitize -> Triage -> Isolated Worktree -> Repro-First Red Lock
@@ -170,6 +170,11 @@ Intake & Sanitize -> Triage -> Isolated Worktree -> Repro-First Red Lock
 - **Prompt-injection sanitization & Issue Endorsement Gate**: `--issue` inputs are unconditionally marked `untrusted`, stripped of invisible/bidi/tag Unicode controls and HTML/Markdown comments fail-closed, wrapped in `<untrusted_issue_data>`, and kept separate from local repo contracts. Under `run.issue_policy: require-endorsement` (default for `oss-pr`), an issue only lifts `COLD_PATH_PRECONDITIONS` when the issue author or a commenter has GitHub `OWNER`, `MEMBER`, or `COLLABORATOR` association (or when you pass `--confirmed-issue`).
 - **Protected-path & SHA-256 repro locks**: Untrusted runs block edits to `run.protected_paths` (`.github/workflows/`, `.github/actions/`, `.git/`, hooks, `.no-slop-pr.yml`, `.mcp.json`, agent config dirs/files). The Repro phase proves Red on unmodified base and SHA-256 locks reproduction files (supporting `--repro-file <path>`) so Fix rounds cannot weaken or delete the failing test unless `--allow-repro-edit` is explicitly passed.
 - **Configurable policy & verified resume**: Configure `run.issue_policy`, `run.max_rounds` (`1..5`, default `2`), and `run.protected_paths` in `.no-slop-pr.yml` (loaded from `<base>`), or override with `--issue-policy`, `--max-rounds`, `--skip-triage`, `--skip-repro`, `--dry-run`, and `--confirmed-issue`. Every phase checkpoints off-repo so `--resume <state-dir>` restores saved config/models safely and re-verifies `HEAD`, clean worktree, `check`, and the review receipt before finalizing.
+- **Pre-hydrates context without LLM calls**: extracts AST-bounded snippets, imports, and related tests at `base_sha`, up to `25000` bytes by default. It skips secrets, binaries, lockfiles, and symlinks that leave the repo.
+- **Limits prompt growth**: stages exchange a JSON `StageHandoff` of at most `1536` bytes. Static prompt prefixes stay separate from task data so they remain cache-stable.
+- **Tracks usage and stops at a budget**: records tokens and USD cost for every LLM stage. `--max-tokens` and `--max-cost-usd` stop the run with `BUDGET_EXCEEDED`. Raise the budget and use `--resume` to continue without repeating completed stages.
+- **Routes review by risk**: small diffs get one review (`fast`). Larger diffs and sensitive paths get a second, independent maintainer audit called Angle B (`dual`).
+- **Can switch coder on retry**: `--coder-retry-agent`, `--coder-retry-cmd`, and `--coder-retry-model` apply from Round 2 onward.
 - **Never auto-pushes**: stops locally with a clean feature branch, isolated off-repo worktree, review receipt, and `pr-draft.md` (or `escalation-summary.md` if `max_rounds` is exhausted).
 
 ### 2. `no-slop-pr triage` + Bundled Agent Skill — Discover & Kill Bad Ideas Before Coding
@@ -211,6 +216,59 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 <details>
 <summary><code>run</code> flags, phases, Issue Endorsement Gate &amp; resume contract</summary>
+
+**Flags added in `v0.4.1`**
+
+| Flag | Behavior |
+| --- | --- |
+| `--setup-cmd "CMD"` | Runs a bootstrap command right after the worktree is created. Overrides `run.setup_cmd`; an empty string disables it. Sensitive env vars are stripped on untrusted runs. |
+| `--hydrate-max-bytes N` | Caps pre-hydration context in UTF-8 bytes. Default: config or `25000`. `0` disables it. |
+| `--no-hydrate` | Same as `--hydrate-max-bytes 0`. |
+| `--max-tokens N` | Stops the run at a total token budget across LLM stages. |
+| `--max-cost-usd X` | Stops the run at a total USD budget across LLM stages. |
+| `--no-max-cost-usd` | Disables the USD budget, including a config value or one persisted for `--resume`. |
+| `--review-lane {auto,fast,dual}` | Selects the review lane. Default: `auto`. |
+| `--angle-b-agent {auto,claude,codex,gemini,custom}` | Selects the Angle B reviewer. Defaults to `--reviewer-agent` in a fresh session. |
+| `--angle-b-cmd "CMD"` | Sets the Angle B command. Defaults to `--reviewer-cmd`. |
+| `--angle-b-model M` | Sets the Angle B model. Defaults to `--reviewer-model`. Must differ from the coder model(s) unless `--allow-same-model` is set. |
+| `--coder-retry-agent {auto,claude,codex,gemini,custom}` | Selects the coder for Round 2 and later. Defaults to `--coder-agent`. |
+| `--coder-retry-cmd "CMD"` | Sets the retry coder command. Defaults to `--coder-cmd`. |
+| `--coder-retry-model M` | Overrides `run.coder_retry_model`. Must differ from the reviewer model(s) unless `--allow-same-model` is set. |
+
+**Review lanes**
+
+`auto` selects `dual` (L2) when any of these is true. Otherwise it selects `fast` (L1).
+
+- The diff has more than 35 net or 65 added prod lines.
+- Triage assigned tier `L2`.
+- The diff touches 3 or more prod files.
+- A path matches a high-risk keyword: `auth`/`oauth`, `security`, `permission`, `crypto`, `token`, `session`, `migration`, `state`/`statemachine`, `lock`/`deadlock`, `concurrency`, `scheduler`, or `workflow`.
+
+**Angle B audit**
+
+Angle B is a read-only review in a fresh session. It scores four areas at 25 points each:
+
+1. Premise & Reachability
+2. Minimalism & Subtraction
+3. Correctness & Compatibility
+4. Test Honesty & Hygiene
+
+L2 needs at least `90/100`. L1 with `--review-lane dual` needs at least `85/100`. Both also require no vetoes and no blocking issues. The four vetoes are:
+
+- False/Unreachable Premise
+- Contract/Compatibility Regression
+- Test Dishonesty or Diff Bloat
+- Security/Trust/Hygiene Violation
+
+`FIX_FIRST` starts a bounded retry. `DROP` ends the run with `ANGLE_B_DROP` and does not start another round.
+
+**Budget stops and usage ledger**
+
+A budget stop sets `phase="escalated"` and exits `1`. Running `--resume` with the same budget makes no new LLM calls.
+
+`state.json` stores the `usage_ledger`. `pr-draft.md` shows it as a table below the `LOCAL-ONLY WORKSPACE FOOTER` comment; do not copy that part into the GitHub PR body. If a CLI reports missing or corrupt usage data, the ledger marks the value `estimated`.
+
+**Existing flags, phases, and resume contract**
 
 ```text
 no-slop-pr run (--brief FILE | --issue URL | --resume STATE_PATH)
@@ -388,9 +446,56 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="no-slop-pr v0.4.0 3-layer acyclic DAG architecture: Layer 2 (CLI and Commands: cli.py and commands/{run, triage, gate, review, init}.py) imports down into Layer 1 (Deterministic Engines and Blueprint: pipeline/{runner, state, guards}, intake/{github, brief, sanitize}, checks/{engine, diff, hygiene}, verify, agent_runner, formatting) and Layer 0 (Zero-Dep Core: models.py, git_ops.py, config.py, prompts.py), backed by AST-enforced acyclicity, zero third-party dependencies, the 6-file bundled Agent Skill, and off-repo atomic checkpoints" src="assets/architecture-light.svg" width="900">
+  <img alt="no-slop-pr v0.4.1 3-layer acyclic DAG architecture: Layer 2 (CLI and Commands: cli.py and commands/{run, triage, gate, review, init}.py) imports down into Layer 1 (Deterministic Engines and Blueprint: pipeline/{runner, state, guards, hydrate, handoff, usage}, intake/{github, brief, sanitize}, checks/{engine, diff, hygiene}, verify, agent_runner, formatting) and Layer 0 (Zero-Dep Core: models.py, git_ops.py, config.py, prompts.py), backed by AST-enforced acyclicity, zero third-party dependencies, the 6-file bundled Agent Skill, and off-repo atomic checkpoints" src="assets/architecture-light.svg" width="900">
 </picture>
 </div>
+
+## Check and Intake Changes in `v0.4.1`
+
+`check --tier` sets the line budget for `oss-pr` diffs. It never weakens a stricter repository cap.
+
+| Tier | Net prod lines | Added prod lines |
+| --- | --- | --- |
+| `L1` (default) | `<=35` | `<=65` |
+| `L2` | `<=70` | `<=110` |
+
+```bash
+no-slop-pr check --profile oss-pr --tier L2 --base origin/main
+```
+
+- AI trailer patterns now match only at the start of a line. PR template checkboxes and license compliance text no longer trigger them. Coverage now includes `Cline`, `Roo Code`, `OpenHands`, `SWE-agent`, `Qwen`, and `DeepSeek`.
+- Fixtures such as `tests/fixtures/*.md` and `tests/testdata/*.txt` classify as `test`, not `doc`. They no longer trigger `UNALLOWED_DOC_CHANGES`.
+- GitHub issue intake reads the latest comments instead of only the first page.
+
+## Token Efficiency Benchmark (`v0.4.0` vs `v0.4.1`)
+
+This was a controlled real-CLI A/B benchmark on a synthetic 18-module, 6,269-line Python repo. Both versions used the same coding CLI (Gemini) and independent reviewing CLI (Claude Opus).
+
+The task was a bug in the 448-line `src/app/parser.py`: `parse_rate_limit_header` raises `ValueError` on RFC 7231 HTTP-date `Retry-After` headers.
+
+| Metric | `v0.4.0` | `v0.4.1` | Change |
+| --- | --- | --- | --- |
+| Outcome | `SHIP` on Round 2 | `SHIP` on Round 1 | |
+| Wall-clock time | `271.80s` | `185.55s` | `-31.7%` |
+| LLM calls | `6` (`4` coding + `2` reviewing) | `4` (`3` coding + `1` reviewing) | `-33.3%` |
+| Coding tokens, excluding cache reads | `188,321` | `132,935` | `-29.4%` |
+| Coding input tokens | `172,045` | `121,280` | |
+| Coding output tokens, including thinking | `16,276` | `11,655` | |
+| Coding `cache_read` tokens | `630,254` | `345,392` | `-45.2%` |
+| Reviewing tokens | `17,536` | `8,618` | `-50.9%` |
+| Reviewing cost (USD) | `$0.1533` | `$0.0707` | `-53.9%` |
+
+`v0.4.1` used the `fast` L1 lane and made no Angle B calls. Avoiding the second fix/review round removed two LLM calls, so the totals fell more than the cost of most individual stages.
+
+Pre-hydration moved about 10.6KB of context upfront per stage (total prompt bytes across stages rose from `17.7KB` to `45.5KB`). The effect varied by stage:
+
+- `repro`: `-21.6%` time, `-18.8%` tokens, `-51.8%` `cache_read`
+- `fix` Round 1: `-6.4%` tokens, `-25.7%` `cache_read`
+- `triage`: `+4.4%` tokens, `-12.5%` output, measured before builtin stopword filtering was added
+
+A separate run checked sensitive-path routing with a change to `src/app/auth.py` (`+14/-11`, `+3` net prod lines). `--review-lane auto` selected `dual (L2)` because of the `auth` path. Angle A returned `SHIP`, and Angle B returned `APPROVE` at `91/100` with `0` vetoes against a threshold of `90/100`.
+
+These results cover one paired run on one bug in one synthetic repo. Other tasks, repos, and models will give different numbers.
 
 ## Origin & Real Dogfood
 
@@ -473,6 +578,12 @@ verify:
 run:
   issue_policy: require-endorsement # require-endorsement | always-strict | trust-issue (internal-dev: trust-issue)
   max_rounds: 2                     # bounded fix/review rounds (1..5)
+  setup_cmd: ""                     # worktree bootstrap command; empty = disabled
+  hydrate_max_bytes: 25000          # pre-hydration cap in bytes; 0 = disabled
+  max_tokens: null                  # total token budget; null = no limit
+  max_cost_usd: null                # total USD budget; null = no limit
+  review_lane: auto                 # auto | fast | dual
+  coder_retry_model: ""             # coder model for Round 2 and later
   protected_paths:                  # blocked on untrusted issues
     - .github/workflows/
     - .github/actions/
@@ -553,6 +664,7 @@ If your agent slips past a check, [open an issue](https://github.com/Ethan-Wang-
 
 ## Roadmap
 
+- **Shipped in `v0.4.1`**: pre-hydration without LLM calls, compact stage handoffs, a token/USD ledger with resumable budget stops, L1/L2 review routing, the Angle B audit, Round 2 coder escalation, `check --tier`, line-anchored AI trailer patterns, `tests/` fixture classification, latest-comment intake, and worktree setup commands.
 - **Shipped in `v0.4.0`**: `no-slop-pr run` local Blueprint Bug-to-PR closed-loop pipeline (isolated off-repo worktree, Repro-First SHA-256 Red lock, bounded cross-model fix/review loop, verified `--resume`, Issue Endorsement Gate, prompt-injection sanitization, configurable `run:` policy in `.no-slop-pr.yml`) and expanded 6-file bundled Agent Skill (`SKILL.md` + 5 reference playbooks).
 - **Shipped in `v0.3.0`**: `no-slop-pr triage` (pre-code 7-question kill-switch + `--mode contributor|maintainer`), bundled open-source Agent Skill (`skills/no-slop-pr/`), and `no-slop-pr init --skill` / `--agent`.
 

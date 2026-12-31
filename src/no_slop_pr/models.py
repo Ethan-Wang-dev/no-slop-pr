@@ -79,6 +79,10 @@ def warn(findings: list[Finding], code: str, message: str, file: str | None = No
     findings.append(Finding(code, "warning", message, file, line))
 
 
+def notice(findings: list[Finding], code: str, message: str, file: str | None = None, line: int | None = None) -> None:
+    findings.append(Finding(code, "notice", message, file, line))
+
+
 @dataclass
 class DiffMetrics:
     prod_files: list[str] = field(default_factory=list)
@@ -111,6 +115,9 @@ class GateResult:
     branch: str
     head_sha: str
     findings: list[Finding] = field(default_factory=list)
+    budget: dict[str, Any] | None = field(default=None, kw_only=True)
+    ai_policy: dict[str, Any] | None = field(default=None, kw_only=True)
+    repro_verify: dict[str, Any] | None = field(default=None, kw_only=True)
 
     @property
     def errors(self) -> list[Finding]:
@@ -119,6 +126,10 @@ class GateResult:
     @property
     def warnings(self) -> list[Finding]:
         return [f for f in self.findings if f.severity == "warning"]
+
+    @property
+    def notices(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity == "notice"]
 
     @property
     def passed(self) -> bool:
@@ -133,6 +144,11 @@ class GateResult:
             "error_count": len(self.errors),
             "warning_count": len(self.warnings),
             "findings": [f.to_dict() for f in self.findings],
+            "notice_count": len(self.notices),
+            "notices": [f.to_dict() for f in self.notices],
+            "budget": self.budget,
+            "ai_policy": self.ai_policy,
+            "repro_verify": self.repro_verify,
         }
 
 

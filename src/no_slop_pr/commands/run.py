@@ -928,6 +928,9 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             effective_hydrate_arg = saved_hydrate
         else:
             effective_hydrate_arg = None
+        # A saved null means "explicitly uncapped"; only an absent key inherits the config cap.
+        saved_max_tokens_present = "max_tokens" in saved_opts
+        saved_max_cost_present = "max_cost_usd" in saved_opts
         saved_max_tokens = saved_opts.get("max_tokens")
         effective_max_tokens_arg: int | None = (
             args.max_tokens
@@ -1149,6 +1152,8 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         effective_cleanup_on_drop = True if args.cleanup_on_drop is None else bool(args.cleanup_on_drop)
         effective_max_rounds_arg = args.max_rounds
         effective_hydrate_arg = 0 if args.no_hydrate else args.hydrate_max_bytes
+        saved_max_tokens_present = False
+        saved_max_cost_present = False
         effective_max_tokens_arg = args.max_tokens
         clear_max_cost_usd = bool(args.no_max_cost_usd)
         effective_max_cost_arg = None if clear_max_cost_usd else args.max_cost_usd
@@ -1181,12 +1186,18 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         effective_hydrate_arg if effective_hydrate_arg is not None else cfg.run.hydrate_max_bytes
     )
     effective_max_tokens = (
-        effective_max_tokens_arg if effective_max_tokens_arg is not None else cfg.run.max_tokens
+        effective_max_tokens_arg
+        if (effective_max_tokens_arg is not None or saved_max_tokens_present)
+        else cfg.run.max_tokens
     )
     effective_max_cost_usd = (
         None
         if clear_max_cost_usd
-        else (effective_max_cost_arg if effective_max_cost_arg is not None else cfg.run.max_cost_usd)
+        else (
+            effective_max_cost_arg
+            if (effective_max_cost_arg is not None or saved_max_cost_present)
+            else cfg.run.max_cost_usd
+        )
     )
     effective_review_lane = (
         effective_review_lane_arg if effective_review_lane_arg is not None else cfg.run.review_lane

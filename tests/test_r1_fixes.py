@@ -630,6 +630,91 @@ sys.stdout.write(json.dumps({{
         self.assertEqual(st4["phase"], "completed")
         self.assertIsNone(st4["run_options"]["max_cost_usd"])
 
+    def _commit_base_config(self, text: str) -> None:
+        self.repo.write(".no-slop-pr.yml", text)
+        self.repo.commit("chore: update no-slop-pr config")
+
+    def _read_state_json(self, sdir: str) -> dict[str, object]:
+        with open(os.path.join(sdir, "state.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def _start_cost_telemetry_stop(self, name: str, *, triage_tokens: int = 150) -> str:
+        coder, _ = self._make_coder(f"{name}-cod")
+        rev_nocost, _ = self._make_reviewer(f"{name}-rev", triage_tokens=triage_tokens, omit_cost=True)
+        sdir = os.path.join(self.repo.external_dir, f"s-{name}")
+        code, out, err = self._run_cli(
+            "--brief", self.brief_path, "--skip-repro",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_nocost), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir, "--json",
+        )
+        self.assertEqual(code, 1, out + err)
+        state = self._read_state_json(sdir)
+        self.assertEqual(state["run_options"]["max_cost_usd"], 5.0)
+        self.assertIn("cost telemetry unavailable", (state.get("stop_reason") or "").lower())
+        return sdir
+
+    def _resume_expect_stopped(self, sdir: str, *flags: str) -> tuple[dict[str, object], str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["run", "--resume", sdir, *flags, "--json"])
+        combined = out.getvalue() + err.getvalue()
+        self.assertEqual(code, 1, combined)
+        state = self._read_state_json(sdir)
+        return state, (state.get("stop_reason") or "").lower(), combined
+
+    def test_val_003_cleared_cost_cap_survives_bare_resumes(self) -> None:
+        self._commit_base_config("run:\n  max_cost_usd: 5.0\n")
+        sdir = self._start_cost_telemetry_stop("val003", triage_tokens=150)
+
+        # Resume 1 clears max_cost_usd and triggers a resumable BUDGET_EXCEEDED stop (triage=150 > 100)
+        for flags in (("--no-max-cost-usd", "--max-tokens", "100"), (), ()):
+            with self.subTest(flags=flags):
+                state, reason, output = self._resume_expect_stopped(sdir, *flags)
+                self.assertIsNone(state["run_options"]["max_cost_usd"], output)
+                self.assertNotIn("cost telemetry unavailable", reason)
+                self.assertIn("budget_exceeded", reason)
+
+    def test_val_004_cost_cap_replaced_by_token_cap_survives_bare_resumes(self) -> None:
+        self._commit_base_config("run:\n  max_cost_usd: 5.0\n")
+        sdir = self._start_cost_telemetry_stop("val004", triage_tokens=1200)
+
+        # Resume 1 auto-clears max_cost_usd via --max-tokens 1000 and stops on BUDGET_EXCEEDED (1200 > 1000)
+        for flags in (("--max-tokens", "1000"), (), ()):
+            with self.subTest(flags=flags):
+                state, reason, output = self._resume_expect_stopped(sdir, *flags)
+                self.assertIsNone(state["run_options"]["max_cost_usd"], output)
+                self.assertEqual(state["run_options"]["max_tokens"], 1000, output)
+                self.assertNotIn("cost telemetry unavailable", reason)
+                self.assertIn("budget_exceeded", reason)
+
+    def test_val_005_config_cost_cap_remains_on_bare_resume(self) -> None:
+        self._commit_base_config("run:\n  max_cost_usd: 5.0\n")
+        sdir = self._start_cost_telemetry_stop("val005", triage_tokens=150)
+
+        state, reason, output = self._resume_expect_stopped(sdir)
+        self.assertEqual(state["run_options"]["max_cost_usd"], 5.0, output)
+        self.assertIn("cost telemetry unavailable", reason)
+
+    def test_val_006_saved_null_token_cap_differs_from_absent_key(self) -> None:
+        self._commit_base_config("run:\n  max_cost_usd: 5.0\n")
+        sdir = self._start_cost_telemetry_stop("val006", triage_tokens=150)
+        options = self._read_state_json(sdir)["run_options"]
+        self.assertIn("max_tokens", options)
+        self.assertIsNone(options["max_tokens"])
+
+        self._commit_base_config("run:\n  max_cost_usd: 5.0\n  max_tokens: 50000\n")
+        state, reason, output = self._resume_expect_stopped(sdir)
+        self.assertIsNone(state["run_options"]["max_tokens"], output)
+        self.assertIn("cost telemetry unavailable", reason)
+
+        del state["run_options"]["max_tokens"]
+        with open(os.path.join(sdir, "state.json"), "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        state, reason, output = self._resume_expect_stopped(sdir)
+        self.assertEqual(state["run_options"]["max_tokens"], 50000, output)
+        self.assertIn("cost telemetry unavailable", reason)
+
     def test_r2_3_and_r2_4_pending_and_verified_resume_bind_test_cmd_and_ignore_cache_only_untracked(self) -> None:
         coder, cod_log = self._make_coder("r23-cod", tokens_in=300)
         rev, rev_log = self._make_reviewer("r23-rev", triage_tokens=150, review_tokens=200, angle_b_tokens=150)

@@ -32,6 +32,8 @@ def format_result_human(command: str, res: CheckResult | VerifyResult) -> str:
         lines.extend(["ERRORS:", *(_format_finding("-", f) for f in res.errors)])
     if res.warnings:
         lines.extend(["WARNINGS:", *(_format_finding("!", f) for f in res.warnings)])
+    if res.notices:
+        lines.extend(["NOTICES:", *(_format_finding("i", f) for f in res.notices)])
     return "\n".join(lines)
 
 
@@ -64,6 +66,7 @@ def format_triage_human(
 ) -> str:
     errors = [f for f in findings if f.severity == "error"]
     warnings = [f for f in findings if f.severity == "warning"]
+    notices = [f for f in findings if f.severity == "notice"]
     status = "GO (BLOCKED BY POLICY)" if triage["verdict"] == "GO" and errors else triage["verdict"]
     lines = [
         f"no-slop-pr triage: {status} (mode={mode}, adapter={adapter}, reviewer_model={triage['reviewer_model']}, tier={triage['complexity_tier']})",
@@ -79,6 +82,8 @@ def format_triage_human(
         lines.extend(["ERRORS:", *(f"  - [{f.code}] {f.message}" for f in errors)])
     if warnings:
         lines.extend(["WARNINGS:", *(f"  ! [{f.code}] {f.message}" for f in warnings)])
+    if notices:
+        lines.extend(["NOTICES:", *(f"  i [{f.code}] {f.message}" for f in notices)])
     lines.append(f"note: {TRUST_NOTE}")
     return "\n".join(lines)
 

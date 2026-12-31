@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import unittest
 
 from tests.helpers import TempGitRepo
 
+from no_slop_pr.cli import main
 from no_slop_pr.config import (
+    AiPolicyConfig,
+    BudgetConfig,
     ConfigError,
+    ReproVerifyConfig,
     apply_tier_budget,
+    budget_blocks,
     build_config,
     load_config,
     parse_minimal_yaml,
     profile_defaults,
     render_config_yaml,
 )
+from no_slop_pr.formatting import format_result_human, format_triage_human
+from no_slop_pr.models import CheckResult, Finding, VerifyResult, notice, warn
 
 
 class TestConfig(unittest.TestCase):
@@ -280,6 +289,229 @@ class TestConfig(unittest.TestCase):
 
         with self.assertRaises(ConfigError):
             apply_tier_budget(oss, "L3")
+
+
+class TestF1ConfigAndNotices(unittest.TestCase):
+    def _cfg(self, text: str):
+        return build_config(parse_minimal_yaml(text))
+
+    def _assert_config_error(self, text: str, *names: str) -> None:
+        with self.assertRaises(ConfigError) as ctx:
+            self._cfg(text)
+        for name in names:
+            self.assertIn(name, str(ctx.exception))
+
+    def _assert_check_exits_2(self, text: str, name: str) -> None:
+        with TempGitRepo() as repo:
+            repo.write(".no-slop-pr.yml", text)
+            repo.commit("chore: base config")
+            repo.checkout_new("feat/change")
+            repo.write("src/a.py", "x = 1\n")
+            repo.commit("feat: change")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["check", "--repo", repo.root, "--base", "main", "--head", "feat/change"])
+            self.assertEqual(code, 2, err.getvalue())
+            self.assertIn(name, err.getvalue())
+
+    def test_val_001_nested_and_unknown_sections_rejected(self) -> None:
+        for text, name in (
+            ("budget:\n  nested:\n    deep: 1\n", "nested"),
+            ("boundaries:\n  a: 1\n", "boundaries"),
+        ):
+            with self.subTest(name=name):
+                self._assert_config_error(text, name)
+                self._assert_check_exits_2(text, name)
+
+    def test_val_002_errors_name_section_and_key(self) -> None:
+        for text, name in (
+            ("ai_policy:\n  trailer: denny\n", "ai_policy.trailer"),
+            ("repro_verify:\n  timeout_sec: true\n", "repro_verify.timeout_sec"),
+            ("budget:\n  explicit_keys: []\n", "budget.explicit_keys"),
+        ):
+            with self.subTest(name=name):
+                self._assert_config_error(text, name)
+                self._assert_check_exits_2(text, name)
+
+    def test_explicit_keys_rejected_by_build_config_and_hidden_from_valid_keys(self) -> None:
+        with self.assertRaises(ConfigError) as ctx:
+            build_config({"budget": {"explicit_keys": []}})
+        self.assertIn("budget.explicit_keys", str(ctx.exception))
+        with self.assertRaises(ConfigError) as ctx:
+            parse_minimal_yaml("budget:\n  bogus: 1\n")
+        self.assertIn("budget.bogus", str(ctx.exception))
+        self.assertNotIn("explicit_keys", str(ctx.exception))
+
+    def test_budget_enforce_validation(self) -> None:
+        self.assertEqual(BudgetConfig().enforce, "warn")
+        self.assertEqual(self._cfg("budget:\n  enforce: block\n").budget.enforce, "block")
+        for bad in ("deny", "true", "null"):
+            with self.subTest(bad=bad):
+                self._assert_config_error(f"budget:\n  enforce: {bad}\n", "budget.enforce")
+
+    def test_budget_blocks_semantics(self) -> None:
+        key, other = "max_prod_net_lines", "max_prod_added_lines"
+        default = self._cfg("").budget
+        self.assertEqual(default.explicit_keys, ())
+        self.assertFalse(budget_blocks(default, key))
+
+        single = self._cfg(f"budget:\n  {key}: 40\n").budget
+        self.assertEqual(single.explicit_keys, (key,))
+        self.assertTrue(budget_blocks(single, key))
+        self.assertFalse(budget_blocks(single, other))
+
+        warn_all = self._cfg(f"budget:\n  {key}: 40\n  enforce: warn\n").budget
+        self.assertEqual(warn_all.explicit_keys, ("enforce", key))
+        self.assertFalse(budget_blocks(warn_all, key))
+
+        block_all = self._cfg("budget:\n  enforce: block\n").budget
+        self.assertTrue(budget_blocks(block_all, key))
+        self.assertTrue(budget_blocks(block_all, other))
+
+    def test_apply_tier_budget_preserves_provenance(self) -> None:
+        cfg = self._cfg("budget:\n  max_prod_net_lines: 40\n  enforce: block\n")
+        tiered = apply_tier_budget(cfg, "L2")
+        self.assertEqual(tiered.budget.max_prod_net_lines, 70)
+        self.assertEqual(tiered.budget.enforce, "block")
+        self.assertEqual(tiered.budget.explicit_keys, cfg.budget.explicit_keys)
+
+    def test_explicit_keys_do_not_affect_equality_or_repr(self) -> None:
+        self.assertEqual(BudgetConfig(explicit_keys=("enforce",)), BudgetConfig())
+        self.assertNotIn("explicit_keys", repr(BudgetConfig()))
+
+    def test_ai_policy_defaults_and_valid_values(self) -> None:
+        self.assertEqual(self._cfg("").ai_policy, AiPolicyConfig())
+        cfg = self._cfg(
+            "ai_policy:\n  contribution: allowed\n  disclosure: always\n  location: pr_body\n"
+            "  description: human_written\n  marker: Made with AI\n  trailer: deny\n"
+        )
+        self.assertEqual(
+            cfg.ai_policy,
+            AiPolicyConfig("allowed", "always", "pr_body", "human_written", "Made with AI", "deny"),
+        )
+
+    def test_ai_policy_invalid_values(self) -> None:
+        for key in ("contribution", "disclosure", "location", "description", "trailer"):
+            with self.subTest(key=key):
+                self._assert_config_error(f"ai_policy:\n  {key}: bogus\n", f"ai_policy.{key}")
+        self._assert_config_error('ai_policy:\n  marker: ""\n', "ai_policy.marker")
+
+    def test_ai_policy_trailer_resolution(self) -> None:
+        for text, expected in (
+            ("", "notice"),
+            ("checks:\n  block_ai_trailers: false\n", "allow"),
+            ("checks:\n  block_ai_trailers: true\n", "deny"),
+            ("checks:\n  block_ai_trailers: true\nai_policy:\n  trailer: allow\n", "allow"),
+            ("checks:\n  block_ai_trailers: false\nai_policy:\n  trailer: deny\n", "deny"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._cfg(text).ai_policy.trailer, expected)
+
+    def test_ai_policy_trailer_location_conflicts(self) -> None:
+        self._assert_config_error(
+            "ai_policy:\n  trailer: deny\n  location: commit_trailer\n",
+            "ai_policy.trailer",
+            "ai_policy.location",
+        )
+        self._assert_config_error(
+            "checks:\n  block_ai_trailers: true\nai_policy:\n  location: commit_trailer\n",
+            "checks.block_ai_trailers",
+            "ai_policy.location",
+        )
+        for text in (
+            "ai_policy:\n  location: commit_trailer\n",
+            "checks:\n  block_ai_trailers: true\nai_policy:\n  trailer: notice\n  location: commit_trailer\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._cfg(text).ai_policy.trailer, "notice")
+
+    def test_repro_verify_defaults_values_and_null_strings(self) -> None:
+        self.assertEqual(self._cfg("").repro_verify, ReproVerifyConfig())
+        rv = self._cfg(
+            "repro_verify:\n  setup_cmd: null\n  build_cmd: null\n  test_cmd: null\n"
+            "  junit_path: null\n  timeout_sec: 60\n  reruns: 0\n"
+        ).repro_verify
+        self.assertEqual((rv.setup_cmd, rv.build_cmd, rv.test_cmd, rv.junit_path), ("", "", "", ""))
+        self.assertEqual((rv.timeout_sec, rv.reruns), (60, 0))
+        self.assertEqual(self._cfg("repro_verify:\n  test_cmd: pytest -q\n").repro_verify.test_cmd, "pytest -q")
+
+    def test_repro_verify_invalid_integers(self) -> None:
+        for key, values in (("timeout_sec", ("0", "-1", "true", "'60'")), ("reruns", ("-1", "true"))):
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    self._assert_config_error(f"repro_verify:\n  {key}: {value}\n", f"repro_verify.{key}")
+
+    def test_repro_verify_glob_lists(self) -> None:
+        for key in ("test_globs", "support_globs"):
+            with self.subTest(key=key):
+                expected = ("spec/**", "**/*.spec.ts")
+                block = f'repro_verify:\n  {key}:\n    - spec/**\n    - "**/*.spec.ts"\n'
+                inline = f'repro_verify:\n  {key}: [spec/**, "**/*.spec.ts"]\n'
+                self.assertEqual(getattr(self._cfg(block).repro_verify, key), expected)
+                self.assertEqual(getattr(self._cfg(inline).repro_verify, key), expected)
+                for empty in ('""', '"  "'):
+                    self._assert_config_error(f"repro_verify:\n  {key}: [{empty}]\n", f"repro_verify.{key}")
+
+    def test_render_round_trip_with_new_sections(self) -> None:
+        for prof in ("oss-pr", "internal-dev"):
+            with self.subTest(profile=prof):
+                rendered = render_config_yaml(prof)
+                for expected in ("  enforce: warn\n", "\nai_policy:\n", "  trailer: notice\n", "\nrepro_verify:\n"):
+                    self.assertIn(expected, rendered)
+                self.assertNotIn("explicit_keys", rendered)
+                cfg = build_config(parse_minimal_yaml(rendered))
+                self.assertEqual(cfg, profile_defaults(prof))
+                self.assertIs(budget_blocks(cfg.budget, "max_prod_net_lines"), False)
+
+    def test_notice_helper_and_result_payload(self) -> None:
+        findings: list[Finding] = []
+        notice(findings, "N1", "fyi", "a.py", 3)
+        self.assertEqual(findings, [Finding("N1", "notice", "fyi", "a.py", 3)])
+        warn(findings, "W1", "careful")
+        for cls in (CheckResult, VerifyResult):
+            with self.subTest(cls=cls.__name__):
+                res = cls("oss-pr", "feature", "a" * 40, findings)
+                payload = res.to_dict()
+                self.assertTrue(res.passed)
+                self.assertEqual([f.code for f in res.notices], ["N1"])
+                self.assertEqual([f.code for f in res.warnings], ["W1"])
+                self.assertEqual((payload["verdict"], payload["error_count"], payload["warning_count"]), ("PASS", 0, 1))
+                self.assertEqual(payload["notice_count"], 1)
+                self.assertEqual(payload["notices"], [findings[0].to_dict()])
+                self.assertEqual(len(payload["findings"]), 2)
+                for key in ("budget", "ai_policy", "repro_verify"):
+                    self.assertIsNone(payload[key])
+        res = CheckResult("oss-pr", "feature", "a" * 40, budget={"enforce": "warn"})
+        self.assertEqual(res.to_dict()["budget"], {"enforce": "warn"})
+
+    def test_human_output_prints_notices_only_when_present(self) -> None:
+        findings = [Finding("N1", "notice", "fyi")]
+        triage = {
+            "verdict": "GO",
+            "reviewer_model": "m",
+            "complexity_tier": "L1",
+            "summary": "s",
+            "caller_reachability": "r",
+            "niche_preconditions": [],
+            "risk_flags": [],
+            "minimal_fix_plan": "",
+            "evidence_refs": [],
+        }
+
+        def render_result(items: list[Finding]) -> str:
+            return format_result_human("check", CheckResult("oss-pr", "feature", "a" * 40, items, base_ref="main"))
+
+        def render_triage(items: list[Finding]) -> str:
+            return format_triage_human(triage, mode="issue", adapter="custom", findings=items)
+
+        for render in (render_result, render_triage):
+            with self.subTest(render=render.__name__):
+                self.assertNotIn("NOTICES:", render([]))
+                text = render(findings)
+                self.assertIn("NOTICES:", text)
+                self.assertIn("N1", text)
+                self.assertIn("fyi", text)
+        self.assertIn("  i [N1] fyi", render_triage(findings))
 
 
 if __name__ == "__main__":

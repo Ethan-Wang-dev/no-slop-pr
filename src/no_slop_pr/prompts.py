@@ -238,6 +238,40 @@ PR_DRAFT_TEMPLATE = """\
 > - **Review receipt:** `{review_receipt_path}`
 {angle_b_receipt_line}"""
 
+PR_FACTS_TEMPLATE = """\
+# {title}
+
+{issue_line}> Facts only. The repository asks for a human-written description; write it yourself.
+
+## Change facts
+- **Files changed:** {changed_file_count}
+
+{changed_files}
+
+```text
+{diff_stat}
+```
+
+## Reproduction
+- **Locked reproduction command:** `{repro_command}`
+- **Before fix (Red):** exit code `{repro_red_exit_code}`
+- **After fix (Green):** exit code `{repro_green_exit_code}`
+{regression_line}
+## Mechanical checks
+- **`no-slop-pr check` ({profile}):** `{check_verdict}` — prod={prod_files} file(s) (+{prod_added}/-{prod_deleted}, net {prod_net:+d}), test={test_files} file(s) (+{test_added}/-{test_deleted}, net {test_net:+d}), doc={doc_files} file(s)
+
+## Review
+- **`no-slop-pr review`:** `{review_verdict}` (author=`{author_model}`, reviewer=`{reviewer_model}`, reachability=`{caller_reachability}`)
+{review_lane_line}
+{disclosure_note}
+<!-- LOCAL-ONLY WORKSPACE FOOTER (do not paste below this line into GitHub) -->
+---
+> **Not pushed.** Local workspace details (omit when pasting PR body to GitHub):
+> - **Branch:** `{branch_name}`
+> - **Worktree:** `{worktree_path}`
+> - **Review receipt:** `{review_receipt_path}`
+{angle_b_receipt_line}"""
+
 ANGLE_B_GEMINI_INSTRUCTION = (
     "Follow the strict maintainer Angle B review instructions provided on stdin and reply with the JSON object only."
 )

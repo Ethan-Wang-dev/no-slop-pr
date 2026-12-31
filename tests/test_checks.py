@@ -520,7 +520,7 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             repo.write("src/w.py", f"P = '{SYNTH_LOCAL_MAC}'\nT = '{SYNTH_GH_TOKEN}'\n")
             repo.commit(f"fix: leaks\n\n{SYNTH_AI_TRAILER}")
             draft = repo.write_external("pr.md", f"{SYNTH_LOCAL_LINUX}\n{SYNTH_LOCAL_WIN}\n{SYNTH_SK_TOKEN}\n{SYNTH_AWS_KEY}\nNEBULA_KEY\n{SYNTH_GEN_FOOTER}\n")
-            cfg = build_config(parse_minimal_yaml("profile: oss-pr\nchecks:\n  extra_blocked_patterns: ['NEBULA_KEY']\n"))
+            cfg = build_config(parse_minimal_yaml("profile: oss-pr\nchecks:\n  extra_blocked_patterns: ['NEBULA_KEY']\nai_policy:\n  trailer: deny\n"))
             res = run_check(repo.root, cfg, draft_paths=[draft])
             self.assertTrue({"LOCAL_PATH_LEAK", "SECRET_LEAK", "FORBIDDEN_AI_TRAILER", "BLOCKED_PATTERN_MATCH"}.issubset(_err_codes(res)))
 
@@ -539,6 +539,7 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             draft = repo.write_external("legal-pr-template.md", "\n".join(legal_clauses) + "\n")
             res = run_check(repo.root, profile_defaults("oss-pr"), draft_paths=[draft])
             self.assertTrue(res.passed, res.findings)
+            self.assertEqual(res.warnings, [])
 
         true_positives = [
             "Co-Authored-" + "By: Claude <noreply@anthropic.com>",
@@ -567,7 +568,7 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             for idx, line in enumerate(true_positives):
                 with self.subTest(case=idx, line=line):
                     draft = repo.write_external(f"tp-{idx}.md", f"Summary\n\n{line}\n")
-                    res = run_check(repo.root, profile_defaults("oss-pr"), draft_paths=[draft])
+                    res = run_check(repo.root, build_config({"ai_policy": {"trailer": "deny"}}), draft_paths=[draft])
                     self.assertIn("FORBIDDEN_AI_TRAILER", _err_codes(res), f"Missed: {line!r}")
 
     def test_aliased_and_bare_python_sleeps(self) -> None:

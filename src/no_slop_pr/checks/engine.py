@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
+import os
 import re
 
+from no_slop_pr.checks.ai_policy import (
+    FORBIDDEN_TRAILER_MESSAGE,
+    evaluate as evaluate_ai_policy,
+    mask_disclosure_section,
+    scan_draft_ai_footer,
+)
 from no_slop_pr.checks.diff import classify_file, is_ignored, parse_unified_diff, renamed_out_of_tests
 from no_slop_pr.checks.hygiene import check_flaky_sleeps, check_weakened_tests
-from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, Config, ConfigError
+from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, AiPolicyConfig, Config, ConfigError
 from no_slop_pr.git_ops import (
     detect_base_ref,
     get_commit_messages,
@@ -30,43 +38,6 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "Slack token"),
     (re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"), "private key block"),
 )
-_AI_TOOLS_CORE = (
-    r"claude|anthropic|codex|openai|gemini|copilot|cursor|windsurf|antigravity|"
-    r"chatgpt|\bgpt(?:-[a-z0-9.]+|\d+)?\b|\bdevin\b|\baider\b|\bcline\b|"
-    r"\broo[\s_-]?code\b|\bopenhands\b|\bswe[\s_-]?agent\b|\bqwen\b|\bdeepseek\b"
-)
-_FOOTER_PREFIX = r"^\s*(?:(?:<!--|[-+*>_~`\[\(🤖])\s*)*"
-_AI_TRAILER_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(
-            r"^\s*(?:[-*+>]\s+)?Co-Authored-" r"By:\s*.*(?:"
-            + _AI_TOOLS_CORE
-            + r"|noreply@anthropic\.com)",
-            re.IGNORECASE,
-        ),
-        "AI Co-Authored trailer",
-    ),
-    (
-        re.compile(
-            _FOOTER_PREFIX
-            + r"(?:This\s+(?:PR|pull\s+request|commit|patch)\s+was\s+)?"
-            + r"(?:Generated|Created|Written|Authored)\s+(?:with|by)\s+[*_~`\[\(]*(?:"
-            + _AI_TOOLS_CORE
-            + r"|\bAI\b)",
-            re.IGNORECASE,
-        ),
-        "AI attribution footer",
-    ),
-    (
-        re.compile(
-            r"^\s*(?:(?:<!--|[-+*>_~`\[\(])\s*)*🤖\s*.*(?:"
-            + _AI_TOOLS_CORE
-            + r"|\bAI\b)",
-            re.IGNORECASE,
-        ),
-        "AI attribution footer",
-    ),
-)
 
 
 def _scan_text(
@@ -87,14 +58,61 @@ def _scan_text(
             if pat.search(text):
                 err(findings, "SECRET_LEAK", f"Potential {desc} detected in {source}", source, line_no)
                 break
-    if config.checks.block_ai_trailers:
-        for pat, desc in _AI_TRAILER_PATTERNS:
-            if pat.search(text):
-                err(findings, "FORBIDDEN_AI_TRAILER", f"Found {desc} in {source}", source, line_no)
-                break
     for pat, raw_pat in extra:
         if pat.search(text):
             err(findings, "BLOCKED_PATTERN_MATCH", f"Matched custom blocked pattern ({raw_pat!r}) in {source}", source, line_no)
+
+
+def _read_pr_body(
+    pr_body_path: str | None, draft_paths: Sequence[str] | None
+) -> str | None:
+    """Return the text to search for a disclosure, or ``None`` if none was supplied."""
+    if pr_body_path is not None:
+        try:
+            with open(pr_body_path, encoding="utf-8") as handle:
+                return handle.read()
+        except (OSError, UnicodeError) as exc:
+            raise ConfigError(f"cannot read PR body file {pr_body_path}: {exc}") from exc
+    if not draft_paths:
+        return None
+    try:
+        with open(draft_paths[0], encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def _scan_draft_attribution(
+    findings: list[Finding], paths: Iterable[str], policy: AiPolicyConfig
+) -> None:
+    """Flag AI trailers/footers in drafts, except inside the disclosure section."""
+    if policy.trailer != "deny":
+        return
+    seen: set[str] = set()
+    for path in paths:
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        disclosure_lines = (
+            mask_disclosure_section(text, policy.marker)
+            if policy.location in ("either", "pr_body")
+            else set()
+        )
+        for number, line in enumerate(text.splitlines(), start=1):
+            if number not in disclosure_lines and scan_draft_ai_footer(line):
+                err(
+                    findings,
+                    "FORBIDDEN_AI_TRAILER",
+                    FORBIDDEN_TRAILER_MESSAGE,
+                    path,
+                    number,
+                )
 
 
 def _check_budgets(metrics: DiffMetrics, config: Config, findings: list[Finding]) -> None:
@@ -141,8 +159,12 @@ def run_check(
     fake_timers: bool = False,
     allow_dirty: bool = False,
     explicit_config: bool = False,
+    ai_used: bool | None = None,
+    pr_body_path: str | None = None,
+    disclosure_blocking: bool = True,
 ) -> CheckResult:
     """Run all objective `no-slop-pr check` rules against a git repository."""
+    pr_body_text = _read_pr_body(pr_body_path, draft_paths)
     resolved_base = detect_base_ref(repo_root, base_ref)
     head_sha, branch = resolve_head_ref(repo_root, head_ref)
     auditing_live_head = head_ref is None or head_ref.strip() == "HEAD"
@@ -214,4 +236,29 @@ def run_check(
             raise ConfigError(f"Unable to read draft file {dp}: {exc}") from exc
         checked_drafts.append(dp)
 
-    return CheckResult(config.profile, branch, head_sha, findings, resolved_base, metrics, checked_drafts)
+    attribution_paths = list(draft_paths or [])
+    if pr_body_path is not None:
+        attribution_paths.append(pr_body_path)
+    _scan_draft_attribution(findings, attribution_paths, config.ai_policy)
+
+    ai_res = evaluate_ai_policy(
+        repo_root,
+        resolved_base,
+        head_sha,
+        config.ai_policy,
+        ai_used=ai_used,
+        pr_body=pr_body_text,
+        disclosure_blocking=disclosure_blocking,
+    )
+    findings.extend(ai_res.findings)
+
+    return CheckResult(
+        config.profile,
+        branch,
+        head_sha,
+        findings,
+        resolved_base,
+        metrics,
+        checked_drafts,
+        ai_policy=ai_res.summary,
+    )

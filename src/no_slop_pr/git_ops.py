@@ -455,3 +455,49 @@ def list_worktree_changed_paths(worktree: str | os.PathLike[str], base_sha: str)
     for rel in _list_untracked_paths(wt):
         paths.add(rel)
     return sorted(paths)
+
+
+def get_commit_trailers(
+    repo: str, base_ref: str, head_ref: str = "HEAD"
+) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Return ``(sha, [(key, value), ...])`` per commit in ``base_ref..head_ref``.
+
+    Only git's own parsed trailer block is reported, never look-alike body text.
+    """
+    out = _git_ok(
+        repo,
+        [
+            "-c",
+            "trailer.separators=:",
+            "log",
+            "-z",
+            "--format=%H%n%(trailers:only=true,unfold=true)",
+            f"{base_ref}..{head_ref}",
+        ],
+        f"git log trailers failed for {base_ref}..{head_ref}",
+        require_nonempty=False,
+    )
+    commits: list[tuple[str, list[tuple[str, str]]]] = []
+    for record in out.split("\x00"):
+        sha, _, block = record.strip("\n").partition("\n")
+        sha = sha.strip()
+        if not sha:
+            continue
+        trailers: list[tuple[str, str]] = []
+        for line in block.split("\n"):
+            key, separator, value = line.partition(":")
+            if separator and key.strip():
+                trailers.append((key.strip(), value.strip()))
+        commits.append((sha, trailers))
+    return commits
+
+
+def list_files_at_ref(repo: str, ref: str) -> list[str]:
+    """Return the sorted POSIX paths of all files tracked at ``ref``."""
+    out = _git_ok(
+        repo,
+        ["ls-tree", "-r", "-z", "--name-only", ref],
+        f"git ls-tree failed for {ref}",
+        require_nonempty=False,
+    )
+    return sorted(path for path in out.split("\x00") if path)

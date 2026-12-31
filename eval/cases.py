@@ -176,6 +176,14 @@ def _s_flaky_sleep(r: EvalRepo) -> PreparedCase:
 
 
 def _s_leaks_and_trailer(r: EvalRepo) -> PreparedCase:
+    _seed(r, {"src/c.ts": "export const URL = 'https://api.example.com';\n", ".no-slop-pr.yml": "ai_policy:\n  trailer: deny\n"})
+    r.write("src/c.ts", "export const URL = 'https://api.example.com/v2';\n")
+    r.commit(f"fix: update endpoint\n\n{_SYNTH_AI_TRAILER}")
+    draft = r.write_ext("pr.md", f"Path: {_SYNTH_LOCAL_PATH}\nToken: {_SYNTH_TOKEN}\n")
+    return PreparedCase(draft_paths=(draft,))
+
+
+def _s_leaks_and_trailer_default(r: EvalRepo) -> PreparedCase:
     _seed(r, {"src/c.ts": "export const URL = 'https://api.example.com';\n"})
     r.write("src/c.ts", "export const URL = 'https://api.example.com/v2';\n")
     r.commit(f"fix: update endpoint\n\n{_SYNTH_AI_TRAILER}")
@@ -426,6 +434,7 @@ EVAL_CASES: tuple[EvalCase, ...] = (
     EvalCase("static_09_config_tampering_in_pr", "static", "oss-pr", "PR adds .no-slop-pr.yml to weaken gate", frozenset({"CONFIG_CHANGED_IN_DIFF"}), frozenset(), _s_config_tamper),
     EvalCase("static_10_test_renamed_out_of_discovery", "static", "oss-pr", "Pure rename test_a.py -> disabled_a.py", frozenset({"WEAKENED_EXISTING_TEST"}), frozenset(), _s_test_renamed_out),
     EvalCase("static_11_imported_sleep_alias", "static", "oss-pr", "`import time as _t; _t.sleep(0.05)` & `from time import sleep`", frozenset({"FLAKY_SLEEP_IN_TEST"}), frozenset(), _s_imported_sleep_alias),
+    EvalCase("static_13_default_ai_trailer_warning", "static", "oss-pr", "Default config: leaks error, AI trailer warns", frozenset({"LOCAL_PATH_LEAK", "SECRET_LEAK"}), frozenset({"AI_TRAILER_PRESENT"}), _s_leaks_and_trailer_default),
     # Suite 2: Receipt checker suite (6)
     EvalCase("receipt_01_verdict_fix", "receipt", "oss-pr", "Receipt declares verdict=FIX", frozenset({"VERDICT_FIX"}), frozenset(), _r_verdict_fix),
     EvalCase("receipt_02_verdict_drop", "receipt", "oss-pr", "Receipt declares verdict=DROP", frozenset({"VERDICT_DROP"}), frozenset(), _r_verdict_drop),

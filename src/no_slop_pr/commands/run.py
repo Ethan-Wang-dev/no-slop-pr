@@ -20,6 +20,7 @@ from no_slop_pr.agent_runner import (
     resolve_coding_agent,
     run_readonly_agent_captured,
 )
+from no_slop_pr.checks.ai_policy import CONTRIBUTION_FORBIDDEN_MESSAGE
 from no_slop_pr.commands.review import (
     ReviewError,
     build_angle_b_prompt,
@@ -592,6 +593,17 @@ def make_default_stage_runners() -> StageRunners:
         review_fn=_run_review_stage,
         angle_b_fn=_run_angle_b_stage,
     )
+
+
+class _PolicyBlockedError(RuntimeError):
+    """Repository policy blocks this run before anything is written."""
+
+
+def _enforce_contribution_policy(cfg: Config) -> None:
+    if cfg.ai_policy.contribution == "forbidden":
+        raise _PolicyBlockedError(
+            f"AI_CONTRIBUTION_FORBIDDEN: {CONTRIBUTION_FORBIDDEN_MESSAGE}"
+        )
 
 
 def _validate_adapter_model_compat(role: str, agent: str, model: str | None) -> None:
@@ -1177,6 +1189,7 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         profile_override=effective_profile_override,
         no_config=effective_no_config,
     )
+    _enforce_contribution_policy(cfg)
     effective_max_rounds = effective_max_rounds_arg if effective_max_rounds_arg is not None else cfg.run.max_rounds
     effective_issue_policy = effective_issue_policy_arg if effective_issue_policy_arg is not None else cfg.run.issue_policy
     effective_setup_cmd = (
@@ -1437,6 +1450,9 @@ def run_pipeline_command(args: argparse.Namespace) -> int:
     state_dir_box: list[str] = []
     try:
         return _run_pipeline_cli(args, state_dir_box)
+    except _PolicyBlockedError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         sdir = state_dir_box[-1] if state_dir_box else None
         if sdir and os.path.isfile(os.path.join(sdir, STATE_FILENAME)):

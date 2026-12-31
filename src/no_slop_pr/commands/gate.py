@@ -23,6 +23,10 @@ def _validate_drafts(draft_paths: list[str]) -> None:
             raise ConfigError(f"Draft file is not readable: {dp}")
 
 
+def _parse_ai_used(val: str | None) -> bool | None:
+    return {"yes": True, "no": False}.get(val) if val is not None else None
+
+
 def _run_gate(args: argparse.Namespace) -> int:
     if args.command == "verify" and args.template:
         print(json.dumps(receipt_template(), indent=2))
@@ -41,7 +45,14 @@ def _run_gate(args: argparse.Namespace) -> int:
     common = dict(base_ref=base_ref, draft_paths=args.draft, fake_timers=args.fake_timers, allow_dirty=args.allow_dirty, explicit_config=explicit_cfg)
 
     res: CheckResult | VerifyResult = (
-        run_check(repo_root, cfg, head_ref=args.head, **common)
+        run_check(
+            repo_root,
+            cfg,
+            head_ref=args.head,
+            ai_used=_parse_ai_used(args.ai_used),
+            pr_body_path=args.pr_body_file,
+            **common,
+        )
         if args.command == "check"
         else verify_receipt(repo_root, args.receipt, cfg, pr_author=args.author, skip_check=args.skip_check, **common)
     )

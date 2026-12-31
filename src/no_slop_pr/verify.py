@@ -140,6 +140,9 @@ def verify_receipt(
     explicit_config: bool = False,
     issue_endorsed: bool = False,
     now_override: datetime.datetime | None = None,
+    ai_used: bool | None = None,
+    pr_body_path: str | None = None,
+    disclosure_blocking: bool = True,
 ) -> VerifyResult:
     """Verify an independent-review receipt against live HEAD and objective checks."""
     now = now_override or datetime.datetime.now(datetime.timezone.utc)
@@ -253,7 +256,9 @@ def verify_receipt(
         chk = run_check(
             repo_root, config, base_ref=base_ref, head_ref=head_ref, draft_paths=draft_paths,
             fake_timers=fake_timers, allow_dirty=allow_dirty, explicit_config=explicit_config,
+            ai_used=ai_used, pr_body_path=pr_body_path, disclosure_blocking=disclosure_blocking,
         )
         res.check_result = chk
+        res.ai_policy = chk.ai_policy
         findings.extend(chk.findings)
     return res

@@ -68,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(cp)
     cp.add_argument("--head", default=None, help="Head git ref to inspect (default: HEAD)")
     cp.add_argument("--tier", choices=VALID_TIERS, default=None, help="Budget tier for oss-pr (L1: <=35 net prod lines, default; L2: <=70 net prod lines)")
+    cp.add_argument("--ai-used", choices=("yes", "no"), default=None, help="Declare whether AI tools were used for this change")
+    cp.add_argument("--pr-body-file", default=None, help="File containing the PR body, used to verify a required disclosure")
 
     vp = sub.add_parser("verify", help="Verify an independent review receipt + live HEAD + checks")
     vp.add_argument("--receipt", default=None, help="Path to review receipt JSON (stored outside git)")
@@ -85,7 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--model", default=None, help="Reviewer model passed to the agent CLI (ignored for custom)")
     rp.add_argument("--author-model", default=None, help="Model that wrote the change; auto picks a different-family reviewer (required for verify to pass unless waived)")
     rp.add_argument("--allow-unspecified-author", action="store_true", help="Waive the distinct reviewer-model check when --author-model is not given")
-    rp.add_argument("--pr-body", "--draft", dest="pr_body", default=None, help="PR description file passed to the reviewer as untrusted context (alias: --draft)")
+    rp.add_argument("--pr-body", "--pr-body-file", "--draft", dest="pr_body", default=None, help="PR description file passed to the reviewer as untrusted context (aliases: --pr-body-file, --draft)")
+    rp.add_argument("--ai-used", choices=("yes", "no"), default=None, help="Declare whether AI tools were used for this change")
     rp.add_argument("--issue-url", default=None, help="Linked GitHub issue (https://github.com/<owner>/<repo>/issues/<n>) passed as untrusted context and recorded in the receipt")
     rp.add_argument("--issue-author", default=None, help="GitHub login of the issue reporter (needs --issue-url); a third-party reporter lifts the niche-preconditions cap")
     rp.add_argument("--timeout", type=int, default=360, help="Agent CLI timeout in seconds (default: 360)")

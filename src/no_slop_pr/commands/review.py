@@ -379,13 +379,15 @@ def _run_review(args: argparse.Namespace) -> int:
         review, head_sha=head_sha, adapter=adapter, author_model=args.author_model, issue_url=issue_url, issue_author=args.issue_author,
     ), out_path)
 
+    ai_used = None if args.ai_used is None else args.ai_used == "yes"
     res = verify_receipt(
         repo_root, receipt_path, cfg, base_ref=base_ref, head_ref=args.head,
         skip_check=args.skip_check, explicit_config=bool(args.config),
+        ai_used=ai_used, pr_body_path=args.pr_body,
     )
     passed = review["verdict"] == "SHIP" and res.passed
     if args.json:
-        payload = {"review": {**review, "adapter": adapter}, "receipt_path": receipt_path, "verify": res.to_dict(), "passed": passed, "notes": notes, "trust_note": TRUST_NOTE}
+        payload = {"review": {**review, "adapter": adapter}, "receipt_path": receipt_path, "verify": res.to_dict(), "ai_policy": res.ai_policy, "passed": passed, "notes": notes, "trust_note": TRUST_NOTE}
         print(json.dumps(payload, indent=2))
     else:
         print(format_review_human(review, adapter, receipt_path, notes, res))

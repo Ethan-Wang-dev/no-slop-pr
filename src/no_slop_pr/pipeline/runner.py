@@ -16,7 +16,7 @@ from no_slop_pr.agent_runner import (
     select_json_object,
 )
 from no_slop_pr.checks import classify_file, is_ignored, run_check
-from no_slop_pr.config import VALID_REVIEW_LANES, VALID_TIERS, Config, ConfigError, apply_tier_budget, load_config
+from no_slop_pr.config import VALID_REVIEW_LANES, VALID_TIERS, AiPolicyConfig, Config, ConfigError, apply_tier_budget, load_config
 from no_slop_pr.git_ops import (
     GitError,
     commit_all_in_worktree,
@@ -57,7 +57,7 @@ from no_slop_pr.pipeline.state import (
     save_state,
 )
 from no_slop_pr.pipeline.usage import UsageLedger, parse_usage_from_output, render_usage_table_markdown
-from no_slop_pr.prompts import FIX_PROMPT, PR_DRAFT_TEMPLATE, REPRO_PROMPT
+from no_slop_pr.prompts import FIX_PROMPT, PR_DRAFT_TEMPLATE, PR_FACTS_TEMPLATE, REPRO_PROMPT
 from no_slop_pr.verify import is_placeholder_model, verify_receipt
 
 _PHASE_RANK: dict[str, int] = {
@@ -722,6 +722,24 @@ def _load_verified_angle_b_stage(
     )
 
 
+_DISCLOSURE_PLACES = {
+    "either": "the PR body or a commit trailer",
+    "pr_body": "the PR body",
+    "commit_trailer": "a commit trailer",
+}
+
+
+def _disclosure_human_action_note(ai_policy: AiPolicyConfig | None) -> str:
+    """Return a checklist entry when the human author must supply a disclosure."""
+    if ai_policy is None or ai_policy.disclosure not in ("always", "if_used"):
+        return ""
+    return (
+        "## Human action required\n\n"
+        f"- [ ] Before submitting, fill in `{ai_policy.marker}` in "
+        f"{_DISCLOSURE_PLACES[ai_policy.location]}, in your own words."
+    )
+
+
 def render_pr_draft(
     state: RunState,
     *,
@@ -734,6 +752,8 @@ def render_pr_draft(
     angle_b_result: AngleBStageResult | None = None,
     effective_lane: str = "fast",
     effective_tier: str = "L1",
+    ai_policy: AiPolicyConfig | None = None,
+    changed_files: Sequence[str] | None = None,
 ) -> str:
     """Deterministically synthesize a ready-to-review PR draft Markdown document (zero LLM calls)."""
     issue_line = f"Fixes {state.brief.issue_url}\n\n" if state.brief.issue_url else ""
@@ -754,12 +774,19 @@ def render_pr_draft(
         angle_b_receipt_line = ""
     author_model_disp = last_attempt.coder_model_used or options.coder_model or "unspecified"
     m = check_result.metrics
+    note = _disclosure_human_action_note(ai_policy)
+    human_written = ai_policy is not None and ai_policy.description == "human_written"
+    template = PR_FACTS_TEMPLATE if human_written else PR_DRAFT_TEMPLATE
     red_tail = _relativize_worktree_paths(state.repro_red_output_tail or "(no output)", state.worktree_path)
-    rendered = PR_DRAFT_TEMPLATE.format(
+    file_list = list(changed_files or ())
+    rendered = template.format(
         title=state.brief.title,
         issue_line=issue_line,
         coder_summary=coder_summary,
         diff_stat=diff_stat,
+        changed_files="\n".join(f"- `{path}`" for path in file_list),
+        changed_file_count=len(file_list),
+        disclosure_note=f"{note}\n" if note else "",
         repro_command=state.repro_command or "(skipped via --skip-repro)",
         repro_red_exit_code=state.repro_red_exit_code if state.repro_red_exit_code is not None else "n/a",
         repro_red_output_tail=red_tail,
@@ -786,6 +813,8 @@ def render_pr_draft(
         branch_name=state.branch_name or "(detached)",
         worktree_path=state.worktree_path or "(none)",
     )
+    if note and not human_written:
+        rendered = f"{rendered.rstrip()}\n\n{note}\n"
     if state.usage_ledger:
         rendered = (
             f"{rendered.rstrip()}\n\n"
@@ -948,7 +977,12 @@ def _finalize_completed_run(
     angle_b_res: AngleBStageResult | None = None,
     effective_lane: str = "fast",
     effective_tier: str = "L1",
+    cfg: Config | None = None,
 ) -> PipelineRunResult:
+    try:
+        changed_files = list_committed_changed_paths(worktree, state.base_sha, "HEAD")
+    except GitError:
+        changed_files = []
     draft_md = render_pr_draft(
         state,
         coder_summary=coder_summary,
@@ -960,6 +994,8 @@ def _finalize_completed_run(
         angle_b_result=angle_b_res,
         effective_lane=effective_lane,
         effective_tier=effective_tier,
+        ai_policy=cfg.ai_policy if cfg is not None else None,
+        changed_files=changed_files,
     )
     draft_path = atomic_write_text(os.path.join(state_dir, "pr-draft.md"), sanitize_utf8_text(draft_md))
     state.pr_draft_path = draft_path
@@ -1041,6 +1077,8 @@ def run_pipeline(
         profile_override=options.profile,
         no_config=options.no_config,
     )
+    if cfg.ai_policy.contribution == "forbidden":
+        return PipelineRunResult(state=state, state_dir=state_dir, exit_code=1)
     effective_test_cmd = options.test_cmd or state.brief.test_cmd
     effective_setup_cmd = (options.setup_cmd if options.setup_cmd is not None else cfg.run.setup_cmd).strip()
     effective_issue_policy = options.issue_policy or cfg.run.issue_policy
@@ -1498,6 +1536,8 @@ def run_pipeline(
                 base_ref=state.base_sha,
                 head_ref="HEAD",
                 explicit_config=bool(options.config_path),
+                ai_used=True,
+                disclosure_blocking=False,
             )
             if not check_res.passed:
                 err_summary = "; ".join(f"[{f.code}] {f.message}" for f in check_res.errors[:5])
@@ -1541,6 +1581,7 @@ def run_pipeline(
                 angle_b_res=angle_b_res,
                 effective_lane=effective_lane_final,
                 effective_tier=resolved_tier,
+                cfg=cfg,
             )
 
         if not state.repro_command and not options.skip_repro:
@@ -1665,6 +1706,8 @@ def run_pipeline(
                     base_ref=state.base_sha,
                     head_ref="HEAD",
                     explicit_config=bool(options.config_path),
+                    ai_used=True,
+                    disclosure_blocking=False,
                 )
                 attempt.check_verdict = "PASS" if check_res.passed else "FAIL"
                 if not check_res.passed:
@@ -1935,6 +1978,8 @@ def run_pipeline(
                                 base_ref=state.base_sha,
                                 head_ref="HEAD",
                                 explicit_config=bool(options.config_path),
+                                ai_used=True,
+                                disclosure_blocking=False,
                             )
                             attempt.check_verdict = "PASS" if check_res.passed else "FAIL"
                             if not check_res.passed:
@@ -2162,6 +2207,7 @@ def run_pipeline(
                     angle_b_res=angle_b_res,
                     effective_lane=effective_lane,
                     effective_tier=effective_tier,
+                    cfg=cfg,
                 )
 
             state.last_completed_phase = "fixing"

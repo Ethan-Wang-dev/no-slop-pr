@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import os
+from pathlib import Path
 import subprocess
 from typing import Sequence
 
@@ -501,3 +502,49 @@ def list_files_at_ref(repo: str, ref: str) -> list[str]:
         require_nonempty=False,
     )
     return sorted(path for path in out.split("\x00") if path)
+
+
+def get_merge_base(repo: str | os.PathLike[str], base_ref: str, head_ref: str) -> str:
+    """Return the merge-base commit SHA of two refs."""
+    for label, ref in (("base", base_ref), ("head", head_ref)):
+        if not ref.strip() or ref.startswith("-"):
+            raise GitError(f"invalid {label} ref: {ref!r}")
+    code, out, stderr = run_git(os.fspath(repo), ["merge-base", base_ref, head_ref])
+    sha = out.strip()
+    if code != 0 or not sha:
+        detail = stderr.strip() or "no common ancestor found"
+        raise GitError(
+            f"cannot find merge base of {base_ref} and {head_ref}: {detail} "
+            "(if this is a shallow clone, fetch more history or pass --unshallow to git fetch)"
+        )
+    return sha
+
+
+def create_detached_worktree(
+    repo: str | os.PathLike[str], path: str | os.PathLike[str], sha: str
+) -> Path:
+    """Create a detached worktree at a new path outside the repository."""
+    real_repo = get_repo_root(os.fspath(repo))
+    real_wt = os.path.realpath(path)
+    if os.path.lexists(path) or os.path.lexists(real_wt):
+        raise GitError(f"refusing to overwrite existing path: {os.fspath(path)}")
+    if is_inside_repo(real_repo, real_wt):
+        raise GitError(f"worktree path must be outside repository: {os.fspath(path)}")
+    commit_sha = resolve_commit_sha(real_repo, sha)
+    os.makedirs(os.path.dirname(real_wt), exist_ok=True)
+    _git_ok(
+        real_repo,
+        [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "--detach",
+            "--",
+            real_wt,
+            commit_sha,
+        ],
+        "git worktree add failed",
+        require_nonempty=False,
+    )
+    return Path(real_wt)

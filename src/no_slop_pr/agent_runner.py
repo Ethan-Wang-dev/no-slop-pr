@@ -35,6 +35,8 @@ GIT_HOOK_ENV_VARS: frozenset[str] = GIT_ENV_STRIP
 
 _FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _ISSUE_URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", re.ASCII)
+_JSON_WS_RE = re.compile(r"[ \t\n\r]*")
+_OBJECT_START_RE = re.compile(r'\{(?=[ \t\n\r]*")')
 
 
 @dataclass(frozen=True)
@@ -498,7 +500,7 @@ def _extract_raw_json_candidates(raw: str) -> tuple[list[Any], str]:
     for cand in [raw, *reversed(fences), *([raw[start:end + 1]] if 0 <= start < end else [])]:
         try:
             parsed.append(json.loads(cand))
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             last_err = str(exc)
     if not parsed and "\n" in raw:
         for line in reversed(raw.splitlines()):
@@ -506,7 +508,7 @@ def _extract_raw_json_candidates(raw: str) -> tuple[list[Any], str]:
             if s.startswith("{") and s.endswith("}"):
                 try:
                     parsed.append(json.loads(s))
-                except json.JSONDecodeError as exc:
+                except (ValueError, RecursionError) as exc:
                     last_err = str(exc)
     return parsed, last_err
 
@@ -552,6 +554,58 @@ def select_json_object(text: str, required_fields: Sequence[str]) -> dict[str, A
     if missing := [k for k in required_fields if k not in data]:
         raise AgentError(f"Agent JSON missing required field(s): {', '.join(missing)}")
     return data
+
+
+def _skip_ws(text: str, pos: int) -> int:
+    match = _JSON_WS_RE.match(text, pos)
+    return match.end() if match else pos
+
+
+def _members_before_key(text: str, pos: int, tail_key: str) -> tuple[dict[str, Any], bool]:
+    """Decode top-level object members from just after `{`; return `(members, tail_key reached)`."""
+    decoder = json.JSONDecoder()
+    members: dict[str, Any] = {}
+    try:
+        while True:
+            key, pos = decoder.raw_decode(text, _skip_ws(text, pos))
+            pos = _skip_ws(text, pos)
+            if not isinstance(key, str) or text[pos:pos + 1] != ":":
+                return members, False
+            if key == tail_key:
+                return members, True
+            value, pos = decoder.raw_decode(text, _skip_ws(text, pos + 1))
+            members[key] = value
+            pos = _skip_ws(text, pos)
+            if text[pos:pos + 1] != ",":
+                return members, False
+            pos += 1
+    except (ValueError, RecursionError):
+        return members, False
+
+
+def _envelope_texts(raw: str) -> list[str]:
+    """Return agent text inside parsed CLI envelopes (dict, list of events, or JSONL), latest first."""
+    texts: list[str] = []
+    for parsed in _extract_raw_json_candidates(raw)[0]:
+        entries = reversed(parsed) if isinstance(parsed, list) else (parsed,)
+        for entry in entries:
+            texts.extend(_unwrap_envelope_texts(entry))
+    return texts
+
+
+def recover_json_prefix(text: str, required_fields: Sequence[str], tail_key: str) -> dict[str, Any] | None:
+    """Recover object members decoded before a malformed `tail_key` value, or `None`.
+
+    The broken tail may quote untrusted code, so scanning stops once a review object begins.
+    """
+    for candidate in [text, *_envelope_texts(text)]:
+        for match in _OBJECT_START_RE.finditer(candidate):
+            members, reached = _members_before_key(candidate, match.end(), tail_key)
+            if reached and all(field in members for field in required_fields):
+                return members
+            if reached or any(field in members for field in required_fields):
+                break
+    return None
 
 
 def validate_string_list_fields(data: dict[str, Any], fields: Sequence[str]) -> None:

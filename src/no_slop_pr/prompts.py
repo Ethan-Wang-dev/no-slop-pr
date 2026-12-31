@@ -111,8 +111,12 @@ Evidence rules
 - If you cannot cite it, do not claim it. Use "insufficient_context".
 - Begin each finding's claim with its class, for example "STATE: ...".
 
-Add a final top-level key `semantic_items`, placed after all other keys. It is
-an array with at least one item per rule and at most three findings per rule:
+This section amends the output contract above. Return the same single JSON
+object with every field listed there, plus one additional top-level key,
+`semantic_items`, placed last. Where the contract above says "exactly these
+fields", read it as those fields plus `semantic_items`. Escape every double
+quote and backslash inside `quote` strings. `semantic_items` is an array with
+at least one item per rule and at most three findings per rule:
 {
   "rule_id": "REV-MECHANISM | REV-LAYER | REV-ROOT-CAUSE",
   "status": "finding | clear | insufficient_context",

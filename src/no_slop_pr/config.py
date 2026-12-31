@@ -377,7 +377,10 @@ def _parse_scalar(raw: str, line_no: int) -> Any:
     if low in ("null", "~"):
         return None
     if re.fullmatch(r"[+-]?\d+", val):
-        return int(val)
+        try:
+            return int(val)
+        except ValueError as exc:
+            raise ConfigError(f"Line {line_no}: integer value out of range") from exc
     if re.fullmatch(r"[+-]?\d+\.\d+", val):
         return float(val)
     return val

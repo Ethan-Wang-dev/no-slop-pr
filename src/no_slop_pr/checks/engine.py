@@ -27,10 +27,12 @@ from no_slop_pr.config import (
     parse_minimal_yaml,
 )
 from no_slop_pr.git_ops import (
+    GitError,
     detect_base_ref,
     get_commit_messages,
     get_deleted_paths,
     get_dirty_tracked_files,
+    get_merge_base,
     get_numstat,
     get_unified_diff,
     read_file_at_ref,
@@ -367,11 +369,16 @@ def run_check(
     # Runs last so the order of all other findings is unaffected by `boundaries`.
     boundaries: dict[str, Any] | None = None
     if config.boundaries:
-        base_tree_rules, _ = _tree_boundary_rules(repo_root, resolved_base)
+        # Enforced rules come from base tip, while file contents and base-tree rules match `base...head`.
+        try:
+            boundary_base = get_merge_base(repo_root, resolved_base, head_sha)
+        except GitError:
+            boundary_base = resolved_base
+        base_tree_rules, _ = _tree_boundary_rules(repo_root, boundary_base)
         head_tree_rules, head_unparsable = _tree_boundary_rules(repo_root, head_sha)
         report = evaluate_import_boundaries(
             repo_root,
-            resolved_base,
+            boundary_base,
             head_sha,
             _to_boundary_rules(config.boundaries),
             numstats,

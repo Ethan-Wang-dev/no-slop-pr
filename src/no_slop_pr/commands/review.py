@@ -16,6 +16,7 @@ from typing import Any
 
 from no_slop_pr.agent_runner import (
     TRUST_NOTE,
+    recover_json_prefix,
     require_tmp_outside,
     resolve_agent,
     run_readonly_agent,
@@ -38,6 +39,7 @@ from no_slop_pr.git_ops import (
     get_repo_root,
     get_unified_diff,
     is_inside_repo,
+    resolve_commit_sha,
     resolve_head_ref,
     run_git,
     worktree_snapshot,
@@ -274,28 +276,50 @@ def build_angle_b_receipt(
     }
 
 
+_REV_RULE_RE = re.compile(r"^\W*REV[-_ ](MECHANISM|LAYER|ROOT[-_ ]CAUSE)\b", re.IGNORECASE)
+_PATH_TAIL_RE = re.compile(r"[-./\\]\w")
+_REV_ID_KEYS = ("rule_id", "id", "rule", "code", "file", "reason", "claim")
+
+
+def _canonical_rev_rule(value: Any, *, is_path: bool = False) -> str | None:
+    match = _REV_RULE_RE.match(value) if isinstance(value, str) else None
+    if match is None or (is_path and _PATH_TAIL_RE.match(value, match.end())):
+        return None
+    rule_id = "REV-" + re.sub(r"[_ ]", "-", match.group(1)).upper()
+    return rule_id if rule_id in SEMANTIC_RULE_IDS else None
+
+
 def _misplaced_semantic_rule(item: Any) -> str | None:
-    """Return the `REV-*` rule that identifies a legacy findings entry, if any."""
+    """Return the canonical `REV-*` rule that identifies a legacy findings entry, if any."""
+    if isinstance(item, str):
+        return _canonical_rev_rule(item)
     if not isinstance(item, dict):
         return None
-    file, reason = item.get("file"), item.get("reason")
-    for rule_id in SEMANTIC_RULE_IDS:
-        if (
-            item.get("rule_id") == rule_id
-            or (isinstance(file, str) and file.strip() == rule_id)
-            or (isinstance(reason, str) and reason.strip().startswith(rule_id))
-        ):
+    for key in _REV_ID_KEYS:
+        if (rule_id := _canonical_rev_rule(item.get(key), is_path=key == "file")) is not None:
             return rule_id
     return None
 
 
-def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bool, list[dict[str, Any]]]:
-    """Return `(legacy review, raw semantic_items, key present, misplaced-item errors)`.
+def _select_review_object(text: str) -> tuple[dict[str, Any], bool]:
+    """Return `(review object, semantic_items tail dropped)`."""
+    try:
+        return select_json_object(text, _REQUIRED_FIELDS), False
+    except AgentError:
+        recovered = recover_json_prefix(text, _REQUIRED_FIELDS, "semantic_items")
+        if recovered is None:
+            raise
+        return recovered, True
 
-    `semantic_items` is carried through unvalidated, so a bad value never raises. `REV-*` entries
-    in `findings` are dropped from the legacy review and reported as misplaced.
+
+def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bool, list[dict[str, Any]]]:
+    """Return `(legacy review, raw semantic_items, key present, misplaced/tail errors)`.
+
+    `semantic_items` is carried through unvalidated, so a bad value or syntax error in the
+    trailing `semantic_items` payload never raises. `REV-*` entries in `findings` are dropped
+    from the legacy review and reported as misplaced.
     """
-    data = select_json_object(text, _REQUIRED_FIELDS)
+    data, tail_dropped = _select_review_object(text)
     if not isinstance(data["verdict"], str) or data["verdict"] not in VERDICT_TO_RECEIPT:
         raise ReviewError(f"Agent verdict must be one of {', '.join(VERDICT_TO_RECEIPT)}, got {data['verdict']!r}")
     if not isinstance(data["caller_reachability"], str) or data["caller_reachability"] not in REACHABILITY_VALUES:
@@ -317,6 +341,9 @@ def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bo
         findings.append({k: item[k] for k in ("file", "reason", "fix")})
     clean = {k: data[k] for k in _REQUIRED_FIELDS}
     clean["findings"] = findings
+    if tail_dropped:
+        misplaced_errors.append({"index": None, "rule_id": None, "error": "semantic_items_json_error"})
+        return clean, None, True, misplaced_errors
     return clean, data.get("semantic_items"), "semantic_items" in data, misplaced_errors
 
 
@@ -488,13 +515,14 @@ def _run_review(args: argparse.Namespace) -> int:
     if args.verify_repro and args.config:
         _reject_in_repo_config(repo_root, args.config)
     base_ref = detect_base_ref(repo_root, args.base)
+    base_sha = resolve_commit_sha(repo_root, base_ref)  # pinned so branch moves mid-review cannot drift grounding
     head_sha, head_label = resolve_head_ref(repo_root, args.head)
     live_head = args.head.strip() == "HEAD"
     if live_head and (dirty := get_dirty_tracked_files(repo_root)):
         raise ReviewError(f"Commit or clean dirty tracked files before review: {', '.join(dirty[:4])}")
     # Commit messages do not count: they describe the change, not the observed failure.
     problem_statement = "present" if (pr_body and pr_body.strip()) else "absent"
-    base_context_text, base_context_stats = _collect_base_context(repo_root, base_ref, head_sha, problem_statement)
+    base_context_text, base_context_stats = _collect_base_context(repo_root, base_sha, head_sha, problem_statement)
     prompt = build_prompt(
         repo_root, base_ref, head_label, head_sha, pr_body=pr_body, issue_url=issue_url,
         semantic=True, base_context=base_context_text,
@@ -556,7 +584,7 @@ def _run_review(args: argparse.Namespace) -> int:
 
     # Advisory from here on: the verdict, `passed`, and the exit code are already final.
     semantic_review = _collect_semantic_review(
-        repo_root, base_ref, head_sha, raw_semantic,
+        repo_root, base_sha, head_sha, raw_semantic,
         has_semantic=has_semantic, context_stats=base_context_stats, misplaced_errors=misplaced_errors,
     )
     if args.json:

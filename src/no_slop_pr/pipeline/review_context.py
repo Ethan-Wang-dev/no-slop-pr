@@ -11,10 +11,15 @@ The module is advisory-only: it emits ``warning`` and ``notice`` findings, never
 from __future__ import annotations
 
 import builtins
+from contextlib import suppress
 import hashlib
 import json
 import keyword
+import os
 import re
+import select
+import subprocess
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from fnmatch import fnmatchcase
@@ -46,6 +51,10 @@ _MAX_EMITTED_CHARS = 2_000
 _MAX_EMITTED_ID_CHARS = 80
 _MIN_QUOTE_CHARS = 6
 _QUOTE_LINE_TOLERANCE = 3
+_MAX_GREP_BYTES = 256 * 1024
+_GREP_TIMEOUT_S = 5.0
+_GREP_REAP_S = 1.0
+_GREP_CHUNK_BYTES = 64 * 1024
 
 _CLAIM_CLASS_RE = re.compile(r"^([A-Z][A-Z-]+)\s*:")
 _CLAIM_CLASSES: dict[str, frozenset[str]] = {
@@ -420,44 +429,110 @@ def extract_added_identifiers(
     return searchable[: max(max_identifiers, 0)]
 
 
-def _search_base(
-    repo_root: str, base_ref: str, identifier: str, max_hits_per_file: int
-) -> tuple[int, list[tuple[str, int, str]]]:
-    """Return git's exit code and ``(path, line, text)`` whole-word literal matches."""
-    exit_code, stdout, _ = run_git(
+class _GrepError(RuntimeError):
+    """Raised internally when streaming `git grep` fails or times out."""
+
+
+def _reap_grep(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        if proc.stdout is not None:
+            with suppress(OSError):
+                proc.stdout.close()
+    finally:
+        if proc.poll() is None:
+            with suppress(OSError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=_GREP_REAP_S)
+            except subprocess.TimeoutExpired:
+                with suppress(OSError):
+                    proc.kill()
+                with suppress(OSError):
+                    proc.wait()
+
+
+def _stream_git_grep(repo_root: str, base_ref: str, identifier: str) -> tuple[bytes, bool]:
+    """Stream `git grep` up to `_MAX_GREP_BYTES` with deadline; return `(complete lines, truncated)`."""
+    # Omit `-m`: added in Git 2.38, breaks Ubuntu 22.04 Git 2.34.
+    argv = [
+        "git",
+        "-c",
+        "core.quotePath=false",
+        "-C",
         repo_root,
-        [
-            "grep",
-            "-n",
-            "-I",
-            "-w",
-            "-F",
-            "-m",
-            str(max_hits_per_file),
-            "-e",
-            identifier,
-            base_ref,
-            "--",
-        ],
-    )
-    if exit_code != 0:
-        return exit_code, []
+        "grep",
+        "--no-color",
+        "--no-column",
+        "-n",
+        "-I",
+        "-F",
+        "-w",
+        "-e",
+        identifier,
+        base_ref,
+        "--",
+    ]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    deadline = time.monotonic() + _GREP_TIMEOUT_S
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            bufsize=0,
+        )
+    except OSError as exc:
+        raise _GrepError(f"git grep could not start: {exc}") from exc
+
+    buf = bytearray()
+    try:
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        while len(buf) <= _MAX_GREP_BYTES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or (os.name == "posix" and not select.select([fd], [], [], remaining)[0]):
+                raise _GrepError("git grep timed out")
+            chunk = os.read(fd, min(_GREP_CHUNK_BYTES, _MAX_GREP_BYTES + 1 - len(buf)))
+            if not chunk:
+                break
+            buf += chunk
+        if len(buf) > _MAX_GREP_BYTES:
+            del buf[_MAX_GREP_BYTES:]
+            return bytes(buf[: buf.rfind(b"\n") + 1]), True
+        try:
+            code = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            raise _GrepError("git grep timed out") from exc
+        if code not in (0, 1):
+            raise _GrepError(f"git grep failed with exit code {code}")
+        return bytes(buf), False
+    finally:
+        _reap_grep(proc)
+
+
+def _search_base(
+    repo_root: str, base_ref: str, identifier: str
+) -> tuple[list[tuple[str, int, str]], bool]:
+    """Return `([(path, line, text)], truncated)` for whole-word literal matches at `base_ref`."""
+    raw, truncated = _stream_git_grep(repo_root, base_ref, identifier)
     prefix = f"{base_ref}:"
     hits: list[tuple[str, int, str]] = []
-    for raw_line in stdout.split("\n"):
+    for raw_line in raw.decode("utf-8", errors="replace").split("\n"):
         if not raw_line.startswith(prefix):
             continue
         fields = raw_line[len(prefix) :].split(":", 2)
-        if len(fields) == 3 and fields[1].isdecimal():
+        if len(fields) == 3 and fields[1].isascii() and fields[1].isdigit():
             hits.append((fields[0], int(fields[1]), fields[2]))
-    return exit_code, hits
+    return hits, truncated
 
 
 def _grep_base(
-    repo_root: str, base_ref: str, identifier: str, max_hits_per_file: int
-) -> list[tuple[str, int, str]]:
-    """Return ``(path, line, text)`` for whole-word literal matches at ``base_ref``."""
-    return _search_base(repo_root, base_ref, identifier, max_hits_per_file)[1]
+    repo_root: str, base_ref: str, identifier: str
+) -> tuple[list[tuple[str, int, str]], bool]:
+    """Return `([(path, line, text)], truncated)` for whole-word literal matches at `base_ref`."""
+    return _search_base(repo_root, base_ref, identifier)
 
 
 def _render_snippet(snippet: BaseContextSnippet) -> str:
@@ -494,14 +569,18 @@ def gather_base_context(
     for identifier in identifiers:
         if budget_exhausted:
             break
+        try:
+            matches, search_truncated = _grep_base(repo_root, base_ref, identifier)
+        except _GrepError:
+            break
+        truncated = truncated or search_truncated
         hits = 0
-        for path, line, raw_text in _grep_base(
-            repo_root, base_ref, identifier, max_hits_per_ident
-        ):
+        for path, line, raw_text in matches:
             if not _is_safe_context_path(path):
                 skipped_paths.add(path)
                 continue
             if hits >= max_hits_per_ident:
+                truncated = True
                 break
             hits += 1
             if (path, line) in seen:
@@ -516,8 +595,7 @@ def gather_base_context(
             seen.add((path, line))
             snippets.append(snippet)
             bytes_total += size
-        # `git grep -m` stops silently, so reaching the cap means more hits may exist.
-        truncated = truncated or budget_exhausted or hits >= max_hits_per_ident
+        truncated = truncated or budget_exhausted
 
     return BaseContextResult(
         identifiers=identifiers,
@@ -914,17 +992,19 @@ def build_base_context(
         if budget_exhausted:
             break
         identifiers_searched += 1
-        exit_code, matches = _search_base(
-            repo_root, base_ref, identifier, max_hits_per_ident
-        )
-        # Exit code 1 only means that nothing matched.
-        if exit_code not in (0, 1) and "base_search_failed" not in degraded:
-            degraded.append("base_search_failed")
+        try:
+            matches, search_truncated = _search_base(repo_root, base_ref, identifier)
+        except _GrepError:
+            if "base_search_failed" not in degraded:
+                degraded.append("base_search_failed")
+            break
+        truncated = truncated or search_truncated
         hits = 0
         for path, line, raw_text in matches:
             if not _is_safe_context_path(path):
                 continue
             if hits >= max_hits_per_ident:
+                truncated = True
                 break
             hits += 1
             if (path, line) in seen:
@@ -949,8 +1029,7 @@ def build_base_context(
             chars_total += len(row) + 1
             redactions += text_redactions + path_redactions
             truncated = truncated or len(text) > max_line_chars
-        # `git grep -m` stops silently, so reaching the cap means more hits may exist.
-        truncated = truncated or budget_exhausted or hits >= max_hits_per_ident
+        truncated = truncated or budget_exhausted
 
     rendered = "\n".join([*head_lines, *rows, _CONTEXT_FOOTER])
     stats: dict[str, Any] = {
@@ -1081,8 +1160,13 @@ def _citation_error(
     span = len(ref.quote.strip().split("\n"))
     first = max(0, start - _QUOTE_LINE_TOLERANCE)
     last = min(len(lines), start + span + _QUOTE_LINE_TOLERANCE)
-    window = _collapse_whitespace(" ".join(lines[first:last]))
-    return "" if _collapse_whitespace(ref.quote) in window else "quote_mismatch"
+    quote = _collapse_whitespace(ref.quote)
+    # The match must begin within ±3 lines of ref.line; blank lines in quote only extend its end.
+    for cand in range(first, min(len(lines), start + _QUOTE_LINE_TOLERANCE + 1)):
+        block = _collapse_whitespace(" ".join(lines[cand:last]))
+        if 0 <= block.find(quote) < len(_collapse_whitespace(lines[cand])):
+            return ""
+    return "quote_mismatch"
 
 
 def _ground_citations(
@@ -1098,10 +1182,11 @@ def _ground_citations(
 def _evidence_dict(
     ref: EvidenceRef, *, grounded: bool | None, reason: str | None
 ) -> dict[str, Any]:
+    hide_quote = reason == "secret_path" or _citation_path_error(ref.path) == "secret_path"
     return {
         "path": _emit_text(ref.path),
         "line": ref.line,
-        "quote": _emit_text(ref.quote),
+        "quote": "" if hide_quote else _emit_text(ref.quote),
         "grounded": grounded,
         "reason": reason,
     }
@@ -1192,7 +1277,10 @@ def build_semantic_review(
         for entry in misplaced_errors
     ]
     findings: list[SemanticFinding] = []
-    if not has_key:
+    tail_failed = any(entry["error"] == "semantic_items_json_error" for entry in parse_errors)
+    if tail_failed:
+        pass
+    elif not has_key:
         parse_errors.append(_parse_error(None, None, "missing_semantic_items"))
     elif not isinstance(raw_semantic_items, list):
         parse_errors.append(_parse_error(None, None, "not_a_list"))

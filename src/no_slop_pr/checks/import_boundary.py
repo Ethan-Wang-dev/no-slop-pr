@@ -423,7 +423,7 @@ def _from_import_targets(path: str, module: str, level: int, names: Sequence[str
 def _extract_python(path: str, content: str) -> tuple[list[ImportSpec], str | None]:
     try:
         tree = ast.parse(content)
-    except (SyntaxError, ValueError, RecursionError) as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         warning = (
             f"{path}: Python AST parse failed ({type(exc).__name__}: {exc}); "
             "used text fallback, so rules without an explicit level only warn"
@@ -755,6 +755,7 @@ def evaluate_import_boundaries(
 ) -> ImportBoundaryReport:
     """Check imports added between ``base_ref`` and ``head_ref`` against ``rules``.
 
+    ``base_ref`` must be the merge base when base and head have diverged.
     Invalid rules are reported as config errors and are not used for scanning.
     ``base_rules`` and ``head_rules`` are only compared with each other to find
     relaxations; they are never enforced.

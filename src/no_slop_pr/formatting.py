@@ -88,7 +88,7 @@ def _format_semantic_review(semantic_review: dict[str, Any]) -> list[str]:
         lines.append(f"unverified: {len(unverified)} item(s) omitted (ungrounded citations)")
 
     for item in semantic_review.get("insufficient_context") or []:
-        text = _one_line(item.get("question_to_author")) or _one_line(item.get("claim"))
+        text = _one_line(item.get("question_to_author")) or _one_line(item.get("bucket_reason")) or "insufficient context"
         lines.append(f"insufficient_context [{item['rule_id']}]: {text}")
 
     clear = dict.fromkeys(str(item["rule_id"]) for item in semantic_review.get("clear") or [])

@@ -302,14 +302,17 @@ def _misplaced_semantic_rule(item: Any) -> str | None:
 
 
 def _select_review_object(text: str) -> tuple[dict[str, Any], bool]:
-    """Return `(review object, semantic_items tail dropped)`."""
+    """Return `(review object, semantic_items tail dropped)`; fail closed on conflicting objects."""
+    recovered = recover_json_prefix(text, _REQUIRED_FIELDS, "semantic_items")
     try:
-        return select_json_object(text, _REQUIRED_FIELDS), False
+        selected = select_json_object(text, _REQUIRED_FIELDS)
     except AgentError:
-        recovered = recover_json_prefix(text, _REQUIRED_FIELDS, "semantic_items")
         if recovered is None:
             raise
         return recovered, True
+    if recovered is not None:
+        raise AgentError("Agent output contains conflicting review objects")
+    return selected, False
 
 
 def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bool, list[dict[str, Any]]]:

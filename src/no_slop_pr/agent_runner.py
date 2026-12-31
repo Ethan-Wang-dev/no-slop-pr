@@ -593,19 +593,36 @@ def _envelope_texts(raw: str) -> list[str]:
     return texts
 
 
-def recover_json_prefix(text: str, required_fields: Sequence[str], tail_key: str) -> dict[str, Any] | None:
+def recover_json_prefix(
+    text: str, required_fields: Sequence[str], tail_key: str, conflict_key: str = "verdict"
+) -> dict[str, Any] | None:
     """Recover object members decoded before a malformed `tail_key` value, or `None`.
 
-    The broken tail may quote untrusted code, so scanning stops once a review object begins.
+    Only the first broken review object is recoverable. A broken tail cannot be told apart from
+    sibling output, so a complete review object or a different `conflict_key` value is a conflict.
     """
+    decoder = json.JSONDecoder()
+    has_complete = False
+    broken: list[tuple[dict[str, Any], bool]] = []
     for candidate in [text, *_envelope_texts(text)]:
-        for match in _OBJECT_START_RE.finditer(candidate):
-            members, reached = _members_before_key(candidate, match.end(), tail_key)
-            if reached and all(field in members for field in required_fields):
-                return members
-            if reached or any(field in members for field in required_fields):
-                break
-    return None
+        pos = 0
+        while match := _OBJECT_START_RE.search(candidate, pos):
+            try:
+                # Valid objects are skipped whole, so text quoted in their strings is never scanned.
+                obj, pos = decoder.raw_decode(candidate, match.start())
+                has_complete = has_complete or all(field in obj for field in required_fields)
+            except (ValueError, RecursionError):
+                pos = match.end()
+                members, reached = _members_before_key(candidate, pos, tail_key)
+                if reached or any(field in members for field in required_fields):
+                    broken.append((members, reached and all(field in members for field in required_fields)))
+    if not broken:
+        return None
+    first, recoverable = broken[0]
+    expected = first.get(conflict_key)
+    if has_complete or any(members.get(conflict_key, expected) != expected for members, _ in broken):
+        raise AgentError("Agent output contains conflicting review objects")
+    return first if recoverable else None
 
 
 def validate_string_list_fields(data: dict[str, Any], fields: Sequence[str]) -> None:

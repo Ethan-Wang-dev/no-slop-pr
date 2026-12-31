@@ -142,6 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--no-hydrate", action="store_true", help="Disable deterministic zero-token pre-hydration (equivalent to --hydrate-max-bytes 0)")
     bp.add_argument("--max-tokens", type=int, default=None, help="Optional total token budget hard-stop across LLM stages (resumable if raised on --resume)")
     bp.add_argument("--max-cost-usd", type=float, default=None, help="Optional total USD cost budget hard-stop across LLM stages (resumable if raised on --resume)")
+    bp.add_argument("--no-max-cost-usd", action="store_true", help="Disable USD cost budget hard-stop (overrides config and persisted --max-cost-usd on --resume)")
     bp.add_argument("--max-rounds", type=int, default=None, help=f"Maximum bounded fix/review rounds ({MIN_RUN_ROUNDS}..{MAX_RUN_ROUNDS}; default: config or 2)")
     bp.add_argument("--timeout", type=int, default=360, help="Per-agent step timeout in seconds (default: 360)")
     bp.add_argument("--cmd-timeout", type=int, default=180, help="Per local shell command timeout in seconds (default: 180)")

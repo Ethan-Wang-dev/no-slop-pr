@@ -657,6 +657,8 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         math.isnan(args.max_cost_usd) or math.isinf(args.max_cost_usd) or args.max_cost_usd <= 0
     ):
         raise PipelineError("--max-cost-usd must be a positive number")
+    if args.no_max_cost_usd and args.max_cost_usd is not None:
+        raise PipelineError("Cannot combine --no-max-cost-usd and --max-cost-usd")
     if args.config is not None and args.no_config:
         raise PipelineError("Cannot combine --config and --no-config")
     if args.coder_retry_model is not None and (
@@ -932,11 +934,60 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             if args.max_tokens is not None
             else (saved_max_tokens if isinstance(saved_max_tokens, int) and not isinstance(saved_max_tokens, bool) else None)
         )
+        saved_test_cmd = _saved_opt_str(saved_opts, "test_cmd")
+        saved_repro_cmd = _saved_opt_str(saved_opts, "repro_cmd")
+        if effective_resume_phase(state) == "verified":
+            expected_v_test = saved_test_cmd if saved_test_cmd is not None else state.brief.test_cmd
+            if args.test_cmd is not None and args.test_cmd != expected_v_test:
+                raise PipelineError(
+                    f"Cannot resume verified checkpoint: --test-cmd mismatch "
+                    f"(live={args.test_cmd!r} != checkpoint={expected_v_test!r})"
+                )
+            expected_v_repro = state.repro_command or saved_repro_cmd or state.brief.repro_cmd
+            if args.repro_cmd is not None and args.repro_cmd != expected_v_repro:
+                raise PipelineError(
+                    f"Cannot resume verified checkpoint: --repro-cmd mismatch "
+                    f"(live={args.repro_cmd!r} != checkpoint={expected_v_repro!r})"
+                )
+        elif isinstance(state.pending_round, dict) and state.pending_round.get("substage") in (
+            "fix_committed",
+            "angle_a_passed",
+        ):
+            pr = state.pending_round
+            if args.test_cmd is not None:
+                expected_p_test = pr.get("test_cmd") if "test_cmd" in pr else None
+                if args.test_cmd != expected_p_test:
+                    raise PipelineError(
+                        f"Cannot resume pending round checkpoint: --test-cmd mismatch "
+                        f"(live={args.test_cmd!r} != checkpoint={expected_p_test!r})"
+                    )
+            if args.repro_cmd is not None:
+                expected_p_repro = pr.get("repro_command") if "repro_command" in pr else None
+                if args.repro_cmd != expected_p_repro:
+                    raise PipelineError(
+                        f"Cannot resume pending round checkpoint: --repro-cmd mismatch "
+                        f"(live={args.repro_cmd!r} != checkpoint={expected_p_repro!r})"
+                    )
         saved_max_cost = saved_opts.get("max_cost_usd")
+        cost_telemetry_stop = (
+            "cost telemetry unavailable" in (state.stop_reason or "").lower()
+            or (
+                saved_max_cost is not None
+                and bool(state.usage_ledger)
+                and any(e.cost_usd is None for e in state.usage_ledger)
+            )
+        )
+        clear_max_cost_usd = bool(args.no_max_cost_usd) or (
+            args.max_cost_usd is None and args.max_tokens is not None and cost_telemetry_stop
+        )
         effective_max_cost_arg: float | None = (
-            args.max_cost_usd
-            if args.max_cost_usd is not None
-            else (float(saved_max_cost) if isinstance(saved_max_cost, (int, float)) and not isinstance(saved_max_cost, bool) else None)
+            None
+            if clear_max_cost_usd
+            else (
+                args.max_cost_usd
+                if args.max_cost_usd is not None
+                else (float(saved_max_cost) if isinstance(saved_max_cost, (int, float)) and not isinstance(saved_max_cost, bool) else None)
+            )
         )
         saved_repro_files = saved_opts.get("repro_files")
         effective_repro_files = (
@@ -1099,7 +1150,8 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         effective_max_rounds_arg = args.max_rounds
         effective_hydrate_arg = 0 if args.no_hydrate else args.hydrate_max_bytes
         effective_max_tokens_arg = args.max_tokens
-        effective_max_cost_arg = args.max_cost_usd
+        clear_max_cost_usd = bool(args.no_max_cost_usd)
+        effective_max_cost_arg = None if clear_max_cost_usd else args.max_cost_usd
         effective_repro_files = tuple(args.repro_file or ())
         effective_repro_cmd = args.repro_cmd
         effective_skip_triage = bool(args.skip_triage)
@@ -1132,7 +1184,9 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         effective_max_tokens_arg if effective_max_tokens_arg is not None else cfg.run.max_tokens
     )
     effective_max_cost_usd = (
-        effective_max_cost_arg if effective_max_cost_arg is not None else cfg.run.max_cost_usd
+        None
+        if clear_max_cost_usd
+        else (effective_max_cost_arg if effective_max_cost_arg is not None else cfg.run.max_cost_usd)
     )
     effective_review_lane = (
         effective_review_lane_arg if effective_review_lane_arg is not None else cfg.run.review_lane

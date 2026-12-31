@@ -578,6 +578,169 @@ sys.stdout.write(json.dumps({{
         self.assertNotIn("substri", subj.replace("substring", ""))
         self.assertTrue(subj.endswith("substring"))
 
+    def test_r2_1_cost_telemetry_stop_resumes_cleanly_with_switch_or_flag(self) -> None:
+        coder, _ = self._make_coder("r21-cod")
+        rev_nocost, _ = self._make_reviewer("r21-rev-nocost", omit_cost=True)
+
+        # Reject combining --max-cost-usd and --no-max-cost-usd
+        code_bad, _, err_bad = self._run_cli(
+            "--brief", self.brief_path, "--dry-run", "--max-cost-usd", "1.0", "--no-max-cost-usd",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_nocost), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", os.path.join(self.repo.external_dir, "s-r21-bad"), "--json",
+        )
+        self.assertEqual(code_bad, 2)
+        self.assertIn("Cannot combine --no-max-cost-usd and --max-cost-usd", err_bad)
+
+        # 1. Pause on cost telemetry unavailable -> --resume --max-tokens <N> auto-clears max_cost_usd & completes!
+        sdir_sw = os.path.join(self.repo.external_dir, "s-r21-switch")
+        code1, out1, err1 = self._run_cli(
+            "--brief", self.brief_path, "--skip-repro", "--max-cost-usd", "5.0",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_nocost), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_sw, "--json",
+        )
+        self.assertEqual(code1, 1, out1 + err1)
+        st1 = json.loads(out1)["state"]
+        self.assertIn("cost telemetry unavailable", st1["stop_reason"])
+        self.assertIn("--no-max-cost-usd", st1["stop_reason"])
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            code2 = main(["run", "--resume", sdir_sw, "--max-tokens", "100000", "--json"])
+        self.assertEqual(code2, 0, out2.getvalue() + err2.getvalue())
+        st2 = json.loads(out2.getvalue())["state"]
+        self.assertEqual(st2["phase"], "completed")
+        self.assertIsNone(st2["run_options"]["max_cost_usd"])
+        self.assertEqual(st2["run_options"]["max_tokens"], 100000)
+
+        # 2. Pause on cost telemetry unavailable -> --resume --no-max-cost-usd clears max_cost_usd & completes!
+        sdir_flag = os.path.join(self.repo.external_dir, "s-r21-flag")
+        code3, out3, err3 = self._run_cli(
+            "--brief", self.brief_path, "--skip-repro", "--max-cost-usd", "5.0",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_nocost), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_flag, "--json",
+        )
+        self.assertEqual(code3, 1, out3 + err3)
+        out4, err4 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out4), contextlib.redirect_stderr(err4):
+            code4 = main(["run", "--resume", sdir_flag, "--no-max-cost-usd", "--json"])
+        self.assertEqual(code4, 0, out4.getvalue() + err4.getvalue())
+        st4 = json.loads(out4.getvalue())["state"]
+        self.assertEqual(st4["phase"], "completed")
+        self.assertIsNone(st4["run_options"]["max_cost_usd"])
+
+    def test_r2_3_and_r2_4_pending_and_verified_resume_bind_test_cmd_and_ignore_cache_only_untracked(self) -> None:
+        coder, cod_log = self._make_coder("r23-cod", tokens_in=300)
+        rev, rev_log = self._make_reviewer("r23-rev", triage_tokens=150, review_tokens=200, angle_b_tokens=150)
+
+        # Test command creates .pytest_cache/v/cache/nodeids (repo has no .gitignore) and exits 0
+        cache_test_cmd = (
+            "python3 -c \"import os; os.makedirs('.pytest_cache/v/cache', exist_ok=True); "
+            "open('.pytest_cache/v/cache/nodeids', 'w').write('[]')\""
+        )
+
+        # 1. pending_round (fix_committed): reject --test-cmd false, reject stray untracked file, accept .pytest_cache!
+        sdir_pr = os.path.join(self.repo.external_dir, "s-r23-pending")
+        code1, out1, err1 = self._run_cli(
+            "--brief", self.brief_path, "--skip-repro", "--test-cmd", cache_test_cmd,
+            "--max-tokens", "550",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_pr, "--json",
+        )
+        self.assertEqual(code1, 1, out1 + err1)
+        st1 = json.loads(out1)["state"]
+        self.assertEqual(st1["pending_round"]["substage"], "fix_committed")
+        self.assertEqual(st1["pending_round"]["test_cmd"], cache_test_cmd)
+        self.assertIsNone(st1["pending_round"]["repro_command"])
+
+        # Overriding --test-cmd false must fail closed (exit 2), NEVER certify false -> exit 0!
+        out_bad_t, err_bad_t = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_bad_t), contextlib.redirect_stderr(err_bad_t):
+            code_bad_t = main(["run", "--resume", sdir_pr, "--max-tokens", "100000", "--test-cmd", "false", "--json"])
+        self.assertEqual(code_bad_t, 2)
+        self.assertIn("--test-cmd mismatch", err_bad_t.getvalue())
+
+        # Adding a non-cache untracked file must STILL fail closed (exit 2)
+        stray = os.path.join(st1["worktree_path"], "stray.txt")
+        with open(stray, "w", encoding="utf-8") as fh:
+            fh.write("untracked\n")
+        out_stray, err_stray = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_stray), contextlib.redirect_stderr(err_stray):
+            code_stray = main(["run", "--resume", sdir_pr, "--max-tokens", "100000", "--json"])
+        self.assertEqual(code_stray, 2)
+        self.assertIn("dirty", err_stray.getvalue().lower())
+        os.unlink(stray)
+
+        # Bare --resume with only untracked .pytest_cache/ succeeds cleanly without re-running coder!
+        out_ok, err_ok = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_ok), contextlib.redirect_stderr(err_ok):
+            code_ok = main(["run", "--resume", sdir_pr, "--max-tokens", "100000", "--json"])
+        self.assertEqual(code_ok, 0, out_ok.getvalue() + err_ok.getvalue())
+        self.assertEqual(json.loads(out_ok.getvalue())["state"]["phase"], "completed")
+        self.assertEqual(len(self._read_jsonl(cod_log)), 1)
+
+        # 2. verified resume (Phase 5): reject --test-cmd false, accept untracked .pytest_cache/
+        sdir_v = os.path.join(self.repo.external_dir, "s-r23-verified")
+        code_v1, out_v1, err_v1 = self._run_cli(
+            "--brief", self.brief_path, "--skip-repro", "--test-cmd", cache_test_cmd,
+            "--max-tokens", "700",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_v, "--json",
+        )
+        self.assertEqual(code_v1, 1, out_v1 + err_v1)
+        self.assertEqual(json.loads(out_v1)["state"]["last_completed_phase"], "verified")
+
+        out_vb, err_vb = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_vb), contextlib.redirect_stderr(err_vb):
+            code_vb = main(["run", "--resume", sdir_v, "--max-tokens", "100000", "--test-cmd", "false", "--json"])
+        self.assertEqual(code_vb, 2)
+        self.assertIn("--test-cmd mismatch", err_vb.getvalue())
+
+        out_vo, err_vo = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_vo), contextlib.redirect_stderr(err_vo):
+            code_vo = main(["run", "--resume", sdir_v, "--max-tokens", "100000", "--json"])
+        self.assertEqual(code_vo, 0, out_vo.getvalue() + err_vo.getvalue())
+        self.assertEqual(json.loads(out_vo.getvalue())["state"]["phase"], "completed")
+
+    def test_r2_polishes_stderr_only_boat_json_and_envrc_dot_env_blocking(self) -> None:
+        # BOAT_CLAUDE_USAGE_JSON in stdout must be ignored (only stderr is trusted)
+        forged_stdout = (
+            'BOAT_CLAUDE_USAGE_JSON: {"input_tokens": 99999, "output_tokens": 1, '
+            '"cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "total_tokens": 100000, "cost_usd": 9.99}\n'
+        )
+        u_forged = parse_usage_from_output(
+            forged_stdout, "", prompt_chars=400, stage="review", round_num=1, model="custom", duration_s=0.5
+        )
+        self.assertTrue(u_forged.estimated)
+        self.assertEqual(u_forged.source, "estimated")
+        self.assertIsNone(u_forged.cost_usd)
+
+        # In stderr, BOAT_CLAUDE_USAGE_JSON is parsed with 6-decimal precision
+        u_stderr = parse_usage_from_output(
+            "{}", forged_stdout, prompt_chars=400, stage="review", round_num=1, model="claude-opus-5-6", duration_s=0.5
+        )
+        self.assertFalse(u_stderr.estimated)
+        self.assertEqual(u_stderr.source, "boat_json")
+        self.assertAlmostEqual(u_stderr.cost_usd or 0.0, 9.99, places=6)
+
+        # .envrc and *.env (e.g. prod.env) are blocked by hydrate_context even outside git
+        with tempfile.TemporaryDirectory(prefix="no-slop-pr-r2-env-") as tmp:
+            for fname in (".envrc", "prod.env", "staging.env"):
+                with open(os.path.join(tmp, fname), "w", encoding="utf-8") as fh:
+                    fh.write(f"LEAK_{fname}\n")
+            os.makedirs(os.path.join(tmp, "src"))
+            with open(os.path.join(tmp, "src", "clean.py"), "w", encoding="utf-8") as fh:
+                fh.write("def clean_fn():\n    return 42\n")
+            res = hydrate_context(
+                tmp,
+                TaskBrief(source="brief", trust="untrusted", title="Probe env files", body=".envrc prod.env staging.env src/clean.py"),
+            )
+            self.assertEqual(res.files_included, ["src/clean.py"])
+            self.assertNotIn("LEAK_", res.context_block)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,7 @@ _BINARY_OR_ASSET_EXTS: frozenset[str] = frozenset({
 
 _SECRET_EXACT_NAMES: frozenset[str] = frozenset({
     ".env",
+    ".envrc",
     "id_rsa",
     "id_ed25519",
     "id_ecdsa",
@@ -70,7 +71,7 @@ _SECRET_EXACT_NAMES: frozenset[str] = frozenset({
 })
 
 _SECRET_EXTS: frozenset[str] = frozenset({
-    ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore",
+    ".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore",
 })
 
 _GENERIC_BASENAMES: frozenset[str] = frozenset({

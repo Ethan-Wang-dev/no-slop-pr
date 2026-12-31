@@ -199,6 +199,33 @@ def _filter_cache_paths(paths: Sequence[str]) -> list[str]:
     return sorted(set(clean))
 
 
+def _list_dirty_non_cache_entries(worktree: str) -> list[str]:
+    """Return dirty `git status --porcelain -z -uall` entries, ignoring only untracked cache-only paths."""
+    rc_st, status_out, status_err = run_git(worktree, ["status", "--porcelain", "-z", "-uall"])
+    if rc_st != 0:
+        raise PipelineError(f"git status failed: {status_err.strip()}")
+    if not status_out:
+        return []
+    tokens = status_out.split("\x00")
+    dirty: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        entry = tokens[idx]
+        idx += 1
+        if not entry:
+            continue
+        xy = entry[:2]
+        path = entry[3:] if len(entry) >= 4 else ""
+        if xy == "??":
+            if _filter_cache_paths([path]):
+                dirty.append(entry)
+        else:
+            dirty.append(entry)
+            if xy[0] in ("R", "C") and idx < len(tokens):
+                idx += 1
+    return dirty
+
+
 def _tail_exec(res: AgentExecResult, max_lines: int = 12, max_chars: int = 1200) -> str:
     combined_parts: list[str] = []
     if res.stdout.strip():
@@ -1426,11 +1453,25 @@ def run_pipeline(
             branch_err = _verify_expected_branch(worktree, state.branch_name)
             if branch_err:
                 raise PipelineError(f"Cannot resume verified checkpoint: {branch_err}")
-            rc_st, status_out, status_err = run_git(worktree, ["status", "--porcelain", "-z"])
-            if rc_st != 0:
-                raise PipelineError(f"Cannot resume verified checkpoint: git status failed: {status_err.strip()}")
-            if status_out:
+            try:
+                dirty_entries = _list_dirty_non_cache_entries(worktree)
+            except PipelineError as exc:
+                raise PipelineError(f"Cannot resume verified checkpoint: {exc}") from exc
+            if dirty_entries:
                 raise PipelineError("Cannot resume verified checkpoint: worktree is dirty (uncommitted or untracked changes)")
+            if "test_cmd" in state.run_options:
+                saved_v_test = state.run_options.get("test_cmd")
+                expected_v_test = saved_v_test if saved_v_test is not None else state.brief.test_cmd
+                if effective_test_cmd != expected_v_test:
+                    raise PipelineError(
+                        f"Cannot resume verified checkpoint: --test-cmd mismatch "
+                        f"(live={effective_test_cmd!r} != checkpoint={expected_v_test!r})"
+                    )
+            if options.repro_cmd is not None and options.repro_cmd != (state.repro_command or state.brief.repro_cmd):
+                raise PipelineError(
+                    f"Cannot resume verified checkpoint: --repro-cmd mismatch "
+                    f"(live={options.repro_cmd!r} != checkpoint={(state.repro_command or state.brief.repro_cmd)!r})"
+                )
             try:
                 live_head = resolve_commit_sha(worktree, "HEAD")
                 committed_paths = list_committed_changed_paths(worktree, state.base_sha, "HEAD")
@@ -1534,11 +1575,37 @@ def run_pipeline(
                 branch_err = _verify_expected_branch(worktree, state.branch_name)
                 if branch_err:
                     raise PipelineError(f"Cannot resume pending round checkpoint: {branch_err}")
-                rc_st, status_out, status_err = run_git(worktree, ["status", "--porcelain", "-z"])
-                if rc_st != 0:
-                    raise PipelineError(f"Cannot resume pending round checkpoint: git status failed: {status_err.strip()}")
-                if status_out:
+                try:
+                    dirty_entries = _list_dirty_non_cache_entries(worktree)
+                except PipelineError as exc:
+                    raise PipelineError(f"Cannot resume pending round checkpoint: {exc}") from exc
+                if dirty_entries:
                     raise PipelineError("Cannot resume pending round checkpoint: worktree is dirty (uncommitted or untracked changes)")
+                if "test_cmd" in pending:
+                    expected_test_cmd = pending.get("test_cmd")
+                    if effective_test_cmd != expected_test_cmd:
+                        raise PipelineError(
+                            f"Cannot resume pending round checkpoint: --test-cmd mismatch "
+                            f"(live={effective_test_cmd!r} != checkpoint={expected_test_cmd!r})"
+                        )
+                elif effective_test_cmd is not None:
+                    raise PipelineError(
+                        "Cannot resume pending round checkpoint: missing persisted test_cmd binding "
+                        f"(live test_cmd={effective_test_cmd!r})"
+                    )
+                live_repro_cmd = state.repro_command or None
+                if "repro_command" in pending:
+                    expected_repro_cmd = pending.get("repro_command")
+                    if live_repro_cmd != expected_repro_cmd:
+                        raise PipelineError(
+                            f"Cannot resume pending round checkpoint: repro_command mismatch "
+                            f"(live={live_repro_cmd!r} != checkpoint={expected_repro_cmd!r})"
+                        )
+                elif live_repro_cmd is not None:
+                    raise PipelineError(
+                        "Cannot resume pending round checkpoint: missing persisted repro_command binding "
+                        f"(live repro_command={live_repro_cmd!r})"
+                    )
                 try:
                     live_head = resolve_commit_sha(worktree, "HEAD")
                     committed_paths = list_committed_changed_paths(worktree, state.base_sha, "HEAD")
@@ -1908,12 +1975,15 @@ def run_pipeline(
                     "coder_summary": attempt.coder_summary,
                     "repro_exit_code": attempt.repro_exit_code,
                     "test_exit_code": attempt.test_exit_code,
+                    "test_cmd": effective_test_cmd,
+                    "repro_command": state.repro_command or None,
                     "check_verdict": attempt.check_verdict,
                     "review_receipt_path": state.review_receipt_path if resuming_substage == "angle_a_passed" else None,
                     "review_lane": effective_lane,
                     "effective_tier": effective_tier,
                     "lane_reason": lane_reason,
                 }
+                save_state(state_dir, state)
                 _, fix_to_review_json = save_handoff(
                     state_dir,
                     f"fix-round-{round_num}-to-review",
@@ -2002,6 +2072,7 @@ def run_pipeline(
                                 "substage": "angle_a_passed",
                                 "review_receipt_path": review_res.receipt_path,
                             }
+                            save_state(state_dir, state)
 
                 # Angle B strict maintainer 100-point audit (runs on dual lane only after Angle A passed)
                 if not blocking and review_res is not None and effective_lane == "dual":

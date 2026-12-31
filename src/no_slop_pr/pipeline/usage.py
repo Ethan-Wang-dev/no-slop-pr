@@ -405,10 +405,7 @@ def parse_usage_from_output(
     safe_round = round_num if isinstance(round_num, int) and not isinstance(round_num, bool) and round_num >= 0 else 0
 
     try:
-        parsed: dict[str, Any] | None = (
-            _try_parse_boat_usage_json_line(safe_stderr)
-            or _try_parse_boat_usage_json_line(safe_stdout)
-        )
+        parsed: dict[str, Any] | None = _try_parse_boat_usage_json_line(safe_stderr)
         if parsed is None:
             stdout_dicts = _collect_json_dicts(safe_stdout)
             stderr_dicts = _collect_json_dicts(safe_stderr)
@@ -562,7 +559,7 @@ class UsageLedger:
             if self.entries and any(e.cost_usd is None for e in self.entries):
                 return (
                     "BUDGET_EXCEEDED: cost telemetry unavailable for --max-cost-usd "
-                    "(use --max-tokens or an adapter that reports USD cost)"
+                    "(resume with --no-max-cost-usd --max-tokens <N> or switch to --max-tokens)"
                 )
             if self.total_cost_usd is not None:
                 over_cost = (

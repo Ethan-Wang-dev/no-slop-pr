@@ -12,11 +12,11 @@ production change.
 **Two defaults are less strict than in v0.4.1.** Read the next section before
 upgrading a CI gate.
 
-## Behavior Changes & Migration
+### Behavior Changes & Migration
 
 These notes apply to upgrades from `v0.4.1` to `v0.5.0`.
 
-### 1. AI trailers no longer block by default
+#### 1. AI trailers no longer block by default
 
 `v0.4.1` blocked AI commit trailers by default. `v0.5.0` defaults to
 `ai_policy.trailer: notice`, which emits `AI_TRAILER_PRESENT` as a warning when
@@ -44,7 +44,7 @@ Note: combining `ai_policy.trailer: deny` (or explicit
 `checks.block_ai_trailers: true`) with `ai_policy.location: commit_trailer` is a
 configuration conflict and exits `2`.
 
-### 2. Default line budgets are advisory (explicit caps keep blocking)
+#### 2. Default line budgets are advisory (explicit caps keep blocking)
 
 Under the default `oss-pr` config, exceeding the four line caps now emits
 warnings (exit `0`) plus a `BUDGET_ADVISORY_DEFAULT` notice:
@@ -69,7 +69,7 @@ key automatically. Caps you did not write stay advisory. Setting an explicit
 `BINARY_FILES_IN_DIFF`, `ZERO_PROD_FILES`, and `UNALLOWED_DOC_CHANGES` are not
 governed by `budget.enforce` and keep their existing severity.
 
-### 3. Upgrade v0.4.1 binaries before committing new config sections
+#### 3. Upgrade v0.4.1 binaries before committing new config sections
 
 `v0.4.1` binaries reject unknown sections and keys (`ai_policy:`,
 `repro_verify:`, `budget.enforce`) with exit `2`.
@@ -77,7 +77,7 @@ governed by `budget.enforce` and keep their existing severity.
 1. Upgrade local git hooks and CI runners to `v0.5.0` first.
 2. Then commit the new settings to `.no-slop-pr.yml`.
 
-### 4. `--verify-repro` / `--allow-untrusted-exec` is not a sandbox
+#### 4. `--verify-repro` / `--allow-untrusted-exec` is not a sandbox
 
 `--verify-repro` executes test/build/setup commands from the base ref (or CLI
 flags) against code from the PR branch inside off-repo detached worktrees that
@@ -92,7 +92,7 @@ flags) against code from the PR branch inside off-repo detached worktrees that
   `setsid()` escapes the process group; a background process holding stdout or
   stderr open blocks until `timeout_sec` (`INCONCLUSIVE (timeout)`).
 
-### 5. `commands/run.py` bare `--resume` fix for `max_cost_usd` / `max_tokens`
+#### 5. `commands/run.py` bare `--resume` fix for `max_cost_usd` / `max_tokens`
 
 A second bare `no-slop-pr run --resume <state-dir>` no longer re-inherits
 `run.max_cost_usd` or `run.max_tokens` from `.no-slop-pr.yml` after an earlier
@@ -102,6 +102,14 @@ resume explicitly persisted `null` (via `--no-max-cost-usd` or `--max-tokens`).
 
 - `verify` does not accept `--budget-exempt` (`check`-only) or `--verify-repro`
   (`check` and `review` only).
+- `check --pr-body-file` scans the PR body file for secrets, local home paths,
+  `extra_blocked_patterns`, and (under `ai_policy.trailer: deny`) AI footers.
+  `review --pr-body` parses the PR body for disclosure verification without
+  newly blocking on PR-body AI footers under legacy
+  `checks.block_ai_trailers: true`.
+- Signal exit codes when `--verify-repro` is interrupted: `130` (`SIGINT`),
+  `143` (`SIGTERM`), and `129` (`SIGHUP`, unless already ignored such as under
+  `nohup`).
 - JSON output adds `"notice"` severity (`notice_count`, `notices`, `budget`,
   `ai_policy`, `repro_verify`). All JSON changes are additive.
 

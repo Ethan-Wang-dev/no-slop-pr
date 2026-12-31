@@ -23,12 +23,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr v0.4.1 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、反作弊与受保护路径拦截）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
+  <img alt="no-slop-pr v0.5.0 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、声明式 ai_policy、默认告警预算、反作弊、受保护路径与可选 --verify-repro）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
 </picture>
 
-沉淀自 9 个开源仓（合计 660.5k★）的 [82 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
+规则沉淀自作者完整外部 PR 工作流：9 个开源仓（合计 660.5k★）的 [82 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
 
-<sub>上述规则背后的真实外部 PR 工作流实测：81/82 单落盘于 4 天内（87.8h，2026-12-28 至 12-31；另 1 单在 2026-10）· 合入率 89.1% · 单 PR 全流程中位 75.3 分钟（冷启动端到端，IQR 63–94，均值 85.4，N=10）/ 53.3 分钟（定向 Issue，IQR 33–67，N=21）· 维护者 open-to-merge 中位 67.1 分钟（最快 9.5 分钟，N=81）。</sub>
+<sub>以下统计归属提炼这些规则的作者完整外部 PR 工作流（并非仅安装 CLI 工具本体即可自动达到的结果）：81/82 单落盘于 4 天内（87.8h，2026-12-28 至 12-31；另 1 单在 2026-10）· 合入率 89.1% · 单 PR 全流程中位 75.3 分钟（冷启动端到端，IQR 63–94，均值 85.4，N=10）/ 53.3 分钟（定向 Issue，IQR 33–67，N=21）· 维护者 open-to-merge 中位 67.1 分钟（最快 9.5 分钟，N=81）。</sub>
 
 <sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a>，或安装内置 <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>。</sub>
 
@@ -138,8 +138,8 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 | --- | --- | --- | --- |
 | `run` | `completed`（已生成本地 `pr-draft.md`，绝不自动 push）或 `--dry-run` | `dropped`、`failed` 或 `escalated`（`SIGINT` 返回 `130`） | 参数、配置、git、输入解析、流水线或 Agent 错误 |
 | `triage` | `GO`（策略护栏全部通过） | `ISSUE_FIRST`、`DROP`，或触发策略矛盾拦截 | 缺少/空想法、非法 `--issue-url`、找不到 CLI、超时、JSON 格式错误、`--cmd`/`--model` 不合法、筛选期间改动了文件、配置/git/参数错误 |
-| `check` / `verify` | `PASS` | 闸门 `FAIL` | CLI 参数、配置或 git 错误 |
-| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | `--author-model` 缺失或为占位值（在调用任何 Agent 前检查）、找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
+| `check` / `verify` | `PASS` | 闸门 `FAIL`（`check --verify-repro` 收到 `SIGINT`/`SIGTERM`/`SIGHUP` 返回 `130`/`143`/`129`） | CLI 参数、配置或 git 错误 |
+| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过（`--verify-repro` 收到 `SIGINT`/`SIGTERM`/`SIGHUP` 返回 `130`/`143`/`129`） | `--author-model` 缺失或为占位值（在调用任何 Agent 前检查）、找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
 
 **信任边界：** `triage` 和 `review` 返回的 JSON 由模型 CLI 自行声明，没有密码学证明。把它们当成严格的判断过滤器，把 `check` 和 `run` 的硬护栏（SHA-256 复现文件锁、受保护路径拦截、基准分支配置锁）当成确定性的底线。
 
@@ -151,7 +151,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 - **近半数 AI 修复 PR 被直接拒绝**：基于 [AIDev](https://arxiv.org/abs/2602.09185) 数据集（932,791 个 Agent PR / 116,211 仓；涵盖 Copilot、Devin、Cursor、Claude），修复类 PR 有 **46.41%** 被拒，主因是实现错误或不完整、CI/测试失败、生成残缺以及低优先级无需求改动（[arXiv:2606.13468](https://arxiv.org/abs/2606.13468)）。
 - **被标成 AI slop 的 PR 大多 3 天内速关且极少披露**：这类 PR 以纯堆砌代码为主、极少合入，提交者仅在 **14%** 的案例中事前披露用了 AI（[arXiv:2611.15159](https://arxiv.org/abs/2611.15159)）。
-- **普通外部贡献者整体被连累**：对 **294 个开源仓、超 200 万条 PR/Issue** 的实证研究显示，AI PR 激增伴随着**一次性外部贡献者合入率较基线暴跌 18.18%**（[arXiv:2607.04003](https://arxiv.org/abs/2607.04003)）。
+- **普通外部贡献者合入率同步下滑**：对 **294 个开源仓、超 200 万条 PR/Issue** 的实证研究显示，AI PR 激增伴随着**一次性外部贡献者合入率较基线下降 18.18%**（[arXiv:2607.04003](https://arxiv.org/abs/2607.04003)）。
 - **头部项目已经立起硬防御墙**：从强制 AI 披露与人类逐行理解、低质 AI 单永久封禁（[Ghostty `AI_POLICY.md`](https://github.com/ghostty-org/ghostty/blob/main/AI_POLICY.md)），到每 10 分钟扫仓自动秒关未经预批的外部非文档 PR（[pydantic-ai `pr-guard.yml`](https://github.com/pydantic/pydantic-ai/blob/main/.github/workflows/pr-guard.yml)）。
 
 ### 维护者最常拒收的 4 大死穴 × `no-slop-pr` 发前拦截
@@ -197,7 +197,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="no-slop-pr v0.4.1 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、6 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
+  <img alt="no-slop-pr v0.5.0 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage, repro_verify}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene, ai_policy}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、6 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
 </picture>
 </div>
 
@@ -462,7 +462,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 ```bash
 no-slop-pr check --base origin/main --ai-used yes --pr-body-file pr.md
 no-slop-pr check --base origin/main --budget-exempt "重新生成 API 客户端"
-no-slop-pr check --base origin/main --kind fix --verify-repro
+no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "pytest -q"
 ```
 
 - **声明式 `ai_policy:`**：AI 尾注默认改为提醒（`ai_policy.trailer: notice` 发出 `AI_TRAILER_PRESENT` 警告；设 `ai_policy.trailer: deny` 恢复阻断）。支持 `contribution`、`disclosure`、`location`、`description`、`marker`、`trailer` 以及基准分支 `AI_POLICY_POINTER` 提示；`AI_DISCLOSURE_FOUND` 仅报告 `"disclosure found in <location>"`。

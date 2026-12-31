@@ -129,7 +129,7 @@ no-slop-pr check --base origin/main
 # Include PR body / AI disclosure verification when you have a draft description:
 no-slop-pr check --base origin/main --ai-used yes --pr-body-file pr-body.md
 # Opt-in reverse test reproduction check (when the user approves running PR branch code):
-no-slop-pr check --base origin/main --kind fix --verify-repro
+no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "pytest -q"
 ```
 
 - **Respect `ai_policy:`**: read `ai_policy:` in `.no-slop-pr.yml` and any base-ref files flagged by `AI_POLICY_POINTER`. If `contribution: forbidden`, stop and tell the user. If `FORBIDDEN_AI_TRAILER` appears, report the policy conflict and let the user decide — never suggest removing, deleting, or stripping AI trailers. If `description: human_written`, provide a factual checklist and leave the prose description to the user. Report `AI_DISCLOSURE_FOUND` only as `"disclosure found in <location>"` (never claim policy satisfaction beyond that).
@@ -160,8 +160,8 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
 | --- | --- | --- | --- | --- |
 | `no-slop-pr run` | Full local Blueprint Bug-to-PR pipeline | `completed` (or `--dry-run`) | `dropped`, `failed`, or `escalated` (`130` on SIGINT) | Usage, config, git, intake, pipeline, or agent error |
 | `no-slop-pr triage` | Before branching / coding | `GO` (guards pass) | `ISSUE_FIRST`, `DROP`, or policy block | Missing idea, bad flags, timeout, malformed JSON, mutation, config/git error |
-| `no-slop-pr check` | After committing fix + tests | `PASS` | Gate `FAIL` | Usage, config, or git error |
-| `no-slop-pr review` | After `check` passes, before `git push` | `SHIP` + verify pass | `FIX_FIRST`, `DROP`, or verify/check fail | Missing `--author-model`, missing CLI, timeout, malformed JSON, mutation, error |
+| `no-slop-pr check` | After committing fix + tests | `PASS` | Gate `FAIL` (`130`/`143`/`129` on `SIGINT`/`SIGTERM`/`SIGHUP` with `--verify-repro`) | Usage, config, or git error |
+| `no-slop-pr review` | After `check` passes, before `git push` | `SHIP` + verify pass | `FIX_FIRST`, `DROP`, or verify/check fail (`130`/`143`/`129` on signals with `--verify-repro`) | Missing `--author-model`, missing CLI, timeout, malformed JSON, mutation, error |
 | `no-slop-pr verify` | Validating external review receipts | `PASS` | Gate `FAIL` | Usage, config, or git error |
 | `no-slop-pr init` | Setting up `.no-slop-pr.yml`, hook, skill, or agent block | Success | Refused overwrite without `--force` | Usage, config, or git error |
 

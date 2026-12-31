@@ -198,6 +198,84 @@ class DetectionTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIsNone(ap.scan_draft_ai_footer(line))
 
+    def test_human_vendor_addresses_and_ambiguous_names_are_not_ai(self) -> None:
+        for value in (
+            "Jane Doe <jane@openai.com>",
+            "Bob <bob@anthropic.com>",
+            "Sam <sam@cursor.com>",
+            "Devin <devin.smith@gmail.com>",
+            "Cline <cline@example.com>",
+            "Claude <claude@example.fr>",
+        ):
+            with self.subTest(human=value):
+                self.assertFalse(ap.is_ai_trailer("Co-Authored-By", value))
+        for value in (
+            "Claude <noreply@anthropic.com>",
+            "ExampleClaude <noreply@anthropic.com>",
+            "Cursor Agent <cursoragent@cursor.com>",
+            "Copilot <copilot@github.com>",
+            "Aider <aider@aider.chat>",
+            "Claude",
+            "Devin",
+            "Cline",
+            "x <1+devin-ai-integration[bot]@users.noreply.github.com>",
+        ):
+            with self.subTest(ai=value):
+                self.assertTrue(ap.is_ai_trailer("Co-Authored-By", value))
+
+    def test_negative_ai_only_trailer_values_are_not_ai(self) -> None:
+        for key in ("AI-Model", "AI-Tool", "AI-Agent", "AI-Assisted-By"):
+            for value in ("none", "None.", "N/A", "n.a.", "NA", "no", "false", "`false`"):
+                with self.subTest(key=key, value=value):
+                    self.assertFalse(ap.is_ai_trailer(key, value))
+        for value in ("Claude", "No, Claude", "nano-model"):
+            with self.subTest(positive=value):
+                self.assertTrue(ap.is_ai_trailer("AI-Tool", value))
+
+    def test_robot_prose_is_not_a_footer(self) -> None:
+        for line in (
+            "🤖 Add Gemini provider",
+            "🤖 Fix Claude prompt",
+            "🤖 Gemini provider",
+            "🤖 Fix generated Gemini client",
+            "🤖 Add built-in Cursor support",
+        ):
+            with self.subTest(prose=line):
+                self.assertIsNone(ap.scan_draft_ai_footer(line))
+        for line in (
+            "🤖 SWE-agent",
+            "🤖 [Claude Code](https://claude.com)",
+            "🤖 AI-generated code",
+            "🤖 PR written entirely by Claude",
+            "🤖 Gemini 2.5 Pro",
+        ):
+            with self.subTest(footer=line):
+                self.assertIsNotNone(ap.scan_draft_ai_footer(line))
+
+    def test_standalone_tool_footer_is_not_disclosure(self) -> None:
+        link = "Generated with [Claude Code](https://claude.com)"
+        for line in (
+            link,
+            f"🤖 {link}",
+            FOOTER,
+            "Co-Authored-By: Claude <noreply@anthropic.com>",
+        ):
+            with self.subTest(footer=line):
+                self.assertTrue(ap.is_disclosure_empty(line, True))
+                self.assertNotIn(
+                    3, ap.mask_disclosure_section(f"## {MARKER}\n\n{line}\n", MARKER)
+                )
+        for line in (
+            "Generated with Claude Code",
+            f"{link}; I reviewed every line",
+            "AI-Tool: Claude Code",
+        ):
+            with self.subTest(disclosure=line):
+                self.assertFalse(ap.is_disclosure_empty(line, True))
+                self.assertIn(
+                    3, ap.mask_disclosure_section(f"## {MARKER}\n\n{line}\n", MARKER)
+                )
+
 
 class DisclosureParserTests(unittest.TestCase):
     def filled(self, text: str, known: bool = True) -> bool:
@@ -455,6 +533,95 @@ class CheckAndReviewCliTests(RepoCase):
         proc, _, found = self.check("--pr-body-file", self.body(f"{text}\n{FOOTER}\n"))
         self.assertEqual(proc.returncode, 1)
         self.assertIn("FORBIDDEN_AI_TRAILER", found["errors"])
+
+    def test_empty_disclosure_followed_by_tool_footer_is_not_masked(self) -> None:
+        self.build(
+            config="ai_policy:\n  trailer: deny\n  disclosure: always\n"
+            "  location: pr_body\n"
+        )
+        text = f"## {MARKER}\n\n{FOOTER}\n"
+        proc, _, found = self.check("--ai-used", "yes", "--pr-body-file", self.body(text))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FORBIDDEN_AI_TRAILER", found["errors"])
+        self.assertIn("AI_DISCLOSURE_MISSING", found["errors"])
+        self.assertNotIn("AI_DISCLOSURE_FOUND", found["notices"])
+
+    def test_pr_body_file_scans_secrets_local_paths_and_deduplicates_draft(self) -> None:
+        self.build(config="checks:\n  extra_blocked_patterns: ['FORBIDDEN_TAG_XYZ']\n")
+        token = "ghp_" + "1234567890abcdefghij1234567890"
+        local_path = "/Users" + "/exampledev/work/app.py"
+        body_path = self.body(
+            f"Token: {token}\nPath: {local_path}\nTag: FORBIDDEN_TAG_XYZ\n"
+        )
+        proc, data, found = self.check("--ai-used", "yes", "--pr-body-file", body_path)
+        self.assertEqual(proc.returncode, 1)
+        self.assertTrue(
+            {"SECRET_LEAK", "LOCAL_PATH_LEAK", "BLOCKED_PATTERN_MATCH"}.issubset(
+                found["errors"]
+            )
+        )
+        # Same file via --draft and --pr-body-file (plus symlink) must not double-report
+        sym = self.tmp / "body-link.md"
+        sym.symlink_to(body_path)
+        proc2, data2, _ = self.check(
+            "--ai-used", "yes", "--draft", body_path, "--pr-body-file", str(sym)
+        )
+        self.assertEqual(proc2.returncode, 1)
+        self.assertEqual(
+            [f["code"] for f in data2["findings"]],
+            [f["code"] for f in data["findings"]],
+        )
+
+    def test_non_utf8_pr_body_and_legacy_block_ai_trailers_in_review(self) -> None:
+        self.build(config="checks:\n  block_ai_trailers: true\n")
+        cp1252_body = self.tmp / "cp1252.md"
+        cp1252_body.write_bytes(b"Fixes \x93smart quotes\x94 cleanly.\n")
+        proc = self.cli(*CHECK_ARGS, "--json", "--pr-body-file", str(cp1252_body))
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+
+        stub = self.tmp / "stub_reviewer_compat.py"
+        stub.write_text(
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({\n"
+            "  'verdict': 'SHIP',\n"
+            "  'reviewer_model': 'gemini-2.5-pro',\n"
+            "  'summary': 'Looks minimal.',\n"
+            "  'caller_reachability': 'verified',\n"
+            "  'niche_preconditions': [],\n"
+            "  'failure_mode_hits': [],\n"
+            "  'evidence_refs': ['src/greet.py:1'],\n"
+            "  'findings': [],\n"
+            "}))\n",
+            encoding="utf-8",
+        )
+        # 1) Non-UTF-8 cp1252 body must succeed in review (not exit 2)
+        rev_cp = self.cli(
+            "review", "--base", "main", "--agent", "custom",
+            "--cmd", f"{sys.executable} {stub}",
+            "--author-model", "claude-opus-5",
+            "--pr-body", str(cp1252_body),
+            "--out", str(self.tmp / "receipt-cp1252.json"),
+            "--json",
+        )
+        self.assertEqual(rev_cp.returncode, 0, rev_cp.stderr + rev_cp.stdout)
+
+        # 2) Legacy checks.block_ai_trailers: true + footer in review --pr-body must not newly block
+        footer_body = self.body(f"Fixes greeting.\n\n{FOOTER}\n")
+        rev_ft = self.cli(
+            "review", "--base", "main", "--agent", "custom",
+            "--cmd", f"{sys.executable} {stub}",
+            "--author-model", "claude-opus-5",
+            "--pr-body", footer_body,
+            "--out", str(self.tmp / "receipt-footer.json"),
+            "--json",
+        )
+        self.assertEqual(rev_ft.returncode, 0, rev_ft.stderr + rev_ft.stdout)
+
+        # 3) check --pr-body-file with checks.block_ai_trailers: true still blocks footer
+        chk_ft, _, chk_found = self.check("--pr-body-file", footer_body)
+        self.assertEqual(chk_ft.returncode, 1)
+        self.assertIn("FORBIDDEN_AI_TRAILER", chk_found["errors"])
 
     def test_review_prompt_has_no_policy_text_and_json_has_ai_policy(self) -> None:
         self.build(

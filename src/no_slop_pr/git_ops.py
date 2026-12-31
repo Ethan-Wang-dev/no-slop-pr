@@ -27,8 +27,26 @@ class FileStat:
         return self.old_path is not None and not self.is_binary and self.added == 0 and self.deleted == 0
 
 
-def run_git(repo: str, args: list[str]) -> tuple[int, str, str]:
+GIT_ENV_STRIP: frozenset[str] = frozenset({
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_SUPER_PREFIX",
+})
+
+
+def run_git(repo: str, args: list[str], *, strip_git_env: bool = False) -> tuple[int, str, str]:
     """Run git in `repo` with unquoted paths and no shell."""
+    env = (
+        {k: v for k, v in os.environ.items() if k not in GIT_ENV_STRIP}
+        if strip_git_env
+        else None
+    )
     try:
         proc = subprocess.run(
             ["git", "-c", "core.quotePath=false", "-C", repo, *args],
@@ -36,6 +54,7 @@ def run_git(repo: str, args: list[str]) -> tuple[int, str, str]:
             text=True,
             errors="replace",
             check=False,
+            env=env,
         )
     except FileNotFoundError as exc:
         raise GitError("git executable not found in PATH") from exc
@@ -44,18 +63,55 @@ def run_git(repo: str, args: list[str]) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _git_ok(repo: str, args: list[str], err_prefix: str, *, require_nonempty: bool = True) -> str:
-    rc, out, err = run_git(repo, args)
+def _git_ok(
+    repo: str,
+    args: list[str],
+    err_prefix: str,
+    *,
+    require_nonempty: bool = True,
+    strip_git_env: bool = False,
+) -> str:
+    rc, out, err = run_git(repo, args, strip_git_env=strip_git_env)
     if rc != 0 or (require_nonempty and not out.strip()):
         raise GitError(f"{err_prefix}: {err.strip()}")
     return out
 
 
-def get_repo_root(path: str) -> str:
+def get_repo_root(path: str, *, strip_git_env: bool = False) -> str:
     if not os.path.exists(path):
         raise GitError(f"Repository path does not exist: {path}")
     target = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
-    return os.path.realpath(_git_ok(target, ["rev-parse", "--show-toplevel"], f"Not a git repository: {path}").strip())
+    return os.path.realpath(
+        _git_ok(
+            target,
+            ["rev-parse", "--show-toplevel"],
+            f"Not a git repository: {path}",
+            strip_git_env=strip_git_env,
+        ).strip()
+    )
+
+
+def get_checkout_roots(repo: str) -> list[str]:
+    """Return every worktree path of `repo` and its common git directory."""
+    listing = _git_ok(
+        repo,
+        ["worktree", "list", "--porcelain"],
+        "git worktree list failed",
+        strip_git_env=True,
+    )
+    common = _git_ok(
+        repo,
+        ["rev-parse", "--git-common-dir"],
+        "cannot locate git directory",
+        strip_git_env=True,
+    ).rstrip("\n")
+    roots = [
+        line.removeprefix("worktree ")
+        for line in listing.splitlines()
+        if line.startswith("worktree ")
+    ]
+    roots.append(common if os.path.isabs(common) else os.path.join(repo, common))
+    return roots
 
 
 def get_hook_path(repo: str, hook_name: str = "pre-push") -> str:
@@ -264,7 +320,9 @@ def diff_worktree_snapshots(before: dict[str, str], after: dict[str, str]) -> li
     return sorted({k for k in after if before.get(k) != after[k]} | (before.keys() - after.keys()))
 
 
-def resolve_commit_sha(repo: str | os.PathLike[str], ref: str) -> str:
+def resolve_commit_sha(
+    repo: str | os.PathLike[str], ref: str, *, strip_git_env: bool = False
+) -> str:
     """Resolve `ref` to its full commit SHA, raising `GitError` if invalid or missing."""
     cleaned = ref.strip()
     if not cleaned or cleaned.startswith("-"):
@@ -273,6 +331,7 @@ def resolve_commit_sha(repo: str | os.PathLike[str], ref: str) -> str:
         os.fspath(repo),
         ["rev-parse", "--verify", "--quiet", f"{cleaned}^{{commit}}"],
         f"Unable to resolve commit ref {ref!r}",
+        strip_git_env=strip_git_env,
     ).strip()
 
 
@@ -313,10 +372,16 @@ def remove_worktree(
     force: bool = False,
 ) -> None:
     """Remove an existing git worktree created for `repo`."""
-    real_repo = get_repo_root(os.fspath(repo))
+    real_repo = get_repo_root(os.fspath(repo), strip_git_env=True)
     real_wt = os.path.realpath(os.fspath(worktree_path))
     args = ["worktree", "remove", *(["--force"] if force else []), "--", real_wt]
-    _git_ok(real_repo, args, f"Failed to remove git worktree {worktree_path}", require_nonempty=False)
+    _git_ok(
+        real_repo,
+        args,
+        f"Failed to remove git worktree {worktree_path}",
+        require_nonempty=False,
+        strip_git_env=True,
+    )
 
 
 _WORKTREE_CACHE_DIR_PARTS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
@@ -524,13 +589,13 @@ def create_detached_worktree(
     repo: str | os.PathLike[str], path: str | os.PathLike[str], sha: str
 ) -> Path:
     """Create a detached worktree at a new path outside the repository."""
-    real_repo = get_repo_root(os.fspath(repo))
+    real_repo = get_repo_root(os.fspath(repo), strip_git_env=True)
     real_wt = os.path.realpath(path)
     if os.path.lexists(path) or os.path.lexists(real_wt):
         raise GitError(f"refusing to overwrite existing path: {os.fspath(path)}")
     if is_inside_repo(real_repo, real_wt):
         raise GitError(f"worktree path must be outside repository: {os.fspath(path)}")
-    commit_sha = resolve_commit_sha(real_repo, sha)
+    commit_sha = resolve_commit_sha(real_repo, sha, strip_git_env=True)
     os.makedirs(os.path.dirname(real_wt), exist_ok=True)
     _git_ok(
         real_repo,
@@ -546,5 +611,6 @@ def create_detached_worktree(
         ],
         "git worktree add failed",
         require_nonempty=False,
+        strip_git_env=True,
     )
     return Path(real_wt)

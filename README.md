@@ -23,12 +23,12 @@ A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.5.0`) for shipping min
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr v0.4.1 Blueprint Bug-to-PR closed-loop factory: accepts --issue (GitHub URL, sanitized and endorsement-gated) or --brief (bug.md for local dev and self-audit); runs 1. Triage (7-Q kill-switch and endorsement gate; DROP early with 0 worktree) -> 2. Isolate and Repro (off-repo worktree, fail-to-pass Red with SHA-256 lock) -> 3. Minimal Fix (fresh short session, Red to Green, any coding CLI) -> 4. 0-Token Check (base config lock, anti-cheat, protected paths) -> 5. Blind Review (heterogeneous model, verify receipt, SHIP), with fresh-session bounded retry (at most 2 rounds, else escalate to human) looping FAIL and FIX FIRST back to Minimal Fix, and producing a Verified Branch + pr-draft.md while stopping before git push with checkpoint --resume" src="assets/demo-light.svg" width="900">
+  <img alt="no-slop-pr v0.5.0 Blueprint Bug-to-PR closed-loop factory: accepts --issue (GitHub URL, sanitized and endorsement-gated) or --brief (bug.md for local dev and self-audit); runs 1. Triage (7-Q kill-switch and endorsement gate; DROP early with 0 worktree) -> 2. Isolate and Repro (off-repo worktree, fail-to-pass Red with SHA-256 lock) -> 3. Minimal Fix (fresh short session, Red to Green, any coding CLI) -> 4. 0-Token Check (base config lock, declarative ai_policy, advisory budgets, anti-cheat, protected paths, opt-in --verify-repro) -> 5. Blind Review (heterogeneous model, verify receipt, SHIP), with fresh-session bounded retry (at most 2 rounds, else escalate to human) looping FAIL and FIX FIRST back to Minimal Fix, and producing a Verified Branch + pr-draft.md while stopping before git push with checkpoint --resume" src="assets/demo-light.svg" width="900">
 </picture>
 
-Built from [82 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (660.5k★ combined)
+Rules distilled from the author's full external PR workflow: [82 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (660.5k★ combined)
 
-<sub>In the real-world PR workflow behind these rules: 81/82 landed in 4 days (87.8h, Dec 28–31, 2026; 1 earlier in Oct 2026) · 89.1% merge rate · per-PR end-to-end median 75.3 min cold-start (IQR 63–94, mean 85.4, N=10) / 53.3 min scoped (IQR 33–67, N=21) · maintainer open-to-merge median 67.1 min (fastest 9.5 min, N=81).</sub>
+<sub>Metrics reflect the author's end-to-end external PR workflow from which these rules were extracted (not outcomes from installing the CLI alone): 81/82 landed in 4 days (87.8h, Dec 28–31, 2026; 1 earlier in Oct 2026) · 89.1% merge rate · per-PR end-to-end median 75.3 min cold-start (IQR 63–94, mean 85.4, N=10) / 53.3 min scoped (IQR 33–67, N=21) · maintainer open-to-merge median 67.1 min (fastest 9.5 min, N=81).</sub>
 
 <sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries, or install the bundled <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>.</sub>
 
@@ -129,8 +129,8 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 | --- | --- | --- | --- |
 | `run` | `completed` (local `pr-draft.md` ready, never pushed) or `--dry-run` | `dropped`, `failed`, or `escalated` (`130` on `SIGINT`) | Usage, config, git, intake, pipeline, or agent error |
 | `triage` | `GO` (all policy guards pass) | `ISSUE_FIRST`, `DROP`, or a policy contradiction block | Empty/missing idea, invalid `--issue-url`, missing CLI, timeout, malformed JSON, bad `--cmd`/`--model`, files changed during triage, config/git/usage error |
-| `check` / `verify` | `PASS` | Gate `FAIL` | CLI usage, config, or git error |
-| `review` | `SHIP` and verify/check pass | `FIX_FIRST`, `DROP`, or a verify/check failure | Missing or placeholder `--author-model` (checked before any agent runs), missing CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config/git/usage error |
+| `check` / `verify` | `PASS` | Gate `FAIL` (`check --verify-repro` exits `130` on `SIGINT`, `143` on `SIGTERM`, `129` on `SIGHUP`) | CLI usage, config, or git error |
+| `review` | `SHIP` and verify/check pass | `FIX_FIRST`, `DROP`, or a verify/check failure (`--verify-repro` exits `130`/`143`/`129` on `SIGINT`/`SIGTERM`/`SIGHUP`) | Missing or placeholder `--author-model` (checked before any agent runs), missing CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config/git/usage error |
 
 **Trust boundary:** `triage` and `review` JSON outputs are self-declared by the model CLI. They are not cryptographically attested. Treat `triage` and `review` as skeptical judgment filters, and treat `check` plus the `run` harness guards (SHA-256 repro lock, protected paths, base-branch config lock) as the deterministic floor.
 
@@ -193,7 +193,7 @@ It has zero circular imports, zero upward edges, zero function-body internal imp
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="no-slop-pr v0.4.1 3-layer acyclic DAG architecture: Layer 2 (CLI and Commands: cli.py and commands/{run, triage, gate, review, init}.py) imports down into Layer 1 (Deterministic Engines and Blueprint: pipeline/{runner, state, guards, hydrate, handoff, usage}, intake/{github, brief, sanitize}, checks/{engine, diff, hygiene}, verify, agent_runner, formatting) and Layer 0 (Zero-Dep Core: models.py, git_ops.py, config.py, prompts.py), backed by AST-enforced acyclicity, zero third-party dependencies, the 6-file bundled Agent Skill, and off-repo atomic checkpoints" src="assets/architecture-light.svg" width="900">
+  <img alt="no-slop-pr v0.5.0 3-layer acyclic DAG architecture: Layer 2 (CLI and Commands: cli.py and commands/{run, triage, gate, review, init}.py) imports down into Layer 1 (Deterministic Engines and Blueprint: pipeline/{runner, state, guards, hydrate, handoff, usage, repro_verify}, intake/{github, brief, sanitize}, checks/{engine, diff, hygiene, ai_policy}, verify, agent_runner, formatting) and Layer 0 (Zero-Dep Core: models.py, git_ops.py, config.py, prompts.py), backed by AST-enforced acyclicity, zero third-party dependencies, the 6-file bundled Agent Skill, and off-repo atomic checkpoints" src="assets/architecture-light.svg" width="900">
 </picture>
 </div>
 
@@ -503,7 +503,7 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 ```bash
 no-slop-pr check --base origin/main --ai-used yes --pr-body-file pr.md
 no-slop-pr check --base origin/main --budget-exempt "Regenerated API client"
-no-slop-pr check --base origin/main --kind fix --verify-repro
+no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "pytest -q"
 ```
 
 - **Declarative `ai_policy:`**: AI trailers warn by default (`AI_TRAILER_PRESENT` under `ai_policy.trailer: notice`; set `ai_policy.trailer: deny` to restore blocking). Supports `contribution`, `disclosure`, `location`, `description`, `marker`, and `trailer`, plus base-ref `AI_POLICY_POINTER` notices. `AI_DISCLOSURE_FOUND` reports `"disclosure found in <location>"` only.

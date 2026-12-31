@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Any, Callable, Sequence
 
-from no_slop_pr.git_ops import diff_worktree_snapshots, is_inside_repo, worktree_snapshot
+from no_slop_pr.git_ops import GIT_ENV_STRIP, diff_worktree_snapshots, is_inside_repo, worktree_snapshot
 from no_slop_pr.models import TRUST_NOTE, AgentError
 from no_slop_pr.prompts import GEMINI_INSTRUCTION
 from no_slop_pr.verify import extract_model_family
@@ -31,7 +31,7 @@ SENSITIVE_ENV_VARS: frozenset[str] = frozenset({
     "NPM_TOKEN",
     "PYPI_API_TOKEN",
 })
-GIT_HOOK_ENV_VARS: frozenset[str] = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"})
+GIT_HOOK_ENV_VARS: frozenset[str] = GIT_ENV_STRIP
 
 _FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _ISSUE_URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", re.ASCII)

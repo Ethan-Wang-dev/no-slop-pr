@@ -236,6 +236,7 @@ Exit codes (`review`):
 - `0`: `SHIP` and verify/check pass
 - `1`: `FIX_FIRST`, `DROP`, or a verify/check failure
 - `2`: missing or placeholder `--author-model` (checked before any agent runs), missing reviewer CLI, timeout, malformed JSON, bad `--cmd` quoting or `--model`, unusable receipt location, files changed during review, config, git, or usage error
+- `130` / `143` / `129`: interrupted by `SIGINT` / `SIGTERM` / `SIGHUP` during `--verify-repro` (worktrees cleaned up before exiting)
 
 Trust boundary: the reviewer's JSON is self-declared by the reviewer model and is not cryptographically attested. A reviewer can be wrong. Treat `triage` and `review` as judgment filters and `check` as the deterministic floor.
 
@@ -299,6 +300,7 @@ Global flag: `--version` (prints `no-slop-pr 0.5.0`).
 - `0`: `PASS` (or `init` / `verify --template` succeeded)
 - `1`: gate `FAIL` (or `init` overwrite conflict without `--force`)
 - `2`: CLI usage error, invalid config (`ConfigError`), or git error (`GitError`)
+- `130` / `143` / `129`: `check --verify-repro` interrupted by `SIGINT` / `SIGTERM` / `SIGHUP` (worktrees cleaned up before exiting)
 
 ## Profiles & Config (.no-slop-pr.yml)
 

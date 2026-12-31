@@ -514,6 +514,73 @@ class ReviewReproTests(ReproCliCase):
         sym.unlink()
         self.assert_nothing_ran()
 
+    def test_val_057_config_in_sibling_worktree_or_git_dir_is_refused(self) -> None:
+        self.make_pr(base_config=self.config(self.probe_cmd()))
+        sibling = self.ext / "sibling-wt"
+        self.git("worktree", "add", "--detach", str(sibling), "HEAD")
+        self.addCleanup(lambda: sibling.exists() and self.git("worktree", "remove", "--force", str(sibling)))
+        sib_cfg = sibling / "evil.yml"
+        sib_cfg.write_text(self.config(self.probe_cmd()), encoding="utf-8")
+        proc = self.review(
+            "--verify-repro",
+            "--allow-untrusted-exec",
+            "--config",
+            str(sib_cfg),
+        )
+        self.assert_exit(proc, 2)
+        self.assertIn("--config", proc.stderr)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.agent.stdin_path.exists())
+
+        # From a linked worktree, config in the main repo or common .git dir must also be refused
+        main_cfg = self.repo / ".no-slop-pr.yml"
+        proc_from_sib = self.cli(
+            "review",
+            "--repo",
+            str(sibling),
+            "--base",
+            "main",
+            "--pr-body-file",
+            str(self.body),
+            "--allow-unspecified-author",
+            "--out",
+            str(self.receipt),
+            "--json",
+            *self.agent.args,
+            "--verify-repro",
+            "--allow-untrusted-exec",
+            "--config",
+            str(main_cfg),
+        )
+        self.assert_exit(proc_from_sib, 2)
+        self.assertIn("--config", proc_from_sib.stderr)
+
+        git_dir_cfg = self.repo / ".git" / "evil.yml"
+        git_dir_cfg.write_text(self.config(self.probe_cmd()), encoding="utf-8")
+        self.addCleanup(lambda: git_dir_cfg.exists() and git_dir_cfg.unlink())
+        proc2 = self.review(
+            "--verify-repro",
+            "--allow-untrusted-exec",
+            "--config",
+            str(git_dir_cfg),
+        )
+        self.assert_exit(proc2, 2)
+        self.assertIn("--config", proc2.stderr)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.agent.stdin_path.exists())
+
+        # Case-variant path on case-insensitive filesystem (e.g. macOS APFS)
+        upper_cfg = str(self.repo).upper() + "/.no-slop-pr.yml"
+        if os.path.exists(upper_cfg) and os.path.samefile(upper_cfg, main_cfg):
+            proc3 = self.review(
+                "--verify-repro",
+                "--allow-untrusted-exec",
+                "--config",
+                upper_cfg,
+            )
+            self.assert_exit(proc3, 2)
+            self.assertIn("--config", proc3.stderr)
+
     def test_test_output_never_reaches_reviewer_receipt_or_json(self) -> None:
         self.make_pr(base_config=self.config(self.probe_cmd("42", None, CANARY)))
         proc = self.review("--verify-repro", "--allow-untrusted-exec")

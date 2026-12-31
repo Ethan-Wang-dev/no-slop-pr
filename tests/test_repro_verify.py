@@ -695,7 +695,12 @@ class TestReproVerifyEngine(unittest.TestCase):
         before = self.snapshot()
         previous_int = signal.signal(signal.SIGINT, signal.default_int_handler)
         self.addCleanup(signal.signal, signal.SIGINT, previous_int)
-        handlers = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+        watched = tuple(
+            getattr(signal, name)
+            for name in ("SIGINT", "SIGTERM", "SIGHUP")
+            if hasattr(signal, name)
+        )
+        handlers = tuple(signal.getsignal(s) for s in watched)
         for junit in ("", "report.xml"):
             verified = "junit_testcase_transition" if junit else "build_and_test_mismatch"
             cases: list[tuple[str, Any]] = [
@@ -722,7 +727,7 @@ class TestReproVerifyEngine(unittest.TestCase):
                             self.verify(base, head, cfg)
                     self.assert_clean(before)
                     self.assertEqual(
-                        (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)),
+                        tuple(signal.getsignal(s) for s in watched),
                         handlers,
                     )
 
@@ -939,6 +944,102 @@ class TestReproVerifyEngine(unittest.TestCase):
         )
         result = self.verify(base, head, self.config(test_cmd=_cmd(tamper)))
         self.assert_verdict(result, "INCONCLUSIVE", "test_file_tampered")
+
+    def test_inherited_git_env_does_not_overwrite_user_checkout(self) -> None:
+        base, head = self.make_fix()
+        dirty_test = self.root / "tests" / "test_calc.py"
+        dirty_content = b"# UNCOMMITTED USER EDIT\nassert True\n"
+        dirty_test.write_bytes(dirty_content)
+        index_path = self.root / ".git" / "index"
+        full_env = {
+            "GIT_DIR": str(self.root / ".git"),
+            "GIT_WORK_TREE": str(self.root),
+            "GIT_INDEX_FILE": str(index_path),
+        }
+        for keys in (
+            ("GIT_DIR",),
+            ("GIT_INDEX_FILE",),
+            ("GIT_DIR", "GIT_WORK_TREE"),
+            ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"),
+        ):
+            with self.subTest(keys=keys):
+                before_index = index_path.read_bytes()
+                before_status = _git(self.root, "status", "--porcelain")
+                with mock.patch.dict(os.environ, {k: full_env[k] for k in keys}):
+                    result = self.verify(base, head, self.config(build_cmd=OK_CMD))
+                self.assert_verdict(result, "VERIFIED", "build_and_test_mismatch")
+                self.assertEqual(dirty_test.read_bytes(), dirty_content)
+                self.assertEqual(index_path.read_bytes(), before_index)
+                self.assertEqual(_git(self.root, "status", "--porcelain"), before_status)
+
+    def test_emit_tail_strips_ansi_osc_newlines_and_labels_untrusted(self) -> None:
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": "/srv/people/bob"}):
+            repro_verify._emit_tail(
+                out,
+                "head",
+                "\x1b]0;pwn\x07\x1b[31mERR\x1b[0m\n::error::x\r\n/home/\x1b[0mbob/a",
+            )
+        text = out.getvalue()
+        self.assertTrue(
+            text.startswith("[repro-verify untrusted stderr tail] [head]: ERR ::error::x"),
+            text,
+        )
+        self.assertEqual(text.count("\n"), 1)
+        for bad in ("\x1b", "\x07", "\r", "pwn", "bob"):
+            self.assertNotIn(bad, text)
+
+    def test_sighup_cleans_up_and_restores_handler(self) -> None:
+        if not hasattr(signal, "SIGHUP"):
+            return
+        old = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGHUP, old)
+        base, head = self.make_fix()
+        before = self.snapshot()
+        with self.assertRaises(ReproTerminated) as caught:
+            with repro_verify._workspace(str(self.root), None, None) as root:
+                create_detached_worktree(self.root, root / "H", head)
+                os.kill(os.getpid(), signal.SIGHUP)
+                self.fail("SIGHUP did not raise ReproTerminated")
+        self.assertEqual(caught.exception.signum, signal.SIGHUP)
+        self.assertFalse(root.exists())
+        self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
+        self.assert_clean(before)
+
+    def test_nohup_sighup_ign_is_preserved(self) -> None:
+        if not hasattr(signal, "SIGHUP"):
+            return
+        old = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGHUP, old)
+        with repro_verify._workspace(str(self.root), None, None):
+            os.kill(os.getpid(), signal.SIGHUP)
+        self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+
+    def test_repro_terminated_exit_codes_in_gate_and_review(self) -> None:
+        import contextlib
+        from no_slop_pr.commands import gate as gate_cmd, review as review_cmd
+
+        cases = [(ReproTerminated(), 143, "Terminated (SIGTERM).")]
+        if hasattr(signal, "SIGHUP"):
+            cases.append((ReproTerminated("SIGHUP", signal.SIGHUP), 128 + signal.SIGHUP, "Terminated (SIGHUP)."))
+        for exc, expected, expected_msg in cases:
+            with self.subTest(exc=str(exc)):
+                err_g, err_r = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stderr(err_g), mock.patch.object(gate_cmd, "_run_gate", side_effect=exc):
+                    self.assertEqual(gate_cmd.run_check_command(mock.MagicMock()), expected)
+                with contextlib.redirect_stderr(err_r), mock.patch.object(review_cmd, "_run_review", side_effect=exc):
+                    self.assertEqual(review_cmd.run_review_command(mock.MagicMock()), expected)
+                self.assertIn(expected_msg, err_g.getvalue())
+                self.assertIn(expected_msg, err_r.getvalue())
+
+    def test_git_dir_only_resolves_real_root_from_subdirectory(self) -> None:
+        from no_slop_pr.git_ops import get_repo_root
+
+        sub = self.root / "tests"
+        sub.mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.root / ".git")}):
+            resolved = get_repo_root(str(sub), strip_git_env=True)
+        self.assertEqual(Path(resolved).resolve(), self.root.resolve())
 
 
 if __name__ == "__main__":

@@ -69,9 +69,9 @@ def _read_pr_body(
     """Return the text to search for a disclosure, or ``None`` if none was supplied."""
     if pr_body_path is not None:
         try:
-            with open(pr_body_path, encoding="utf-8") as handle:
+            with open(pr_body_path, encoding="utf-8", errors="replace") as handle:
                 return handle.read()
-        except (OSError, UnicodeError) as exc:
+        except OSError as exc:
             raise ConfigError(f"cannot read PR body file {pr_body_path}: {exc}") from exc
     if not draft_paths:
         return None
@@ -313,10 +313,7 @@ def run_check(
             raise ConfigError(f"Unable to read draft file {dp}: {exc}") from exc
         checked_drafts.append(dp)
 
-    attribution_paths = list(draft_paths or [])
-    if pr_body_path is not None:
-        attribution_paths.append(pr_body_path)
-    _scan_draft_attribution(findings, attribution_paths, config.ai_policy)
+    _scan_draft_attribution(findings, draft_paths or [], config.ai_policy)
 
     ai_res = evaluate_ai_policy(
         repo_root,

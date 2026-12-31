@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 from dataclasses import replace
 import datetime
 import json
@@ -29,6 +30,7 @@ from no_slop_pr.git_ops import (
     GitError,
     detect_base_ref,
     diff_worktree_snapshots,
+    get_checkout_roots,
     get_commit_messages,
     get_dirty_tracked_files,
     get_numstat,
@@ -339,20 +341,36 @@ def write_receipt(receipt: dict[str, Any], out_path: str | None) -> str:
 def run_review_command(args: argparse.Namespace) -> int:
     try:
         return _run_review(args)
-    except ReproTerminated:
-        print("Terminated (SIGTERM).", file=sys.stderr)
-        return 143
+    except ReproTerminated as exc:
+        with suppress(OSError):
+            print(f"Terminated ({exc}).", file=sys.stderr)
+        return 128 + exc.signum
     except (ConfigError, GitError, AgentError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
 
+def _has_ancestor(path: str, root: str) -> bool:
+    """Return whether `path` is at or below `root`, compared by file identity."""
+    current = os.path.abspath(path)
+    while True:
+        with suppress(OSError):
+            if os.path.samefile(current, root):
+                return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
 def _reject_in_repo_config(repo_root: str, config_path: str) -> None:
-    """Refuse a `--config` path inside the repository (including symlinks) under `--verify-repro`."""
-    abs_cfg = os.path.abspath(config_path)
-    parent_real = os.path.join(os.path.realpath(os.path.dirname(abs_cfg)), os.path.basename(abs_cfg))
-    candidates = (abs_cfg, os.path.realpath(config_path), parent_real)
-    if any(is_inside_repo(repo_root, path) for path in candidates):
+    """Refuse a `--config` path inside any checkout or git dir of the repository under `--verify-repro`."""
+    parent_dir = os.path.dirname(config_path) or "."
+    parent_real = os.path.join(os.path.realpath(parent_dir), os.path.basename(config_path))
+    candidates = (os.path.abspath(config_path), os.path.realpath(config_path), parent_real)
+    raw_roots = [repo_root, *get_checkout_roots(repo_root)]
+    roots = list(dict.fromkeys([*raw_roots, *(os.path.realpath(r) for r in raw_roots)]))
+    if any(is_inside_repo(root, path) or _has_ancestor(path, root) for root in roots for path in candidates):
         raise ConfigError(
             f"--config {config_path!r} resolves inside the repository under review; "
             "with --verify-repro it must reside outside the checkout"

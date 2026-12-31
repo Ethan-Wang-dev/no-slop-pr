@@ -544,7 +544,7 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
 
         true_positives = [
             "Co-Authored-" + "By: Claude <noreply@anthropic.com>",
-            "  - Co-authored-" + "by: Cline <cline@example.com>",
+            "  - Co-authored-" + "by: Cline AI <cline@example.com>",
             "Co-Authored-" + "By: Roo Code <roo@example.com>",
             "Co-Authored-" + "By: OpenHands <openhands@all-hands.dev>",
             "Co-Authored-" + "By: SWE-agent <swe@example.com>",
@@ -552,7 +552,7 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             "Co-Authored-" + "By: DeepSeek <ds@example.com>",
             "Co-Authored-" + "By: GPT-5 <gpt@openai.com>",
             "Co-Authored-" + "By: Windsurf <ws@example.com>",
-            "Co-Authored-" + "By: Devin <devin@example.com>",
+            "Co-Authored-" + "By: Devin <devin@cognition.ai>",
             "Generated " + "with Claude Code",
             "🤖 Generated " + "with [Claude Code](https://claude.com/claude-code)",
             "Generated " + "with Roo Code",

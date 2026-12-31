@@ -50,8 +50,17 @@ _Verdict = tuple[str, str, str]
 _TestId = tuple[str, str]
 
 
+_TERMINATION_SIGNALS: tuple[signal.Signals, ...] = tuple(
+    getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)
+)
+
+
 class ReproTerminated(BaseException):
-    """Raised on SIGTERM so cleanup handlers run before the process stops."""
+    """Raised on SIGTERM or SIGHUP so cleanup handlers run before the process stops."""
+
+    def __init__(self, message: str = "SIGTERM", signum: int = signal.SIGTERM) -> None:
+        super().__init__(message)
+        self.signum = signum
 
 
 class JUnitParseError(ValueError):
@@ -151,13 +160,29 @@ def _redact_value(value: Any) -> Any:
     return value
 
 
+_ANSI_RE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?"
+    r"|\x1b[ -/]*[0-~]"
+)
+_CONTROL_RE = re.compile(
+    r"[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]"
+)
+
+
+def _plain_line(text: str) -> str:
+    """Reduce untrusted output to one line without terminal control characters."""
+    return " ".join(_CONTROL_RE.sub("", _ANSI_RE.sub("", text)).split())
+
+
 def _emit_tail(stream: TextIO | None, label: str, text: str) -> None:
     """Write the redacted end of a failing command's stderr to the stream."""
     if stream is None:
         return
-    tail = redact_local_paths(text[-4 * _TAIL_CHARS :]).strip()[-_TAIL_CHARS:]
+    tail = redact_local_paths(_plain_line(text)[-4 * _TAIL_CHARS :]).strip()[-_TAIL_CHARS:]
     if tail:
-        stream.write(f"repro-verify [{label}]: {tail}\n")
+        with suppress(OSError):
+            stream.write(f"[repro-verify untrusted stderr tail] [{_plain_line(label)}]: {tail}\n")
 
 
 # Result
@@ -603,16 +628,18 @@ def _check_workspace_location(repo_root: str, workdir: str | os.PathLike[str] | 
 
 
 def _raise_terminated(signum: int, frame: FrameType | None) -> None:
-    raise ReproTerminated("SIGTERM")
+    raise ReproTerminated(signal.Signals(signum).name, signum)
 
 
 @contextmanager
 def _signals_held() -> Iterator[None]:
-    """Delay SIGINT and SIGTERM until the block ends."""
+    """Delay SIGINT, SIGTERM, and SIGHUP until the block ends."""
     if not hasattr(signal, "pthread_sigmask"):
         yield
         return
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    previous = signal.pthread_sigmask(
+        signal.SIG_BLOCK, {signal.SIGINT, *_TERMINATION_SIGNALS}
+    )
     try:
         yield
     finally:
@@ -643,7 +670,7 @@ def _make_tree_writable(root: Path) -> None:
 
 
 def _is_registered(repo_root: str, path: Path) -> bool:
-    code, out, _ = run_git(repo_root, ["worktree", "list", "--porcelain"])
+    code, out, _ = run_git(repo_root, ["worktree", "list", "--porcelain"], strip_git_env=True)
     if code != 0:
         return os.path.lexists(path)
     return f"worktree {path.as_posix()}" in out.splitlines()
@@ -656,7 +683,7 @@ def _discard_worktree(repo_root: str, path: Path) -> bool:
             return True
         if attempt > 0:
             # An interrupted `git worktree add` leaves its worktree locked.
-            run_git(repo_root, ["worktree", "unlock", str(path)])
+            run_git(repo_root, ["worktree", "unlock", str(path)], strip_git_env=True)
             _make_tree_writable(path)
         if attempt == 2:
             shutil.rmtree(path, ignore_errors=True)
@@ -694,9 +721,12 @@ def _workspace(
     """Yield a private directory, then remove it and its worktrees whatever happened."""
     saved: dict[signal.Signals, Any] = {}
     if threading.current_thread() is threading.main_thread():
-        for signum in (signal.SIGTERM, signal.SIGINT):
+        for signum in (*_TERMINATION_SIGNALS, signal.SIGINT):
             saved[signum] = signal.getsignal(signum) or signal.SIG_DFL
-        signal.signal(signal.SIGTERM, _raise_terminated)
+        for signum in _TERMINATION_SIGNALS:
+            # Respect `nohup` (SIGHUP already ignored).
+            if signum == signal.SIGTERM or saved[signum] != signal.SIG_IGN:
+                signal.signal(signum, _raise_terminated)
     root_dir: Path | None = None
     try:
         root_dir = _create_root_dir(workdir)
@@ -849,7 +879,7 @@ def _overlay_tests(head_tree: Path, base_tree: Path, head_sha: str, plan: _Chang
         chunk = plan.overlay_paths[start : start + _CHECKOUT_CHUNK]
         args = ["-c", "core.quotePath=false", "-c", "core.hooksPath=/dev/null"]
         args += ["checkout", head_sha, "--", *(f":(literal){path}" for path in chunk)]
-        code, _, stderr = run_git(str(base_tree), args)
+        code, _, stderr = run_git(str(base_tree), args, strip_git_env=True)
         if code != 0:
             raise GitError(f"could not overlay test files: {stderr.strip()}")
     for path in plan.remove_paths:
@@ -1019,7 +1049,7 @@ def run_repro_verify(
     uses it to choose the severity.
     """
     effective_cfg = _apply_overrides(cfg, overrides)
-    repo_root = get_repo_root(os.fspath(repo))
+    repo_root = get_repo_root(os.fspath(repo), strip_git_env=True)
     head_sha = resolve_commit_sha(repo_root, head_ref)
     merge_base = get_merge_base(repo_root, base_ref, head_sha)
     plan = _plan_changes(repo_root, merge_base, head_sha, effective_cfg)

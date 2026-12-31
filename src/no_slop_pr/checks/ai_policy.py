@@ -28,16 +28,14 @@ CONTRIBUTION_FORBIDDEN_MESSAGE = (
 _AI_ONLY_KEYS = frozenset({"ai-assisted-by", "ai-tool", "ai-model", "ai-agent"})
 _TOOL_KEYS = frozenset({"generated-by", "generated-with", "assisted-by"})
 
-_AI_EMAIL_SUFFIXES = (
-    "@anthropic.com",
-    "@openai.com",
-    "@cursor.com",
-    "@cursor.sh",
-    "@codeium.com",
-    "@all-hands.dev",
-    "@aider.chat",
-    "@cognition.ai",
+# Service mailboxes only: human employees also commit from these vendor domains.
+_AI_EMAIL_RE = re.compile(
+    r"no-?reply@(?:anthropic\.com|openai\.com|cursor\.(?:com|sh)|codeium\.com"
+    r"|all-hands\.dev|aider\.chat|cognition\.ai)"
+    r"|claude@anthropic\.com|codex@openai\.com|cursoragent@cursor\.(?:com|sh)"
+    r"|openhands@all-hands\.dev|aider@aider\.chat|devin@cognition\.ai|copilot@github\.com"
 )
+_NEGATIVE_TRAILER_VALUES = frozenset({"none", "na", "no", "false"})
 _AI_GITHUB_EMAIL_RE = re.compile(
     r"(?:\d+\+)?"
     r"(?:copilot(?:-swe-agent)?|claude|devin(?:-ai(?:-integration)?)?|codex"
@@ -75,9 +73,19 @@ _FOOTER_RE = re.compile(
     r"(?P<tail>.*)$",
     re.IGNORECASE,
 )
+_ROBOT = r"^\s*(?:(?:<!--|[-+*>_~`\[\(])\s*)*🤖"
+_VENDOR = r"(?:(?:openai|anthropic|google|github)(?:'s)?\s+)?"
+_AI_NAME = rf"(?:{_PRODUCT}|claude|devin|cline|openai|anthropic|ai|llm){_WORD_END}"
 _ROBOT_FOOTER_RE = re.compile(
-    r"^\s*(?:(?:<!--|[-+*>_~`\[\(])\s*)*🤖\s*.*?"
-    rf"(?:{_PRODUCT}|claude|devin|cline|openai|anthropic|\bAI\b|\bLLM\b){_WORD_END}",
+    rf"{_ROBOT}.*?\b"
+    r"(?:co-?authored|generated|created|written|authored|made|built|coded|assisted|produced"
+    r"|powered)(?:\s+\w+ly)?\s+(?:by|with|using|via)\s+"
+    r"(?:the\s+(?:help\s+of\s+)?|an?\s+)?[\[*_`\"'(]*"
+    rf"{_VENDOR}{_AI_NAME}",
+    re.IGNORECASE,
+)
+_ROBOT_BADGE_RE = re.compile(
+    rf"{_ROBOT}[\W_]*{_VENDOR}{_AI_NAME}(?P<tail>.*)$",
     re.IGNORECASE,
 )
 _FOOTER_LINK_RE = re.compile(r"\([^()]*\)|<[^<>]*>|https?://\S+")
@@ -85,8 +93,29 @@ _FOOTER_SUFFIXES = frozenset(
     "ai agent agents assistant bot cli code coder editor ide model pro "
     "opus sonnet haiku fable turbo mini preview flash".split()
 )
+_BADGE_WORDS = _FOOTER_SUFFIXES | {
+    "generated",
+    "assisted",
+    "authored",
+    "written",
+    "created",
+    "pr",
+}
 _FOOTER_CONNECTORS = frozenset({"and", "by", "for", "on", "using", "via", "with"})
 _VERSION_WORD_RE = re.compile(r"v?\d\w*")
+
+
+def _only_words(tail: str, allowed: frozenset[str]) -> bool:
+    """Return whether a footer tail has only links, versions, and allowed words."""
+    words = re.findall(r"[^\W_]+", _FOOTER_LINK_RE.sub(" ", tail))
+    return all(w.casefold() in allowed or _VERSION_WORD_RE.fullmatch(w) for w in words)
+
+
+def _is_robot_footer(line: str) -> bool:
+    if _ROBOT_FOOTER_RE.match(line):
+        return True
+    badge = _ROBOT_BADGE_RE.match(line)
+    return badge is not None and _only_words(badge["tail"], _BADGE_WORDS)
 
 
 def _is_ai_identity(value: str) -> bool:
@@ -98,12 +127,11 @@ def _is_ai_identity(value: str) -> bool:
     email = (match["email"] or "").strip().lower()
     if not email and re.fullmatch(r"\S+@\S+", name):
         name, email = "", name.lower()
-    if email.endswith(_AI_EMAIL_SUFFIXES) or _AI_GITHUB_EMAIL_RE.fullmatch(email):
+    if _AI_EMAIL_RE.fullmatch(email) or _AI_GITHUB_EMAIL_RE.fullmatch(email):
         return True
     if _PRODUCT_RE.search(name):
         return True
-    bare = name.casefold()
-    return bare in {"devin", "cline"} or (bare == "claude" and not email)
+    return not email and name.casefold() in {"claude", "devin", "cline"}
 
 
 def is_ai_trailer(key: str, value: str) -> bool:
@@ -111,6 +139,8 @@ def is_ai_trailer(key: str, value: str) -> bool:
     key = key.strip().lower()
     value = value.strip()
     if not value:
+        return False
+    if re.sub(r"[\W_]+", "", value).casefold() in _NEGATIVE_TRAILER_VALUES:
         return False
     if key in _AI_ONLY_KEYS:
         return True
@@ -150,7 +180,7 @@ def scan_draft_ai_footer(line: str) -> str | None:
             if word not in _FOOTER_SUFFIXES and not _VERSION_WORD_RE.fullmatch(word):
                 return None
         return "AI attribution footer"
-    if _ROBOT_FOOTER_RE.match(line):
+    if _is_robot_footer(line):
         return "AI attribution footer"
     return None
 
@@ -283,12 +313,36 @@ def find_disclosure_span(text: str, marker: str) -> tuple[int, int] | None:
     return None
 
 
+def _is_tool_footer(line: str) -> bool:
+    """Return whether a line is an auto-appended tool footer, not a written answer."""
+    line = line.strip()
+    if _CHECKBOX_RE.match(line):
+        return False
+    trailer = _DRAFT_TRAILER_RE.match(line)
+    if trailer and trailer["key"].lower() == "co-authored-by":
+        return is_ai_trailer(trailer["key"], trailer["value"].strip(" \t`*_"))
+    badge = _ROBOT_BADGE_RE.match(line)
+    if badge and _only_words(badge["tail"], _BADGE_WORDS):
+        return True
+    footer = _FOOTER_RE.match(line)
+    return (
+        footer is not None
+        and ("🤖" in line or "://" in line)
+        and _only_words(footer["tail"], _FOOTER_SUFFIXES)
+    )
+
+
 def mask_disclosure_section(text: str, marker: str) -> set[int]:
     """Return the 1-based line numbers belonging to disclosure sections."""
-    return {
+    masked = {
         number
         for section in _iter_sections(text, marker)
         for number in range(section.start + 1, section.end + 1)
+    }
+    return masked - {
+        number
+        for number, line in enumerate(text.splitlines(), start=1)
+        if _is_tool_footer(line)
     }
 
 
@@ -309,7 +363,7 @@ def is_disclosure_empty(content: str, ai_used_known: bool) -> bool:
     """
     for raw in strip_html_comments(content).splitlines():
         line = raw.strip()
-        if not line or _ATX_RE.match(line):
+        if not line or _ATX_RE.match(line) or _is_tool_footer(line):
             continue
         checkbox = _CHECKBOX_RE.match(line)
         if checkbox is None:

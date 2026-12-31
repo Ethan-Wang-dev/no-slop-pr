@@ -37,6 +37,7 @@ _FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _ISSUE_URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", re.ASCII)
 _JSON_WS_RE = re.compile(r"[ \t\n\r]*")
 _OBJECT_START_RE = re.compile(r'\{(?=[ \t\n\r]*")')
+_UNDECODED = object()
 
 
 @dataclass(frozen=True)
@@ -492,6 +493,13 @@ def run_readonly_agent(
     return run_readonly_agent_captured(adapter, argv, prompt, repo_root, timeout, operation=operation).stdout
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate object key")
+    return obj
+
+
 def _extract_raw_json_candidates(raw: str) -> tuple[list[Any], str]:
     fences = _FENCE_RE.findall(raw)
     start, end = raw.find("{"), raw.rfind("}")
@@ -499,15 +507,16 @@ def _extract_raw_json_candidates(raw: str) -> tuple[list[Any], str]:
     last_err = ""
     for cand in [raw, *reversed(fences), *([raw[start:end + 1]] if 0 <= start < end else [])]:
         try:
-            parsed.append(json.loads(cand))
+            parsed.append(json.loads(cand, object_pairs_hook=_unique_object))
         except (ValueError, RecursionError) as exc:
             last_err = str(exc)
     if not parsed and "\n" in raw:
-        for line in reversed(raw.splitlines()):
+        # Not splitlines(): U+2028/U+2029/U+0085 are legal inside JSON strings.
+        for line in reversed(raw.split("\n")):
             s = line.strip()
             if s.startswith("{") and s.endswith("}"):
                 try:
-                    parsed.append(json.loads(s))
+                    parsed.append(json.loads(s, object_pairs_hook=_unique_object))
                 except (ValueError, RecursionError) as exc:
                     last_err = str(exc)
     return parsed, last_err
@@ -563,7 +572,7 @@ def _skip_ws(text: str, pos: int) -> int:
 
 def _members_before_key(text: str, pos: int, tail_key: str) -> tuple[dict[str, Any], bool]:
     """Decode top-level object members from just after `{`; return `(members, tail_key reached)`."""
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_object)
     members: dict[str, Any] = {}
     try:
         while True:
@@ -571,10 +580,12 @@ def _members_before_key(text: str, pos: int, tail_key: str) -> tuple[dict[str, A
             pos = _skip_ws(text, pos)
             if not isinstance(key, str) or text[pos:pos + 1] != ":":
                 return members, False
+            if key in members:
+                return members, False
             if key == tail_key:
                 return members, True
-            value, pos = decoder.raw_decode(text, _skip_ws(text, pos + 1))
-            members[key] = value
+            members[key] = _UNDECODED  # Stays set if the value below fails to decode.
+            members[key], pos = decoder.raw_decode(text, _skip_ws(text, pos + 1))
             pos = _skip_ws(text, pos)
             if text[pos:pos + 1] != ",":
                 return members, False
@@ -599,28 +610,42 @@ def recover_json_prefix(
     """Recover object members decoded before a malformed `tail_key` value, or `None`.
 
     Only the first broken review object is recoverable. A broken tail cannot be told apart from
-    sibling output, so a complete review object or a different `conflict_key` value is a conflict.
+    sibling output, so a complete review object, a different or missing `conflict_key` value, or a
+    `conflict_key` outside every detected object is a conflict.
     """
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_object)
+    name = re.escape(conflict_key)
+    # Quoted key, or a bare key where JSON5 allows one (after `{`, `,`, a comment, or a newline).
+    key_re = re.compile(rf"""(?:["']{name}["']|(?:^|[{{,]|\*/)[ \t]*{name})\s*:""", re.MULTILINE)
     has_complete = False
+    uncovered_keys = 0
     broken: list[tuple[dict[str, Any], bool]] = []
-    for candidate in [text, *_envelope_texts(text)]:
-        pos = 0
+    for candidate in dict.fromkeys([text, *_envelope_texts(text)]):
+        pos = gap = 0
         while match := _OBJECT_START_RE.search(candidate, pos):
             try:
                 # Valid objects are skipped whole, so text quoted in their strings is never scanned.
                 obj, pos = decoder.raw_decode(candidate, match.start())
                 has_complete = has_complete or all(field in obj for field in required_fields)
+                uncovered_keys += len(key_re.findall(candidate, gap, match.start()))
+                gap = pos
             except (ValueError, RecursionError):
                 pos = match.end()
                 members, reached = _members_before_key(candidate, pos, tail_key)
                 if reached or any(field in members for field in required_fields):
                     broken.append((members, reached and all(field in members for field in required_fields)))
+        uncovered_keys += len(key_re.findall(candidate, gap))
+    if (has_complete or broken) and uncovered_keys > len(broken):
+        raise AgentError("Agent output contains conflicting review objects")
     if not broken:
         return None
     first, recoverable = broken[0]
     expected = first.get(conflict_key)
-    if has_complete or any(members.get(conflict_key, expected) != expected for members, _ in broken):
+    if (
+        has_complete
+        or (len(broken) > 1 and not isinstance(expected, str))
+        or any(members.get(conflict_key) != expected for members, _ in broken)
+    ):
         raise AgentError("Agent output contains conflicting review objects")
     return first if recoverable else None
 

@@ -6,7 +6,7 @@
 
 **Maintainers block AI slop PRs. We ship PRs with zero AI slop.**
 
-A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.1`) for shipping minimal, verified pull requests — either step-by-step (`triage`, `check`, `review`, `verify`) or through a single local Blueprint closed-loop runner (`no-slop-pr run`).
+A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.1`) for shipping minimal, verified pull requests, step by step or in one local closed-loop run.
 
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -26,49 +26,53 @@ A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.1`) for shipping min
   <img alt="no-slop-pr v0.4.1 Blueprint Bug-to-PR closed-loop factory: accepts --issue (GitHub URL, sanitized and endorsement-gated) or --brief (bug.md for local dev and self-audit); runs 1. Triage (7-Q kill-switch and endorsement gate; DROP early with 0 worktree) -> 2. Isolate and Repro (off-repo worktree, fail-to-pass Red with SHA-256 lock) -> 3. Minimal Fix (fresh short session, Red to Green, any coding CLI) -> 4. 0-Token Check (base config lock, anti-cheat, protected paths) -> 5. Blind Review (heterogeneous model, verify receipt, SHIP), with fresh-session bounded retry (at most 2 rounds, else escalate to human) looping FAIL and FIX FIRST back to Minimal Fix, and producing a Verified Branch + pr-draft.md while stopping before git push with checkpoint --resume" src="assets/demo-light.svg" width="900">
 </picture>
 
+Built from [80 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (657k★ combined)
+
 <sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries, or install the bundled <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>.</sub>
 
 </div>
 
-## Built for Two Audiences (and Local Dev)
+## 10-Second Start
 
-One **Code CLI + Agent Skill** toolkit works across open-source and internal workflows:
+**Hand it to your Coding Agent (recommended, 1 line):**
 
-- **For Contributors (`--profile oss-pr --mode contributor`)**: hunt real bugs instead of synthetic edge cases, kill weak ideas before writing code (`triage`), run the full local Blueprint loop (`no-slop-pr run --issue <url>` or `--brief bug.md`), pass the zero-token floor (`check`), and verify with cross-model review (`review`) before `git push`.
-- **For Maintainers (`--mode maintainer`)**: run the exact same Skill + CLI on **your own repository** to proactively surface real bugs you have not spotted yet — async races, silent failures, state leaks, boundary crashes — and produce tiny, review-ready PRs without outside-PR friction.
-- **For Local Everyday Bug Fixes (`--brief bug.md --profile internal-dev`)**: use `no-slop-pr run` with repro-first SHA-256 Red locking, isolated worktrees, bounded fix/review retries, and local `pr-draft.md` synthesis without `oss-pr` line-count caps.
+```text
+Read https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt and follow it to ship a clean PR (or audit this repo).
+```
 
-## Quick Start
+**Or install in 1 line:**
+
+```sh
+npx skills add Ethan-Wang-dev/no-slop-pr              # Agent Skill
+pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git  # Code CLI
+```
+
+Zero-install CLI: `uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr --version`
+
+<details>
+<summary>Prefer running the CLI manually? Expand full commands</summary>
 
 Requires Python 3.10+ (standard library only, zero third-party runtime dependencies) and `git` in `PATH`. `run`, `triage`, and `review` also use local `claude`, `codex`, or `gemini` CLIs, your own `--cmd`, or `--print-prompt` (for `triage`/`review`) to paste into any chat model.
 
-### 1. Install the Code CLI
+With `uvx`, prefix any command below with `uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git`.
+
+**Setup helpers**
 
 ```sh
-# Run directly with uvx (zero install): prefix any command below
-uvx --from git+https://github.com/Ethan-Wang-dev/no-slop-pr.git no-slop-pr --version
-
-# Or install globally with pipx
-pipx install git+https://github.com/Ethan-Wang-dev/no-slop-pr.git
-
 # Optional: starter .no-slop-pr.yml + safe git pre-push hook
 no-slop-pr init --hook
-```
 
-### 2. Install the Agent Skill (for Claude Code, Codex, Gemini CLI, Cursor, etc.)
-
-```sh
-# Via skills CLI (installs skills/no-slop-pr/ directly from GitHub)
-npx skills add Ethan-Wang-dev/no-slop-pr
-
-# Or offline via the bundled Python package (writes .agents/skills/no-slop-pr/, SKILL.md + 5 playbooks)
+# Install the Agent Skill offline from the bundled Python package
+# (writes .agents/skills/no-slop-pr/, SKILL.md + 5 playbooks)
 no-slop-pr init --skill
 
 # Print a copy-pasteable AGENTS.md / CLAUDE.md workflow block
 no-slop-pr init --agent
 ```
 
-### 3. Option A — One-Command Blueprint Closed-Loop (`no-slop-pr run`, Updated in `v0.4.1`)
+The Skill works with Claude Code, Codex, Gemini CLI, Cursor, and similar agents.
+
+**Option A: one-command Blueprint closed loop (`no-slop-pr run`, updated in `v0.4.1`)**
 
 ```sh
 # Local dev / self-discovered bug (trusted TaskBrief .md or .json)
@@ -90,7 +94,7 @@ no-slop-pr run --brief bug.md --dry-run --coder-model <coder-model> --reviewer-m
 no-slop-pr run --resume /path/to/state-dir
 ```
 
-### 4. Option B — Standalone 4-Stage Loop (`triage` -> `check` -> `review`)
+**Option B: standalone 4-stage loop (`triage` -> `check` -> `review`)**
 
 ```sh
 # Stage 1 (pre-code): kill weak or unreachable ideas BEFORE branching or coding
@@ -108,6 +112,17 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 
 No local agent CLI? Pass `--print-prompt` to `triage` or `review` and paste the prompt into any model.
 
+**Receipts from any other reviewer (`no-slop-pr verify`)**
+
+`verify` is the receipt contract layer. `review` and `run` build and verify receipts automatically. `verify` stays available for receipts written by any other reviewer:
+
+```sh
+no-slop-pr verify --template > /tmp/review-receipt.json
+no-slop-pr verify --receipt /tmp/review-receipt.json
+```
+
+**Exit codes**
+
 | Command | `0` | `1` | `2` |
 | --- | --- | --- | --- |
 | `run` | `completed` (local `pr-draft.md` ready, never pushed) or `--dry-run` | `dropped`, `failed`, or `escalated` (`130` on `SIGINT`) | Usage, config, git, intake, pipeline, or agent error |
@@ -117,34 +132,26 @@ No local agent CLI? Pass `--print-prompt` to `triage` or `review` and paste the 
 
 **Trust boundary:** `triage` and `review` JSON outputs are self-declared by the model CLI. They are not cryptographically attested. Treat `triage` and `review` as skeptical judgment filters, and treat `check` plus the `run` harness guards (SHA-256 repro lock, protected paths, base-branch config lock) as the deterministic floor.
 
-**Or just hand the agent entry point to your coding agent:**
-
-```text
-Read https://raw.githubusercontent.com/Ethan-Wang-dev/no-slop-pr/main/llms.txt and follow it to ship a clean PR (or audit this repo).
-```
+</details>
 
 ## Why AI-written PRs get closed
 
 Across real open-source repositories, AI-generated PRs rarely fail on syntax. They get closed for four judgment failures:
 
-- **Synthetic multi-step edge cases** — chaining 3–4 rare flags or failure states no real user hits, then adding rewrite complexity to patch them.
-- **Over-engineered fixes** — adding class fields, helpers, or constructor coupling when a single condition in an existing listener solves it (review models sometimes push for this bloat too).
-- **Unreachable "defensive hardening"** — tightening checks at a mid-layer helper the app never reaches, risking breakage of working user symlinks or local configs.
-- **Low-impact churn & bloated tests** — patching rare faults users never see, bundling unasked semantic changes, or adding redundant test cases that slow down CI.
+- **Synthetic multi-step edge cases**: chaining 3–4 rare flags or failure states no real user hits, then adding rewrite complexity to patch them.
+- **Over-engineered fixes**: adding class fields, helpers, or constructor coupling when a single condition in an existing listener solves it. Review models sometimes push for this bloat too.
+- **Unreachable "defensive hardening"**: tightening checks at a mid-layer helper the app never reaches, risking breakage of working user symlinks or local configs.
+- **Low-impact churn and bloated tests**: patching rare faults users never see, bundling unasked semantic changes, or adding redundant test cases that slow down CI.
 
-**Who pays for it:**
-- **Maintainers** lose review hours triaging plausible-looking patches that add complexity without real value, eventually locking queues or rejecting outside PRs.
-- **Contributors** burn maintainer trust and rack up closed PRs, making even genuine bug fixes harder to merge later.
+Maintainers pay in review hours, and eventually lock queues or reject outside PRs. Contributors pay in lost trust and closed PRs, which makes their genuine bug fixes harder to merge later.
 
-**What `no-slop-pr` changes (and which layer handles it):**
-
-| For | Outcome |
-| --- | --- |
-| **Before coding** | `triage` + the Agent Skill kill synthetic, unreachable, or `L3` ideas before line 1 is written (returning `DROP` is a win) |
-| **End-to-end execution** | `no-slop-pr run` chains intake sanitization, triage, isolated worktree, SHA-256 Repro-First Red lock, bounded cross-model fix/review retry (`<= 2` rounds default), and local `pr-draft.md` synthesis — stopping before `git push` |
-| **The PR** | Minimal diff, focused deterministic tests, zero leaks — `check` enforces the zero-token floor before `git push` |
-| **Contributors** | Catches niche preconditions, unreachable hardening, and over-built fixes via `review` before hitting GitHub. Built from [80 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (657k★ combined), checked 2026-12-30 |
-| **Maintainers** | Cleaner incoming queue, plus `--mode maintainer` to self-audit your own codebase for unnoticed races, silent failures, and leaks |
+| | Before | With `no-slop-pr` |
+| --- | --- | --- |
+| **Idea** | Code first, justify later | `triage` + the Agent Skill kill synthetic, unreachable, or `L3` ideas before line 1 is written. `DROP` is a win |
+| **Execution** | One long agent session | `run` chains sanitized intake, triage, isolated worktree, SHA-256 Red lock, bounded retry (`<= 2` rounds default), and a local `pr-draft.md` |
+| **Diff** | Sprawl, weakened tests, leaked paths | `check` enforces a minimal diff, test integrity, and leak scans for zero tokens before `git push` |
+| **Contributors** | Learn about problems when the PR closes | `review` catches niche preconditions, unreachable hardening, and over-built fixes before GitHub sees them |
+| **Maintainers** | Triage plausible-looking patches by hand | Cleaner incoming queue, plus `--mode maintainer` to self-audit for unnoticed races, silent failures, and leaks |
 
 ## What Maintainers Actually Wrote
 
@@ -154,11 +161,106 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 <sub>Verbatim public GitHub maintainer comments on real open-source PRs shipped with the <code>no-slop-pr</code> workflow.</sub>
 </div>
 
-## End-to-End Workflow: Blueprint Runner, Skill & Standalone CLI
+## Built for Two Audiences (and Local Dev)
 
-`no-slop-pr` pairs a bundled 6-file Agent Skill (`skills/no-slop-pr/`) with five workflow CLI commands (`run`, `triage`, `check`, `review`, `verify`) plus `init`.
+- **Contributors (`--profile oss-pr --mode contributor`)**: hunt real bugs, kill weak ideas before coding, and pass `check` and cross-model `review` before `git push`.
+- **Maintainers (`--mode maintainer`)**: run the same Skill + CLI on your own repository to surface async races, silent failures, state leaks, and boundary crashes, then produce tiny, review-ready PRs.
+- **Local everyday bug fixes (`--brief bug.md --profile internal-dev`)**: get repro-first Red locking, isolated worktrees, bounded retries, and a local `pr-draft.md` without `oss-pr` line-count caps.
 
-### 1. `no-slop-pr run` — Deterministic + Agentic Blueprint Pipeline (`v0.4.1`)
+## How the 4-stage loop works
+
+```text
+1. Triage before coding        7-question kill-switch; DROP costs no worktree
+2. Repro-first minimal fix     isolated worktree, failing test locked by SHA-256, Red -> Green
+3. Zero-token hard floor       check: diff budget, test integrity, secrets, config lock
+4. Cross-model review          L1 fast / L2 dual auto-routing, with an Angle B maintainer audit
+   Output: verified local branch + pr-draft.md. Never auto-pushes.
+```
+
+`no-slop-pr run` executes the whole loop. You can also call `triage`, `check`, `review`, and `verify` separately. The bundled 6-file [Agent Skill](skills/no-slop-pr/SKILL.md) teaches your coding agent the same workflow through `SKILL.md` and 5 reference playbooks.
+
+### Architecture
+
+The code is a strict 3-layer acyclic DAG (`Layer 2 -> Layer 1 -> Layer 0`), enforced via AST inspection in [tests/test_architecture.py](tests/test_architecture.py).
+It has zero circular imports, zero upward edges, zero function-body internal imports, and zero third-party runtime dependencies.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+  <img alt="no-slop-pr v0.4.1 3-layer acyclic DAG architecture: Layer 2 (CLI and Commands: cli.py and commands/{run, triage, gate, review, init}.py) imports down into Layer 1 (Deterministic Engines and Blueprint: pipeline/{runner, state, guards, hydrate, handoff, usage}, intake/{github, brief, sanitize}, checks/{engine, diff, hygiene}, verify, agent_runner, formatting) and Layer 0 (Zero-Dep Core: models.py, git_ops.py, config.py, prompts.py), backed by AST-enforced acyclicity, zero third-party dependencies, the 6-file bundled Agent Skill, and off-repo atomic checkpoints" src="assets/architecture-light.svg" width="900">
+</picture>
+</div>
+
+## Controlled A/B Benchmark (`v0.4.0` vs `v0.4.1`)
+
+Real CLIs on a synthetic 18-module, 6,269-line Python repo. Both versions used the same coding CLI (Gemini) and independent reviewing CLI (Claude Opus).
+The bug: `parse_rate_limit_header` in the 448-line `src/app/parser.py` raises `ValueError` on RFC 7231 HTTP-date `Retry-After` headers.
+
+| Metric | `v0.4.0` | `v0.4.1` | Change |
+| --- | --- | --- | --- |
+| Outcome | `SHIP` on Round 2 | `SHIP` on Round 1 | |
+| Wall-clock time | `271.80s` | `185.55s` | `-31.7%` |
+| LLM calls | `6` (`4` coding + `2` reviewing) | `4` (`3` coding + `1` reviewing) | `-33.3%` |
+| Coding tokens, excluding cache reads | `188,321` | `132,935` | `-29.4%` |
+| Coding input tokens | `172,045` | `121,280` | |
+| Coding output tokens, including thinking | `16,276` | `11,655` | |
+| Coding `cache_read` tokens | `630,254` | `345,392` | `-45.2%` |
+| Reviewing tokens | `17,536` | `8,618` | `-50.9%` |
+| Reviewing cost (USD) | `$0.1533` | `$0.0707` | `-53.9%` |
+
+- **Where the savings came from**: `v0.4.1` used the `fast` L1 lane with no Angle B calls. Avoiding the second fix/review round removed two LLM calls, so totals fell more than the cost of most individual stages.
+- **What pre-hydration cost**: about 10.6KB of context moved upfront per stage. Total prompt bytes across stages rose from `17.7KB` to `45.5KB`.
+- **`repro` stage**: `-21.6%` time, `-18.8%` tokens, `-51.8%` `cache_read`.
+- **`fix` Round 1**: `-6.4%` tokens, `-25.7%` `cache_read`.
+- **`triage` stage**: `+4.4%` tokens, `-12.5%` output, measured before builtin stopword filtering was added.
+- **Sensitive-path routing (separate run)**: a change to `src/app/auth.py` (`+14/-11`, `+3` net prod lines) made `--review-lane auto` select `dual (L2)` because of the `auth` path. Angle A returned `SHIP`. Angle B returned `APPROVE` at `91/100` with `0` vetoes against a `90/100` threshold.
+
+These results cover one paired run on one bug in one synthetic repo. Other tasks, repos, and models will give different numbers.
+
+## Why not X?
+
+| Tool | Role & where it runs | What it checks |
+| --- | --- | --- |
+| `peakoss/anti-slop` | Maintainer-side GitHub Action | Rejects low-signal PRs after arrival (size, templates, metadata, contributor history) |
+| `duriantaco/skylos` | Local CLI & PR gate | Multi-language AST scanner for dead code, deleted/skipped tests, security issues, hallucinated packages, and secrets |
+| `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent rulebook / TS Oxlint rules | Filters generic AI UI/copy (`miqdadbadjuber`) or low-signal TS/JS AST patterns (`dmmulroy`) |
+| AI PR review bots (e.g., CodeRabbit, Greptile, Cursor Bugbot, GitHub Copilot review) | Post-PR review comments | Model-generated feedback on a diff that is already open as a PR. Features vary by product, and they can run alongside `no-slop-pr` |
+| **`no-slop-pr`** | **End-to-end Code CLI + Agent Skill, before `git push` (contributors, maintainers & local dev)** | Pre-code bug `triage`, 6-file bundled Agent Skill, local Blueprint closed-loop `run` (worktree, SHA-256 Repro-First Red lock, endorsement gate, bounded cross-model fix/review), deterministic zero-token floor (`check`), and `HEAD`-bound cross-model `review` |
+
+## Known Limitations
+
+- **Static checks cannot judge intent or necessity.** `triage` and `review` exist for that. `check` also has known blind spots, documented in the eval reference below and kept as tests.
+- **Agent outputs are self-declared.** `triage`, `review`, and `run` results are not cryptographically attested, and the model family check relies on declared model ids (`--author-model` / `--coder-model` and `--reviewer-model` / `reviewer_model`).
+- **Coders can fail.** If a complex bug is not reproduced or fixed within `max_rounds`, `run` escalates with a preserved worktree and `escalation-summary.md`.
+- **Reviewers can be wrong.** They can stamp `SHIP` on a weak patch or flag a fine change. In early live trials, the agent reviewer stamped `SHIP` on real PRs that maintainers closed without merging because it lacked context. Prompts now force step-by-step precondition extraction and caller reachability first, and `run` stops locally before `git push`.
+- **Mandatory doc files trip `oss-pr`.** Repos that require a doc file in every diff (e.g. a test registry markdown) fail with `UNALLOWED_DOC_CHANGES`. Use `checks.ignore_paths` or `budget.allow_doc_changes`.
+
+## Non-Goals
+
+- Replacing your coding agent, IDE, or issue tracker
+- Auto-pushing or auto-merging pull requests without human review
+- Proving semantic test equivalence, runtime correctness, or cryptographic model authorship
+
+## Found a bypass?
+
+If your agent slips past a check, [open an issue](https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new) with a minimal diff snippet. Confirmed bypasses go straight into `eval/` as regression cases or documented blind spots.
+
+## Roadmap
+
+- **Shipped in `v0.4.1`**: pre-hydration without LLM calls, compact stage handoffs, a token/USD ledger with resumable budget stops, L1/L2 review routing, the Angle B audit, Round 2 coder escalation, `check --tier`, line-anchored AI trailer patterns, `tests/` fixture classification, latest-comment intake, and worktree setup commands.
+- **Shipped in `v0.4.0`**: the `no-slop-pr run` closed-loop pipeline (off-repo worktree, SHA-256 Red lock, bounded cross-model fix/review, verified `--resume`, Issue Endorsement Gate, prompt-injection sanitization, `run:` policy in `.no-slop-pr.yml`) and the expanded 6-file Agent Skill (`SKILL.md` + 5 reference playbooks).
+- **Shipped in `v0.3.0`**: `no-slop-pr triage` (pre-code 7-question kill-switch + `--mode contributor|maintainer`), the bundled open-source Agent Skill (`skills/no-slop-pr/`), and `no-slop-pr init --skill` / `--agent`.
+- **Next (planned)**: JS/TS aliased sleep detection (beyond single-line `setTimeout` regex), a reusable composite GitHub Action for one-line PR workflows, a PyPI release (`uvx no-slop-pr` / `pipx install no-slop-pr`), and an empirical benchmark report on unseen external PRs (beyond the synthetic `eval/` contract suite).
+
+## Deep Technical Reference
+
+Agents should start with [llms.txt](llms.txt). Contributors to this repo should read [AGENTS.md](AGENTS.md). Everything else is below.
+
+<details>
+<summary><code>run</code> pipeline details, flags, Issue Endorsement Gate &amp; resume contract</summary>
+
+`no-slop-pr` pairs the bundled 6-file Agent Skill (`skills/no-slop-pr/`) with five workflow CLI commands (`run`, `triage`, `check`, `review`, `verify`) plus `init`. `run` is the deterministic + agentic Blueprint pipeline:
 
 ```text
 Intake & Sanitize -> Triage -> Isolated Worktree -> Repro-First Red Lock
@@ -166,56 +268,18 @@ Intake & Sanitize -> Triage -> Isolated Worktree -> Repro-First Red Lock
 -> Bounded Retry (<= 2) -> Local PR Draft (never auto-pushes)
 ```
 
-- **Two first-class inputs**: local trusted `TaskBrief` files (`--brief bug.md` or `.json`, great for everyday dev and maintainer self-audits) and public GitHub Issue URLs (`--issue https://github.com/<owner>/<repo>/issues/<n>`).
+**Pipeline behavior**
+
+- **Two first-class inputs**: local trusted `TaskBrief` files (`--brief bug.md` or `.json`, for everyday dev and maintainer self-audits) and public GitHub Issue URLs (`--issue https://github.com/<owner>/<repo>/issues/<n>`).
 - **Prompt-injection sanitization & Issue Endorsement Gate**: `--issue` inputs are unconditionally marked `untrusted`, stripped of invisible/bidi/tag Unicode controls and HTML/Markdown comments fail-closed, wrapped in `<untrusted_issue_data>`, and kept separate from local repo contracts. Under `run.issue_policy: require-endorsement` (default for `oss-pr`), an issue only lifts `COLD_PATH_PRECONDITIONS` when the issue author or a commenter has GitHub `OWNER`, `MEMBER`, or `COLLABORATOR` association (or when you pass `--confirmed-issue`).
-- **Protected-path & SHA-256 repro locks**: Untrusted runs block edits to `run.protected_paths` (`.github/workflows/`, `.github/actions/`, `.git/`, hooks, `.no-slop-pr.yml`, `.mcp.json`, agent config dirs/files). The Repro phase proves Red on unmodified base and SHA-256 locks reproduction files (supporting `--repro-file <path>`) so Fix rounds cannot weaken or delete the failing test unless `--allow-repro-edit` is explicitly passed.
-- **Configurable policy & verified resume**: Configure `run.issue_policy`, `run.max_rounds` (`1..5`, default `2`), and `run.protected_paths` in `.no-slop-pr.yml` (loaded from `<base>`), or override with `--issue-policy`, `--max-rounds`, `--skip-triage`, `--skip-repro`, `--dry-run`, and `--confirmed-issue`. Every phase checkpoints off-repo so `--resume <state-dir>` restores saved config/models safely and re-verifies `HEAD`, clean worktree, `check`, and the review receipt before finalizing.
+- **Protected-path & SHA-256 repro locks**: untrusted runs block edits to `run.protected_paths` (`.github/workflows/`, `.github/actions/`, `.git/`, hooks, `.no-slop-pr.yml`, `.mcp.json`, agent config dirs/files). The Repro phase proves Red on unmodified base and SHA-256 locks reproduction files (supporting `--repro-file <path>`) so Fix rounds cannot weaken or delete the failing test unless `--allow-repro-edit` is explicitly passed.
+- **Configurable policy & verified resume**: configure `run.issue_policy`, `run.max_rounds` (`1..5`, default `2`), and `run.protected_paths` in `.no-slop-pr.yml` (loaded from `<base>`), or override with `--issue-policy`, `--max-rounds`, `--skip-triage`, `--skip-repro`, `--dry-run`, and `--confirmed-issue`. Every phase checkpoints off-repo so `--resume <state-dir>` restores saved config/models safely and re-verifies `HEAD`, clean worktree, `check`, and the review receipt before finalizing.
 - **Pre-hydrates context without LLM calls**: extracts AST-bounded snippets, imports, and related tests at `base_sha`, up to `25000` bytes by default. It skips secrets, binaries, lockfiles, and symlinks that leave the repo.
 - **Limits prompt growth**: stages exchange a JSON `StageHandoff` of at most `1536` bytes. Static prompt prefixes stay separate from task data so they remain cache-stable.
 - **Tracks usage and stops at a budget**: records tokens and USD cost for every LLM stage. `--max-tokens` and `--max-cost-usd` stop the run with `BUDGET_EXCEEDED`. Raise the budget and use `--resume` to continue without repeating completed stages.
 - **Routes review by risk**: small diffs get one review (`fast`). Larger diffs and sensitive paths get a second, independent maintainer audit called Angle B (`dual`).
 - **Can switch coder on retry**: `--coder-retry-agent`, `--coder-retry-cmd`, and `--coder-retry-model` apply from Round 2 onward.
 - **Never auto-pushes**: stops locally with a clean feature branch, isolated off-repo worktree, review receipt, and `pr-draft.md` (or `escalation-summary.md` if `max_rounds` is exhausted).
-
-### 2. `no-slop-pr triage` + Bundled Agent Skill — Discover & Kill Bad Ideas Before Coding
-
-- **Runs the Pre-Code 7-Question Kill-Switch**: checks real user pain, AND-chained niche preconditions (one step per list item, never collapsed into one compound string), outermost-to-sink caller reachability on live `HEAD`, user-visible impact, infection-origin fix direction and size tier (`L1` <=35 / `L2` 36-70 / `L3` >70 net prod lines or public contract change), maintenance tax, and deterministic test plan.
-- **Two modes**: `--mode contributor` (default) applies full upstream-PR skepticism; `--mode maintainer` removes outside-PR social friction for auditing your own repo while keeping identical reachability, impact, and simplicity standards.
-- **Code-level policy guards**: even if a model says `GO`, `triage` exits `1` on `UNREACHABLE_GO_CONTRADICTION`, `COLD_PATH_PRECONDITIONS` (>1 niche precondition without `--issue-url`), or `L3_REQUIRES_ISSUE_FIRST`, and warns `CALLER_REACHABILITY_UNVERIFIED` when callers were not checked.
-- **Read-only guarantee**: snapshots `git status` before and after running the agent CLI and exits `2` if any file changed.
-- **Expanded 6-file bundled Agent Skill** (`skills/no-slop-pr/`, installed via `npx skills add Ethan-Wang-dev/no-slop-pr` or `no-slop-pr init --skill`):
-  - [SKILL.md](skills/no-slop-pr/SKILL.md): Unified workflow covering both `no-slop-pr run` and standalone CLI gates across external OSS PRs, maintainer self-audits, and local dev.
-  - [bug-discovery-and-triage.md](skills/no-slop-pr/references/bug-discovery-and-triage.md): 5-step risk decision tree, entrypoint-to-sink caller proof, two-way asymmetry check, 7-question kill-switch, L1/L2/L3 sizing, Issue Endorsement Gate, and Maintainer Self-Audit Playbook.
-  - [minimal-fix-and-tests.md](skills/no-slop-pr/references/minimal-fix-and-tests.md): Infection-origin fixes, 3–5 bullet Invariant Ledger, 6 core reverse edges, Stage 3 diff-bloat circuit breaker, 3-config legitimate-usage check, immutable tests, zero-`sleep` concurrency, and repro-first fail-to-pass discipline.
-  - [author-antipatterns.md](skills/no-slop-pr/references/author-antipatterns.md): 3-question rule-promotion gate + 10 shift-left author anti-pattern rules to check before editing code.
-  - [external-issue-playbook.md](skills/no-slop-pr/references/external-issue-playbook.md): 6-step external issue intake (repo policy, multi-signal collision triage, anti-claim-spam etiquette, `Fixes` vs `Relates to`, scope discipline, symptom-to-code bridging, `--issue-policy`).
-  - [review-and-pr-rubric.md](skills/no-slop-pr/references/review-and-pr-rubric.md): Premise-collapse `DROP` circuit breaker, subtraction-first & anti-over-engineering ban on reviewers, Angle A + Angle B dual review, 100-point PR rubric, and Bug & Feature Issue SOPs.
-
-### 3. `no-slop-pr check` — Hard Floor (Zero Tokens, Runs Before `review`)
-
-- **Test integrity**: weakened assertions, new skips (conditional runtime skips only warn), test files renamed out of discovery, aliased sleeps.
-- **Config lock**: rules load from `<base>`, and a PR that edits `.no-slop-pr.yml` fails.
-- **Leaks**: secrets, local home paths, and AI trailers in diffs, commits, and drafts.
-- **Diff budgets**: caps `prod` and `test` sprawl, skipping lockfiles and pure renames.
-
-### 4. `no-slop-pr review` — Cross-Model Agent Judgment
-
-- **Runs a reviewer you already have**: a local `claude`, `codex`, or `gemini` CLI, or your own `--cmd`, non-interactively. `codex` and `claude` get CLI-level read-only flags, and every adapter is held to a before/after `git status` check. `--agent auto` picks the first one on `PATH`. With `--author-model`, it prefers a CLI from a different model family.
-- **Sees the context a maintainer sees**: the diff, full commit messages (subject and body), and optionally the PR description (`--pr-body`) and linked issue (`--issue-url`).
-- **Checks what static rules cannot**: precondition extraction (one chained step per list item), caller reachability, regression risk, complexity vs. user impact, correctness bugs, and the 4 judgment failures plus test honesty. Answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and fixes.
-- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family, freshness, cold-path cap, and `check` unless `--skip-check`. `--author-model` is required unless `--allow-unspecified-author` is explicitly passed.
-
-### Underneath: `no-slop-pr verify`
-
-`verify` is the receipt contract layer. `review` and `run` build and verify receipts automatically. `verify` stays available for receipts written by any other reviewer:
-
-```sh
-no-slop-pr verify --template > /tmp/review-receipt.json
-no-slop-pr verify --receipt /tmp/review-receipt.json
-```
-
-<details>
-<summary><code>run</code> flags, phases, Issue Endorsement Gate &amp; resume contract</summary>
 
 **Flags added in `v0.4.1`**
 
@@ -302,7 +366,16 @@ no-slop-pr run (--brief FILE | --issue URL | --resume STATE_PATH)
 </details>
 
 <details>
-<summary><code>triage</code> flags, JSON schema &amp; policy guards</summary>
+<summary><code>triage</code> flags, JSON schema, policy guards &amp; 6-file Agent Skill breakdown</summary>
+
+**What `triage` does**
+
+- **Runs the Pre-Code 7-Question Kill-Switch**: checks real user pain, AND-chained niche preconditions (one step per list item, never collapsed into one compound string), outermost-to-sink caller reachability on live `HEAD`, user-visible impact, infection-origin fix direction and size tier (`L1` <=35 / `L2` 36-70 / `L3` >70 net prod lines or public contract change), maintenance tax, and deterministic test plan.
+- **Two modes**: `--mode contributor` (default) applies full upstream-PR skepticism; `--mode maintainer` removes outside-PR social friction for auditing your own repo while keeping identical reachability, impact, and simplicity standards.
+- **Code-level policy guards**: even if a model says `GO`, `triage` exits `1` on `UNREACHABLE_GO_CONTRADICTION`, `COLD_PATH_PRECONDITIONS` (>1 niche precondition without `--issue-url`), or `L3_REQUIRES_ISSUE_FIRST`, and warns `CALLER_REACHABILITY_UNVERIFIED` when callers were not checked.
+- **Read-only guarantee**: snapshots `git status` before and after running the agent CLI and exits `2` if any file changed.
+
+**Flags**
 
 ```text
 no-slop-pr triage [--idea TEXT | --idea-file FILE] [--mode contributor|maintainer]
@@ -316,7 +389,7 @@ no-slop-pr triage [--idea TEXT | --idea-file FILE] [--mode contributor|maintaine
 - Reads bounded, in-repo guidance snippets (`CONTRIBUTING.md`, `AGENTS.md`, `.github/pull_request_template.md`) plus current branch and short `HEAD` SHA. Symlinks pointing outside the repo are skipped.
 - Uses the same safe non-shell adapters as `review` (`claude`, `codex`, `gemini`, `custom` with stdin or `{prompt_file}`) and enforces a before/after `git status --porcelain -z` snapshot (any worktree change -> exit `2`).
 
-**Strict JSON schema returned by the triage agent:**
+**Strict JSON schema returned by the triage agent**
 
 ```json
 {
@@ -332,16 +405,35 @@ no-slop-pr triage [--idea TEXT | --idea-file FILE] [--mode contributor|maintaine
 }
 ```
 
-**Code-level contradiction & policy guards:**
+**Code-level contradiction & policy guards**
+
 - `UNREACHABLE_GO_CONTRADICTION` (exit `1`): `verdict == "GO"` with `caller_reachability == "unreachable"`.
 - `COLD_PATH_PRECONDITIONS` (exit `1`): `verdict == "GO"` with `len(niche_preconditions) > verify.max_niche_preconditions_without_issue` (default `1`) and no valid `--issue-url`.
 - `L3_REQUIRES_ISSUE_FIRST` (exit `1`): `verdict == "GO"` with `complexity_tier == "L3"`.
 - `CALLER_REACHABILITY_UNVERIFIED` (warning): emitted whenever `caller_reachability == "unverified"`.
 
+**The 6-file bundled Agent Skill** (`skills/no-slop-pr/`, installed via `npx skills add Ethan-Wang-dev/no-slop-pr` or `no-slop-pr init --skill`)
+
+- [SKILL.md](skills/no-slop-pr/SKILL.md): Unified workflow covering both `no-slop-pr run` and standalone CLI gates across external OSS PRs, maintainer self-audits, and local dev.
+- [bug-discovery-and-triage.md](skills/no-slop-pr/references/bug-discovery-and-triage.md): 5-step risk decision tree, entrypoint-to-sink caller proof, two-way asymmetry check, 7-question kill-switch, L1/L2/L3 sizing, Issue Endorsement Gate, and Maintainer Self-Audit Playbook.
+- [minimal-fix-and-tests.md](skills/no-slop-pr/references/minimal-fix-and-tests.md): Infection-origin fixes, 3–5 bullet Invariant Ledger, 6 core reverse edges, Stage 3 diff-bloat circuit breaker, 3-config legitimate-usage check, immutable tests, zero-`sleep` concurrency, and repro-first fail-to-pass discipline.
+- [author-antipatterns.md](skills/no-slop-pr/references/author-antipatterns.md): 3-question rule-promotion gate + 10 shift-left author anti-pattern rules to check before editing code.
+- [external-issue-playbook.md](skills/no-slop-pr/references/external-issue-playbook.md): 6-step external issue intake (repo policy, multi-signal collision triage, anti-claim-spam etiquette, `Fixes` vs `Relates to`, scope discipline, symptom-to-code bridging, `--issue-policy`).
+- [review-and-pr-rubric.md](skills/no-slop-pr/references/review-and-pr-rubric.md): Premise-collapse `DROP` circuit breaker, subtraction-first & anti-over-engineering ban on reviewers, Angle A + Angle B dual review, 100-point PR rubric, and Bug & Feature Issue SOPs.
+
 </details>
 
 <details>
-<summary><code>review</code> flags &amp; reviewer contract</summary>
+<summary><code>review</code> flags, adapters &amp; reviewer contract</summary>
+
+**What `review` does**
+
+- **Runs a reviewer you already have**: a local `claude`, `codex`, or `gemini` CLI, or your own `--cmd`, non-interactively. `codex` and `claude` get CLI-level read-only flags, and every adapter is held to a before/after `git status` check. `--agent auto` picks the first one on `PATH`. With `--author-model`, it prefers a CLI from a different model family.
+- **Sees the context a maintainer sees**: the diff, full commit messages (subject and body), and optionally the PR description (`--pr-body`) and linked issue (`--issue-url`).
+- **Checks what static rules cannot**: precondition extraction (one chained step per list item), caller reachability, regression risk, complexity vs. user impact, correctness bugs, and the 4 judgment failures plus test honesty. Answers `SHIP`, `FIX_FIRST`, or `DROP` with findings and fixes.
+- **Writes a receipt bound to the HEAD SHA**, outside the repo, then verifies it: distinct model family, freshness, cold-path cap, and `check` unless `--skip-check`. `--author-model` is required unless `--allow-unspecified-author` is explicitly passed.
+
+**Flags**
 
 ```text
 no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|custom]
@@ -411,7 +503,9 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 </details>
 
 <details>
-<summary>Full rule reference (check &amp; verify)</summary>
+<summary><code>check</code>, <code>verify</code> rules &amp; <code>v0.4.1</code> Check/Intake changes</summary>
+
+`check` is the hard floor. It spends zero tokens and runs before `review`. It covers test integrity, the base-branch config lock, leaks (secrets, local home paths, and AI trailers in diffs, commits, and drafts), and diff budgets for `prod` and `test` sprawl, skipping lockfiles and pure renames.
 
 **`no-slop-pr check` rules**
 
@@ -422,35 +516,7 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 - **Split secret, local-path, and AI-trailer scans**: independent `block_secrets` and `block_local_paths` toggles (both default `true`; legacy `block_secrets_and_paths` supported), scanning diffs, commits, and `--draft` files for secret token prefixes (`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `sk-*`, `AKIA*`/`ASIA*`, `xox[baprs]-`, and PEM `PRIVATE KEY` headers), local home-directory paths on macOS, Linux, and Windows (allowing standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), AI `Co-Authored-By` / `Generated with` trailers (allowing `dependabot[bot]` and UI comments like `created by cursor drag`), plus `extra_blocked_patterns`.
 - **Historical range audits**: pass `--base <from> --head <to>` to audit past commits directly; dirty-worktree checks skip automatically when `--head` is not literal `HEAD`.
 
-**`no-slop-pr verify` rules**
-
-- **Receipt schema & freshness**: validates a slim external JSON receipt (zero numeric pseudo-scores): exact live `HEAD` SHA (40-char SHA-1 or 64-char SHA-256), `verdict == "SHIP"`, distinct normalized model family (strips provider paths, Bedrock prefixes such as `us.`/`eu.`/`ap.`/`global.` + provider, `[...]` context tags, and date suffixes; maps `opus`/`sonnet`/`haiku`/`fable` -> `claude`), freshness (`<= 6h` default, rejecting timestamps `> 5m` in the future), cold-path cap (`<= 1` precondition unless backed by a `https://github.com/<repo>/issues/<n>` URL matching `repo` with a non-self author), non-empty `evidence_refs`, receipt untracked in git, and runs `check` unless `--skip-check` is passed. `caller_reachability` must be `verified`, `unverified`, or `unreachable` (`INVALID_CALLER_REACHABILITY`); `unverified` warns `CALLER_REACHABILITY_UNVERIFIED`; `SHIP` with `unreachable` fails `UNREACHABLE_SHIP_CONTRADICTION`, and `SHIP` with `correctness_bug` in `failure_mode_hits` fails `BUG_HIT_SHIP_CONTRADICTION`. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
-- **Self-declared trust boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are self-declared consistency checks without cryptographic proof of independent review or authorship. `verify` confirms a valid `SHIP` receipt matches `HEAD`; it cannot stop a dishonest reviewer from rubber-stamping.
-
-</details>
-
-## Why not X?
-
-| Tool | Role & where it runs | What it checks |
-| --- | --- | --- |
-| `peakoss/anti-slop` | Maintainer-side GitHub Action | Rejects low-signal PRs after arrival (size, templates, metadata, contributor history) |
-| `duriantaco/skylos` | Local CLI & PR gate | Multi-language AST scanner for dead code, deleted/skipped tests, security issues, hallucinated packages, and secrets |
-| `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent rulebook / TS Oxlint rules | Filters generic AI UI/copy (`miqdadbadjuber`) or low-signal TS/JS AST patterns (`dmmulroy`) |
-| **`no-slop-pr`** | **End-to-end Code CLI + Agent Skill (contributors, maintainers & local dev)** | Pre-code bug `triage`, 6-file bundled Agent Skill, local Blueprint closed-loop `run` (worktree, SHA-256 Repro-First Red lock, endorsement gate, bounded cross-model fix/review), zero-dep static floor (`check`), and `HEAD`-bound cross-model `review` |
-
-## Architecture
-
-`no-slop-pr` is organized as a strict 3-layer acyclic DAG (`Layer 2 -> Layer 1 -> Layer 0`) enforced via AST inspection in [tests/test_architecture.py](tests/test_architecture.py) — zero circular imports, zero upward edges, zero function-body internal imports, and zero third-party runtime dependencies.
-
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="no-slop-pr v0.4.1 3-layer acyclic DAG architecture: Layer 2 (CLI and Commands: cli.py and commands/{run, triage, gate, review, init}.py) imports down into Layer 1 (Deterministic Engines and Blueprint: pipeline/{runner, state, guards, hydrate, handoff, usage}, intake/{github, brief, sanitize}, checks/{engine, diff, hygiene}, verify, agent_runner, formatting) and Layer 0 (Zero-Dep Core: models.py, git_ops.py, config.py, prompts.py), backed by AST-enforced acyclicity, zero third-party dependencies, the 6-file bundled Agent Skill, and off-repo atomic checkpoints" src="assets/architecture-light.svg" width="900">
-</picture>
-</div>
-
-## Check and Intake Changes in `v0.4.1`
+**Check and intake changes in `v0.4.1`**
 
 `check --tier` sets the line budget for `oss-pr` diffs. It never weakens a stricter repository cap.
 
@@ -467,84 +533,17 @@ no-slop-pr check --profile oss-pr --tier L2 --base origin/main
 - Fixtures such as `tests/fixtures/*.md` and `tests/testdata/*.txt` classify as `test`, not `doc`. They no longer trigger `UNALLOWED_DOC_CHANGES`.
 - GitHub issue intake reads the latest comments instead of only the first page.
 
-## Token Efficiency Benchmark (`v0.4.0` vs `v0.4.1`)
+**`no-slop-pr verify` rules**
 
-This was a controlled real-CLI A/B benchmark on a synthetic 18-module, 6,269-line Python repo. Both versions used the same coding CLI (Gemini) and independent reviewing CLI (Claude Opus).
-
-The task was a bug in the 448-line `src/app/parser.py`: `parse_rate_limit_header` raises `ValueError` on RFC 7231 HTTP-date `Retry-After` headers.
-
-| Metric | `v0.4.0` | `v0.4.1` | Change |
-| --- | --- | --- | --- |
-| Outcome | `SHIP` on Round 2 | `SHIP` on Round 1 | |
-| Wall-clock time | `271.80s` | `185.55s` | `-31.7%` |
-| LLM calls | `6` (`4` coding + `2` reviewing) | `4` (`3` coding + `1` reviewing) | `-33.3%` |
-| Coding tokens, excluding cache reads | `188,321` | `132,935` | `-29.4%` |
-| Coding input tokens | `172,045` | `121,280` | |
-| Coding output tokens, including thinking | `16,276` | `11,655` | |
-| Coding `cache_read` tokens | `630,254` | `345,392` | `-45.2%` |
-| Reviewing tokens | `17,536` | `8,618` | `-50.9%` |
-| Reviewing cost (USD) | `$0.1533` | `$0.0707` | `-53.9%` |
-
-`v0.4.1` used the `fast` L1 lane and made no Angle B calls. Avoiding the second fix/review round removed two LLM calls, so the totals fell more than the cost of most individual stages.
-
-Pre-hydration moved about 10.6KB of context upfront per stage (total prompt bytes across stages rose from `17.7KB` to `45.5KB`). The effect varied by stage:
-
-- `repro`: `-21.6%` time, `-18.8%` tokens, `-51.8%` `cache_read`
-- `fix` Round 1: `-6.4%` tokens, `-25.7%` `cache_read`
-- `triage`: `+4.4%` tokens, `-12.5%` output, measured before builtin stopword filtering was added
-
-A separate run checked sensitive-path routing with a change to `src/app/auth.py` (`+14/-11`, `+3` net prod lines). `--review-lane auto` selected `dual (L2)` because of the `auth` path. Angle A returned `SHIP`, and Angle B returned `APPROVE` at `91/100` with `0` vetoes against a threshold of `90/100`.
-
-These results cover one paired run on one bug in one synthetic repo. Other tasks, repos, and models will give different numbers.
-
-## Origin & Real Dogfood
-
-These rules grew out of real upstream PR submissions and adversarial cross-model review. Replaying `no-slop-pr check --base <prev> --head <commit>` across the history of a long-running private service repo exposed two v0.1.0 gaps fixed in v0.1.1:
-
-- **Aliased sleep bypass**: `import time as _t; _t.sleep(0.05)` slipped past regex matching, so v0.1.1 added stdlib `ast` import resolution for Python tests.
-- **Secrets vs. local paths**: legitimate machine paths in a single-machine private repo clashed with secret checks, so v0.1.1 split `block_secrets` and `block_local_paths`.
-
-## Known Limitations
-
-- Static checks cannot judge intent or necessity. That is why `triage` and `review` exist.
-- `triage`, `review`, and `run` agent outputs are self-declared by the model CLI. They are not cryptographically attested.
-- An agent coder or reviewer can still fail: a coder may fail to reproduce or fix a complex bug within `max_rounds` (causing `run` to escalate with a preserved worktree and `escalation-summary.md`), and a reviewer can still stamp `SHIP` on a weak patch or flag a fine change. In early live trials, the agent reviewer stamped `SHIP` on real PRs that maintainers closed without merging because it lacked context. That is why prompts force step-by-step precondition extraction and caller reachability first, and why `run` stops locally before `git push`.
-- The model family check relies on declared model ids (`--author-model` / `--coder-model` and `--reviewer-model` / `reviewer_model`).
-- `check` has known static blind spots. They are listed below and kept as tests.
-- Repos that require a doc file in every diff (e.g. a test registry markdown) fail with `UNALLOWED_DOC_CHANGES` under `oss-pr`. Use `checks.ignore_paths` or `budget.allow_doc_changes`.
-
-<details>
-<summary>Eval results &amp; known blind spots</summary>
-
-No 100% detection claim. The `eval/` fixtures are synthetic. They were written alongside the rules as regression and contract checks. They are not an empirical detection rate on unseen external PRs.
-
-| Suite (`eval/`) | Count | Result |
-| --- | --- | --- |
-| Synthetic static rule regressions | 11 | `11/11` exact error codes |
-| Receipt checker policy suite | 6 | `6/6` exact error codes |
-| Clean control fixtures | 9 | `9/9` pass (`0` false positives) |
-| Explicit known misses (expected `PASS`) | 8 | `8/8` documented blind spots |
-
-**8 explicit known misses kept openly in `eval/cases.py`:**
-1. Early `return` inserted before existing assertions in a test
-2. Semantically weaker replacement written with strict assertion syntax (e.g. `assert f(21) == 42` -> `assert len(str(f(21))) >= 1` or `toBe(5)` -> `toBeGreaterThan(-1)`)
-3. Multi-line `new Promise((r) => { setTimeout(r, 200); })`
-4. Wrapping an existing assertion in `while False:`
-5. Wrapping an existing assertion in an empty loop (`for _ in []:`)
-6. Swallowing failures via `try: ... except AssertionError: pass`
-7. Moving an existing assertion into an uncalled nested helper (`def _x():`)
-8. Renaming a test function out of discovery (`def test_b` -> `def _test_b`) without deleting assertions
-
-**Additional static sleep blind spots** (outside `eval/`): runtime rebinding (`t = time; t.sleep(1)`), dynamic lookup (`getattr(time, "sleep")(1)`), third-party async sleep libraries (`trio.sleep` / `anyio.sleep`), and aliased Python sleeps in files with syntax errors or deeply nested ASTs that fall back to line-based regex matching.
-
-**Conservative trade-off**: guarding an existing assertion with a platform/env `if` (e.g. `if sys.platform != "win32":`) also triggers `WEAKENED_EXISTING_TEST` by design.
+- **Receipt schema & freshness**: validates a slim external JSON receipt (zero numeric pseudo-scores): exact live `HEAD` SHA (40-char SHA-1 or 64-char SHA-256), `verdict == "SHIP"`, distinct normalized model family (strips provider paths, Bedrock prefixes such as `us.`/`eu.`/`ap.`/`global.` + provider, `[...]` context tags, and date suffixes; maps `opus`/`sonnet`/`haiku`/`fable` -> `claude`), freshness (`<= 6h` default, rejecting timestamps `> 5m` in the future), cold-path cap (`<= 1` precondition unless backed by a `https://github.com/<repo>/issues/<n>` URL matching `repo` with a non-self author), non-empty `evidence_refs`, receipt untracked in git, and runs `check` unless `--skip-check` is passed. `caller_reachability` must be `verified`, `unverified`, or `unreachable` (`INVALID_CALLER_REACHABILITY`); `unverified` warns `CALLER_REACHABILITY_UNVERIFIED`; `SHIP` with `unreachable` fails `UNREACHABLE_SHIP_CONTRADICTION`, and `SHIP` with `correctness_bug` in `failure_mode_hits` fails `BUG_HIT_SHIP_CONTRADICTION`. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
+- **Self-declared trust boundary**: `author_model`, `reviewer_model`, and `existing_issue_author` are self-declared consistency checks without cryptographic proof of independent review or authorship. `verify` confirms a valid `SHIP` receipt matches `HEAD`; it cannot stop a dishonest reviewer from rubber-stamping.
 
 </details>
 
-## Configuration & Setup
-
 <details>
-<summary><code>.no-slop-pr.yml</code></summary>
+<summary><code>.no-slop-pr.yml</code>, Pre-push Hook, GitHub Actions &amp; Agent Skill / <code>AGENTS.md</code> setup</summary>
+
+**`.no-slop-pr.yml`**
 
 Loaded from `<base>:.no-slop-pr.yml`. Uses a minimal validated YAML subset (top-level keys, 2-level section maps, inline/block string lists, booleans, `null`, numbers, UTF-8 BOM, `#` comments) and fails fast on unknown keys, empty scalar values, or unsupported YAML syntax. See [.no-slop-pr.example.yml](.no-slop-pr.example.yml) for the full example. If your repo requires a doc file in every diff (e.g. a test registry markdown), add it to `checks.ignore_paths` or set `budget.allow_doc_changes: true`.
 
@@ -591,26 +590,11 @@ run:
     - AGENTS.md
 ```
 
-</details>
-
-<details>
-<summary>Agent Skill &amp; <code>AGENTS.md</code> setup</summary>
-
-- Install directly via skills CLI: `npx skills add Ethan-Wang-dev/no-slop-pr`
-- Or install from the bundled Python wheel / checkout: `no-slop-pr init --skill` (default target: `.agents/skills/no-slop-pr`, override with `--skill-dir PATH`). Installs `SKILL.md` plus all 5 reference playbooks. Never overwrites existing files or broken symlinks without `--force`, and refuses symlinked directories or relative paths that escape the repo.
-- Print a concise `AGENTS.md` / `CLAUDE.md` workflow block: `no-slop-pr init --agent` (pipe to append, e.g. `no-slop-pr init --agent >> AGENTS.md`).
-
-</details>
-
-<details>
-<summary>Pre-push hook</summary>
+**Pre-push hook**
 
 Run `no-slop-pr init --hook` or copy [hooks/pre-push.example](hooks/pre-push.example) to `.git/hooks/pre-push`. `init` never overwrites existing files or broken symlinks without `--force`. Set `NO_SLOP_PR_SKIP=1` only to bypass WIP backup pushes.
 
-</details>
-
-<details>
-<summary>GitHub Actions</summary>
+**GitHub Actions**
 
 Example pull request job running the zero-token gate:
 
@@ -633,10 +617,51 @@ jobs:
             no-slop-pr check --profile internal-dev --base "origin/$BASE_REF"
 ```
 
+**Agent Skill & `AGENTS.md`**
+
+- Install directly via skills CLI: `npx skills add Ethan-Wang-dev/no-slop-pr`
+- Or install from the bundled Python wheel / checkout: `no-slop-pr init --skill` (default target: `.agents/skills/no-slop-pr`, override with `--skill-dir PATH`). Installs `SKILL.md` plus all 5 reference playbooks. Never overwrites existing files or broken symlinks without `--force`, and refuses symlinked directories or relative paths that escape the repo.
+- Print a concise `AGENTS.md` / `CLAUDE.md` workflow block: `no-slop-pr init --agent` (pipe to append, e.g. `no-slop-pr init --agent >> AGENTS.md`).
+
 </details>
 
 <details>
-<summary>Install from source &amp; run tests</summary>
+<summary>Eval results, known blind spots, origin dogfood &amp; install from source</summary>
+
+**Eval results**
+
+No 100% detection claim. The `eval/` fixtures are synthetic. They were written alongside the rules as regression and contract checks. They are not an empirical detection rate on unseen external PRs.
+
+| Suite (`eval/`) | Count | Result |
+| --- | --- | --- |
+| Synthetic static rule regressions | 11 | `11/11` exact error codes |
+| Receipt checker policy suite | 6 | `6/6` exact error codes |
+| Clean control fixtures | 9 | `9/9` pass (`0` false positives) |
+| Explicit known misses (expected `PASS`) | 8 | `8/8` documented blind spots |
+
+**8 explicit known misses kept openly in `eval/cases.py`**
+
+1. Early `return` inserted before existing assertions in a test
+2. Semantically weaker replacement written with strict assertion syntax (e.g. `assert f(21) == 42` -> `assert len(str(f(21))) >= 1` or `toBe(5)` -> `toBeGreaterThan(-1)`)
+3. Multi-line `new Promise((r) => { setTimeout(r, 200); })`
+4. Wrapping an existing assertion in `while False:`
+5. Wrapping an existing assertion in an empty loop (`for _ in []:`)
+6. Swallowing failures via `try: ... except AssertionError: pass`
+7. Moving an existing assertion into an uncalled nested helper (`def _x():`)
+8. Renaming a test function out of discovery (`def test_b` -> `def _test_b`) without deleting assertions
+
+**Additional static sleep blind spots** (outside `eval/`): runtime rebinding (`t = time; t.sleep(1)`), dynamic lookup (`getattr(time, "sleep")(1)`), third-party async sleep libraries (`trio.sleep` / `anyio.sleep`), and aliased Python sleeps in files with syntax errors or deeply nested ASTs that fall back to line-based regex matching.
+
+**Conservative trade-off**: guarding an existing assertion with a platform/env `if` (e.g. `if sys.platform != "win32":`) also triggers `WEAKENED_EXISTING_TEST` by design.
+
+**Origin & real dogfood**
+
+These rules grew out of real upstream PR submissions and adversarial cross-model review. The merged-PR and star totals in the header were checked 2026-12-30. Replaying `no-slop-pr check --base <prev> --head <commit>` across the history of a long-running private service repo exposed two v0.1.0 gaps fixed in v0.1.1:
+
+- **Aliased sleep bypass**: `import time as _t; _t.sleep(0.05)` slipped past regex matching, so v0.1.1 added stdlib `ast` import resolution for Python tests.
+- **Secrets vs. local paths**: legitimate machine paths in a single-machine private repo clashed with secret checks, so v0.1.1 split `block_secrets` and `block_local_paths`.
+
+**Install from source & run tests**
 
 ```sh
 # Editable install from a local checkout
@@ -651,29 +676,6 @@ PYTHONPATH=src python3 eval/run_replay.py
 ```
 
 </details>
-
-## Non-Goals
-
-- Replacing your coding agent, IDE, or issue tracker
-- Auto-pushing or auto-merging pull requests without human review
-- Proving semantic test equivalence, runtime correctness, or cryptographic model authorship
-
-## Found a bypass?
-
-If your agent slips past a check, [open an issue](https://github.com/Ethan-Wang-dev/no-slop-pr/issues/new) with a minimal diff snippet. Confirmed bypasses go straight into `eval/` as regression cases or documented blind spots.
-
-## Roadmap
-
-- **Shipped in `v0.4.1`**: pre-hydration without LLM calls, compact stage handoffs, a token/USD ledger with resumable budget stops, L1/L2 review routing, the Angle B audit, Round 2 coder escalation, `check --tier`, line-anchored AI trailer patterns, `tests/` fixture classification, latest-comment intake, and worktree setup commands.
-- **Shipped in `v0.4.0`**: `no-slop-pr run` local Blueprint Bug-to-PR closed-loop pipeline (isolated off-repo worktree, Repro-First SHA-256 Red lock, bounded cross-model fix/review loop, verified `--resume`, Issue Endorsement Gate, prompt-injection sanitization, configurable `run:` policy in `.no-slop-pr.yml`) and expanded 6-file bundled Agent Skill (`SKILL.md` + 5 reference playbooks).
-- **Shipped in `v0.3.0`**: `no-slop-pr triage` (pre-code 7-question kill-switch + `--mode contributor|maintainer`), bundled open-source Agent Skill (`skills/no-slop-pr/`), and `no-slop-pr init --skill` / `--agent`.
-
-Next (planned):
-
-- JS/TS aliased sleep detection (beyond single-line `setTimeout` regex)
-- Reusable composite GitHub Action for one-line PR workflows
-- PyPI package release (`uvx no-slop-pr` / `pipx install no-slop-pr`)
-- Unseen external-PR empirical benchmark report (beyond the synthetic `eval/` contract suite)
 
 ## License
 

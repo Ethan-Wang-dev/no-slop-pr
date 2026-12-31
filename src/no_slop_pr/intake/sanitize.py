@@ -6,16 +6,20 @@ import re
 
 from no_slop_pr.models import IntakeError
 
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_INVISIBLE_CONTROL_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?--!?>", re.DOTALL)
+_INVISIBLE_CONTROL_RE = re.compile(r"[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
 _SAFE_TAG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-_MAX_COMMENT_PASSES = 16
+_MAX_COMMENT_PASSES = 1024
 
 
 def sanitize_untrusted_text(text: str) -> tuple[str, list[str]]:
-    """Strip HTML/Markdown comments and invisible/bidi characters, normalizing CRLF to LF."""
+    """Strip invisible/bidi/tag controls first, then HTML/Markdown comments fail-closed, normalizing CRLF to LF."""
     notes: list[str] = []
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    cleaned, invisible_count = _INVISIBLE_CONTROL_RE.subn("", cleaned)
+    if invisible_count:
+        notes.append(f"stripped {invisible_count} invisible/bidi control character(s)")
 
     total_comments = 0
     for _ in range(_MAX_COMMENT_PASSES):
@@ -26,9 +30,9 @@ def sanitize_untrusted_text(text: str) -> tuple[str, list[str]]:
     if total_comments:
         notes.append(f"stripped {total_comments} HTML/Markdown comment(s)")
 
-    cleaned, invisible_count = _INVISIBLE_CONTROL_RE.subn("", cleaned)
-    if invisible_count:
-        notes.append(f"stripped {invisible_count} invisible/bidi control character(s)")
+    if "<!--" in cleaned:
+        cleaned = cleaned[: cleaned.index("<!--")]
+        notes.append("stripped unclosed/nested HTML/Markdown comment tail")
 
     return cleaned, notes
 

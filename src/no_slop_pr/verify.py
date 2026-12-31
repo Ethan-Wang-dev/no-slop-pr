@@ -22,7 +22,9 @@ OPTIONAL_RECEIPT_FIELDS = frozenset(
 )
 ALLOWED_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS | OPTIONAL_RECEIPT_FIELDS
 REACHABILITY_VALUES = ("verified", "unverified", "unreachable")
-PLACEHOLDER_MODEL_IDS = frozenset({"unspecified", "unknown", "", "none", "n/a", "na", "null"})
+PLACEHOLDER_MODEL_IDS = frozenset(
+    {"unspecified", "unknown", "", "none", "n/a", "na", "null", "tbd", "todo", "placeholder", "auto", "default", "model"}
+)
 
 _HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
@@ -80,8 +82,13 @@ def extract_model_family(name: str) -> str:
 
 
 def is_placeholder_model(name: Any) -> bool:
-    """True for stand-in model ids such as "unspecified" or "n/a" (case-insensitive, stripped)."""
-    return isinstance(name, str) and name.strip().lower() in PLACEHOLDER_MODEL_IDS
+    """True for stand-in model ids such as 'unspecified', 'n/a', 'tbd', or '<...>' templates."""
+    if not isinstance(name, str):
+        return False
+    cleaned = name.strip().lower()
+    if cleaned in PLACEHOLDER_MODEL_IDS:
+        return True
+    return len(cleaned) >= 2 and cleaned.startswith("<") and cleaned.endswith(">")
 
 
 def _parse_iso_utc(raw: Any) -> tuple[datetime.datetime | None, str | None]:
@@ -131,6 +138,7 @@ def verify_receipt(
     allow_dirty: bool = False,
     skip_check: bool = False,
     explicit_config: bool = False,
+    issue_endorsed: bool = False,
     now_override: datetime.datetime | None = None,
 ) -> VerifyResult:
     """Verify an independent-review receipt against live HEAD and objective checks."""
@@ -222,6 +230,9 @@ def verify_receipt(
         has_issue, issue_err, non_third_reason = _evaluate_issue_link(issue_url, issue_author, repo_slug, pr_author)
         if issue_err:
             err(findings, "INVALID_EXISTING_ISSUE", issue_err, receipt_path)
+        elif issue_endorsed and issue_url.strip():
+            has_issue = True
+            non_third_reason = None
 
     niche = raw.get("niche_preconditions")
     if not isinstance(niche, list) or not all(isinstance(x, str) for x in niche):

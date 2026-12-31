@@ -10,7 +10,7 @@ import shlex
 import sys
 from typing import Any
 
-from no_slop_pr.agent_runner import TRUST_NOTE, resolve_agent, run_readonly_agent
+from no_slop_pr.agent_runner import ADAPTERS, TRUST_NOTE, resolve_agent, resolve_coding_agent, run_readonly_agent
 from no_slop_pr.commands.review import (
     ReviewError,
     build_prompt as build_review_prompt,
@@ -26,10 +26,20 @@ from no_slop_pr.commands.triage import (
 )
 from no_slop_pr.config import Config, ConfigError, MAX_RUN_ROUNDS, MIN_RUN_ROUNDS, load_config
 from no_slop_pr.formatting import format_run_plan_human, format_run_result_human
-from no_slop_pr.git_ops import GitError, detect_base_ref, get_repo_root, resolve_commit_sha, resolve_head_ref
+from no_slop_pr.git_ops import (
+    GitError,
+    branch_exists,
+    detect_base_ref,
+    get_repo_root,
+    get_symbolic_head,
+    resolve_commit_sha,
+    resolve_head_ref,
+    validate_branch_name,
+)
 from no_slop_pr.intake import fetch_github_issue, load_brief_file
 from no_slop_pr.models import AgentError, IntakeError, PipelineError, RunState, TaskBrief
 from no_slop_pr.pipeline import (
+    STATE_FILENAME,
     ReviewStageResult,
     RunOptions,
     StageRunners,
@@ -47,7 +57,7 @@ from no_slop_pr.pipeline import (
     validate_resumable_state,
 )
 from no_slop_pr.prompts import GEMINI_INSTRUCTION, TRIAGE_GEMINI_INSTRUCTION
-from no_slop_pr.verify import verify_receipt
+from no_slop_pr.verify import extract_model_family, verify_receipt
 
 
 def _validate_agent_cmd_pair(role: str, agent: str, cmd: str | None) -> None:
@@ -236,6 +246,16 @@ def _run_review_stage(
         issue_policy=effective_policy,
         confirmed_issue=options.confirmed_issue,
     )
+    if options.repro_files and not options.allow_repro_edit:
+        locked_lines = "\n".join(f"- {p}" for p in sorted(options.repro_files))
+        pr_body = (
+            f"=== TRUSTED HARNESS CONSTRAINTS ===\n"
+            f"The following reproduction test file(s) are SHA-256 locked by the harness and CANNOT be modified "
+            f"during Fix rounds unless --allow-repro-edit is set:\n{locked_lines}\n"
+            f"Do NOT ask the author to edit a SHA-256 locked file; if additional tests are genuinely needed, "
+            f"request a separate test file or accept the locked reproduction test as-is.\n"
+            f"=== END TRUSTED HARNESS CONSTRAINTS ===\n\n{pr_body}"
+        )
     prompt = build_review_prompt(
         worktree_path,
         base_sha,
@@ -285,6 +305,7 @@ def _run_review_stage(
         head_ref=head_ref,
         skip_check=True,
         explicit_config=bool(options.config_path),
+        issue_endorsed=endorsed,
     )
     passed = review["verdict"] == "SHIP" and res.passed
     verify_errors = [f"[{f.code}] {f.message}" for f in res.errors]
@@ -312,6 +333,30 @@ def make_default_stage_runners() -> StageRunners:
     return StageRunners(triage_fn=_run_triage_stage, review_fn=_run_review_stage)
 
 
+def _validate_adapter_model_compat(role: str, agent: str, model: str | None) -> None:
+    if agent not in ADAPTERS or not model:
+        return
+    known_families = {a.family for a in ADAPTERS.values()}
+    model_fam = extract_model_family(model)
+    if model_fam and model_fam in known_families and model_fam != ADAPTERS[agent].family:
+        raise PipelineError(
+            f"--{role}-model {model!r} (family {model_fam!r}) is incompatible with "
+            f"--{role}-agent {agent!r} (family {ADAPTERS[agent].family!r})"
+        )
+
+
+def _has_reusable_worktree(state: RunState) -> bool:
+    if not state.worktree_path or not state.branch_name or not os.path.isdir(state.worktree_path):
+        return False
+    try:
+        return (
+            get_repo_root(state.worktree_path) == os.path.realpath(state.worktree_path)
+            and get_symbolic_head(state.worktree_path) == f"refs/heads/{state.branch_name}"
+        )
+    except GitError:
+        return False
+
+
 def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config]:
     if args.max_rounds is not None and (args.max_rounds < MIN_RUN_ROUNDS or args.max_rounds > MAX_RUN_ROUNDS):
         raise PipelineError(f"--max-rounds must be between {MIN_RUN_ROUNDS} and {MAX_RUN_ROUNDS}, got {args.max_rounds}")
@@ -326,24 +371,43 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
 
     triage_agent = args.triage_agent or args.reviewer_agent
     triage_cmd = args.triage_cmd if args.triage_agent is not None or args.triage_cmd is not None else args.reviewer_cmd
-    triage_model = args.triage_model if args.triage_model is not None else args.reviewer_model
+    if args.triage_model is not None:
+        triage_model = args.triage_model
+    elif args.triage_agent is None or triage_agent == args.reviewer_agent or triage_agent == "auto":
+        triage_model = args.reviewer_model
+    elif triage_agent in ADAPTERS and args.reviewer_model:
+        rev_fam = extract_model_family(args.reviewer_model)
+        triage_model = args.reviewer_model if rev_fam == ADAPTERS[triage_agent].family else None
+    else:
+        triage_model = None
 
     _validate_agent_cmd_pair("coder", args.coder_agent, args.coder_cmd)
     _validate_agent_cmd_pair("reviewer", args.reviewer_agent, args.reviewer_cmd)
     _validate_agent_cmd_pair("triage", triage_agent, triage_cmd)
-
-    het_err = check_heterogeneity(
-        args.coder_model,
-        args.reviewer_model,
-        allow_same_model=args.allow_same_model,
-    )
-    if het_err:
-        raise PipelineError(het_err)
+    _validate_adapter_model_compat("coder", args.coder_agent, args.coder_model)
+    _validate_adapter_model_compat("reviewer", args.reviewer_agent, args.reviewer_model)
+    _validate_adapter_model_compat("triage", triage_agent, triage_model)
 
     if args.resume:
         state_dir, state = load_state(args.resume)
+        saved_opts = state.run_options
+        effective_allow_same_model = (
+            args.allow_same_model if args.allow_same_model is not None else bool(saved_opts.get("allow_same_model", False))
+        )
+        het_err = check_heterogeneity(
+            args.coder_model,
+            args.reviewer_model,
+            allow_same_model=effective_allow_same_model,
+        )
+        if het_err:
+            raise PipelineError(het_err)
+
         expected_repo = args.repo if args.repo != "." else None
-        validate_resumable_state(state, expected_repo_root=expected_repo, allow_missing_repro=args.skip_repro)
+        effective_skip_repro = bool(args.skip_repro) or bool(saved_opts.get("skip_repro", False))
+        effective_skip_triage = bool(args.skip_triage) or bool(saved_opts.get("skip_triage", False))
+        effective_verify_baseline = bool(args.verify_baseline) or bool(saved_opts.get("verify_baseline", False))
+        effective_repro_cmd = args.repro_cmd if args.repro_cmd is not None else saved_opts.get("repro_cmd")
+        validate_resumable_state(state, expected_repo_root=expected_repo, allow_missing_repro=effective_skip_repro)
         validate_off_repo_dir(state.repo_root, state_dir, "--state-dir")
         worktree_dir = state.worktree_path or (
             validate_off_repo_dir(state.repo_root, args.worktree_dir, "--worktree-dir")
@@ -351,7 +415,55 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             else os.path.join(state_dir, "worktree")
         )
         branch_name = state.branch_name or args.branch or default_branch_name(state.brief.title, state.run_id)
+        if state.phase in ("init", "triaged") and not _has_reusable_worktree(state):
+            branch_name = validate_branch_name(state.repo_root, branch_name)
+            if branch_exists(state.repo_root, branch_name):
+                raise PipelineError(f"Target branch already exists: {branch_name!r}; choose a different --branch")
+            if os.path.lexists(worktree_dir):
+                raise PipelineError(f"Worktree path already exists: {worktree_dir}; choose a different --worktree-dir")
+
+        effective_profile_override = args.profile if args.profile is not None else saved_opts.get("profile")
+        effective_mode = args.mode if args.mode is not None else str(saved_opts.get("mode") or "contributor")
+        effective_test_cmd = args.test_cmd if args.test_cmd is not None else saved_opts.get("test_cmd")
+        effective_issue_policy_arg = args.issue_policy if args.issue_policy is not None else saved_opts.get("issue_policy")
+        effective_confirmed_issue = (
+            args.confirmed_issue if args.confirmed_issue is not None else bool(saved_opts.get("confirmed_issue", False))
+        )
+        effective_allow_repro_edit = (
+            args.allow_repro_edit if args.allow_repro_edit is not None else bool(saved_opts.get("allow_repro_edit", False))
+        )
+        effective_keep_worktree = (
+            args.keep_worktree if args.keep_worktree is not None else bool(saved_opts.get("keep_worktree", True))
+        )
+        effective_cleanup_on_drop = (
+            args.cleanup_on_drop if args.cleanup_on_drop is not None else bool(saved_opts.get("cleanup_on_drop", True))
+        )
+        saved_max_rounds = saved_opts.get("max_rounds")
+        effective_max_rounds_arg = (
+            args.max_rounds
+            if args.max_rounds is not None
+            else (saved_max_rounds if isinstance(saved_max_rounds, int) and not isinstance(saved_max_rounds, bool) else None)
+        )
+        saved_repro_files = saved_opts.get("repro_files")
+        effective_repro_files = (
+            tuple(args.repro_file)
+            if args.repro_file
+            else (
+                tuple(x for x in saved_repro_files if isinstance(x, str))
+                if isinstance(saved_repro_files, list)
+                else ()
+            )
+        )
     else:
+        effective_allow_same_model = bool(args.allow_same_model)
+        het_err = check_heterogeneity(
+            args.coder_model,
+            args.reviewer_model,
+            allow_same_model=effective_allow_same_model,
+        )
+        if het_err:
+            raise PipelineError(het_err)
+
         repo_root = get_repo_root(args.repo)
         base_ref = detect_base_ref(repo_root, args.base)
         base_sha = resolve_commit_sha(repo_root, base_ref)
@@ -366,12 +478,22 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             if args.state_dir
             else default_state_dir(repo_root, run_id)
         )
+        if os.path.exists(os.path.join(state_dir, STATE_FILENAME)):
+            raise PipelineError(
+                f"State directory already contains a checkpoint ({os.path.join(state_dir, STATE_FILENAME)}); "
+                f"use --resume {state_dir} to resume or specify a fresh --state-dir"
+            )
         worktree_dir = (
             validate_off_repo_dir(repo_root, args.worktree_dir, "--worktree-dir")
             if args.worktree_dir
             else os.path.join(state_dir, "worktree")
         )
-        branch_name = args.branch or default_branch_name(brief.title, run_id)
+        branch_name = validate_branch_name(repo_root, args.branch or default_branch_name(brief.title, run_id))
+        if branch_exists(repo_root, branch_name):
+            raise PipelineError(f"Target branch already exists: {branch_name!r}; choose a different --branch")
+        if os.path.lexists(worktree_dir):
+            raise PipelineError(f"Worktree path already exists: {worktree_dir}; choose a different --worktree-dir")
+
         state = RunState(
             run_id=run_id,
             repo_root=repo_root,
@@ -380,22 +502,61 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             brief=brief,
             phase="init",
         )
+        effective_profile_override = args.profile
+        effective_mode = args.mode if args.mode is not None else "contributor"
+        effective_test_cmd = args.test_cmd
+        effective_issue_policy_arg = args.issue_policy
+        effective_confirmed_issue = bool(args.confirmed_issue)
+        effective_allow_repro_edit = bool(args.allow_repro_edit)
+        effective_keep_worktree = True if args.keep_worktree is None else bool(args.keep_worktree)
+        effective_cleanup_on_drop = True if args.cleanup_on_drop is None else bool(args.cleanup_on_drop)
+        effective_max_rounds_arg = args.max_rounds
+        effective_repro_files = tuple(args.repro_file or ())
+        effective_repro_cmd = args.repro_cmd
+        effective_skip_triage = bool(args.skip_triage)
+        effective_skip_repro = bool(args.skip_repro)
+        effective_verify_baseline = bool(args.verify_baseline)
+
+    for raw_rf in effective_repro_files:
+        norm_rf = raw_rf.strip().replace("\\", "/")
+        while norm_rf.startswith("./"):
+            norm_rf = norm_rf[2:]
+        if not norm_rf or norm_rf.startswith("/") or ".." in norm_rf.split("/"):
+            raise PipelineError(f"Invalid --repro-file path (must be repo-relative without '..'): {raw_rf!r}")
 
     cfg = load_config(
         state.repo_root,
         base_ref=state.base_ref,
         config_path=args.config,
-        profile_override=args.profile,
+        profile_override=effective_profile_override,
         no_config=args.no_config,
     )
-    effective_max_rounds = args.max_rounds if args.max_rounds is not None else cfg.run.max_rounds
-    effective_issue_policy = args.issue_policy if args.issue_policy is not None else cfg.run.issue_policy
+    effective_max_rounds = effective_max_rounds_arg if effective_max_rounds_arg is not None else cfg.run.max_rounds
+    effective_issue_policy = effective_issue_policy_arg if effective_issue_policy_arg is not None else cfg.run.issue_policy
+
+    state.run_options = {
+        "test_cmd": effective_test_cmd,
+        "repro_cmd": effective_repro_cmd,
+        "profile": cfg.profile,
+        "mode": effective_mode,
+        "max_rounds": effective_max_rounds,
+        "issue_policy": effective_issue_policy,
+        "confirmed_issue": effective_confirmed_issue,
+        "allow_repro_edit": effective_allow_repro_edit,
+        "allow_same_model": effective_allow_same_model,
+        "keep_worktree": effective_keep_worktree,
+        "cleanup_on_drop": effective_cleanup_on_drop,
+        "skip_triage": effective_skip_triage,
+        "skip_repro": effective_skip_repro,
+        "verify_baseline": effective_verify_baseline,
+        "repro_files": list(effective_repro_files),
+    }
 
     options = RunOptions(
         repo_root=state.repo_root,
         base_ref=state.base_ref,
         profile=cfg.profile,
-        mode=args.mode,
+        mode=effective_mode,
         config_path=args.config,
         no_config=args.no_config,
         coder_agent=args.coder_agent,
@@ -407,29 +568,55 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         triage_agent=triage_agent,
         triage_cmd=triage_cmd,
         triage_model=triage_model,
-        repro_cmd=args.repro_cmd,
-        test_cmd=args.test_cmd,
+        repro_cmd=effective_repro_cmd,
+        test_cmd=effective_test_cmd,
         max_rounds=effective_max_rounds,
         timeout=args.timeout,
         cmd_timeout=args.cmd_timeout,
         state_dir=state_dir,
         worktree_dir=worktree_dir,
         branch_name=branch_name,
-        skip_triage=args.skip_triage,
-        skip_repro=args.skip_repro,
-        allow_same_model=args.allow_same_model,
-        allow_repro_edit=args.allow_repro_edit,
-        keep_worktree=args.keep_worktree,
-        cleanup_on_drop=args.cleanup_on_drop,
-        verify_baseline=args.verify_baseline,
-        confirmed_issue=args.confirmed_issue,
+        skip_triage=effective_skip_triage,
+        skip_repro=effective_skip_repro,
+        allow_same_model=effective_allow_same_model,
+        allow_repro_edit=effective_allow_repro_edit,
+        keep_worktree=effective_keep_worktree,
+        cleanup_on_drop=effective_cleanup_on_drop,
+        verify_baseline=effective_verify_baseline,
+        confirmed_issue=effective_confirmed_issue,
         issue_policy=effective_issue_policy,
+        repro_files=effective_repro_files,
     )
+
+    if not args.dry_run and state.phase != "verified":
+        if not options.skip_triage and state.phase == "init":
+            resolve_agent(
+                options.triage_agent,
+                options.triage_cmd,
+                options.triage_model,
+                options.coder_model,
+                instruction=TRIAGE_GEMINI_INSTRUCTION,
+            )
+        resolve_coding_agent(
+            options.coder_agent,
+            options.coder_cmd,
+            options.coder_model,
+            avoid_model=options.reviewer_model,
+        )
+        resolve_agent(
+            options.reviewer_agent,
+            options.reviewer_cmd,
+            options.reviewer_model,
+            options.coder_model,
+            instruction=GEMINI_INSTRUCTION,
+        )
+
     return state, options, cfg
 
 
-def _run_pipeline_cli(args: argparse.Namespace) -> int:
+def _run_pipeline_cli(args: argparse.Namespace, state_dir_box: list[str]) -> int:
     state, options, cfg = _prepare_run(args)
+    state_dir_box.append(options.state_dir)
     if args.dry_run:
         plan = build_dry_run_plan(state, options, cfg)
         print(json.dumps(plan, indent=2) if args.json else format_run_plan_human(plan))
@@ -449,8 +636,19 @@ def _run_pipeline_cli(args: argparse.Namespace) -> int:
 
 
 def run_pipeline_command(args: argparse.Namespace) -> int:
+    state_dir_box: list[str] = []
     try:
-        return _run_pipeline_cli(args)
+        return _run_pipeline_cli(args, state_dir_box)
+    except KeyboardInterrupt:
+        sdir = state_dir_box[-1] if state_dir_box else None
+        if sdir and os.path.isfile(os.path.join(sdir, STATE_FILENAME)):
+            print(
+                f"Interrupted (SIGINT). Checkpoint saved; resume with: no-slop-pr run --resume {shlex.quote(sdir)}",
+                file=sys.stderr,
+            )
+        else:
+            print("Interrupted (SIGINT).", file=sys.stderr)
+        return 130
     except (ConfigError, GitError, IntakeError, PipelineError, AgentError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2

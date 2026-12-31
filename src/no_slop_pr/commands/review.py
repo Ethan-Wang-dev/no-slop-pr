@@ -49,7 +49,7 @@ VERDICT_TO_RECEIPT = {"SHIP": "SHIP", "FIX_FIRST": "FIX", "DROP": "DROP"}
 MAX_FILE_DIFF_CHARS, MAX_TOTAL_DIFF_CHARS, MAX_PR_BODY_CHARS = 20_000, 80_000, 20_000
 _LIST_FIELDS = ("niche_preconditions", "failure_mode_hits", "evidence_refs")
 _REQUIRED_FIELDS = ("verdict", "reviewer_model", "summary", "caller_reachability", *_LIST_FIELDS, "findings")
-_GITHUB_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}", re.ASCII)
+_GITHUB_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?", re.ASCII)
 _CLASS_ORDER = {"prod": 0, "test": 1, "doc": 2}  # anything else (meta: lockfiles, CI) last, so docs never evict tests
 _DIFF_ARGS = ["diff", "-M", "--no-color", "--no-ext-diff"]
 

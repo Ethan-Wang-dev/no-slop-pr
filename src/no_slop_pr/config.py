@@ -16,16 +16,20 @@ MIN_RUN_ROUNDS = 1
 MAX_RUN_ROUNDS = 5
 DEFAULT_PROTECTED_PATHS: tuple[str, ...] = (
     ".github/workflows/",
+    ".github/actions/",
     ".git/",
     ".githooks/",
     ".husky/",
+    ".pre-commit-config.yaml",
     ".no-slop-pr.yml",
+    ".mcp.json",
     ".claude/",
     ".codex/",
     ".gemini/",
     ".cursor/",
     "AGENTS.md",
     "CLAUDE.md",
+    "GEMINI.md",
 )
 
 
@@ -286,7 +290,8 @@ def parse_minimal_yaml(text: str) -> dict[str, Any]:
                 raise ConfigError(f"Line {line_no}: inconsistent indentation (expected {sec_indent}, got {indent})")
             key, val_raw = _split_kv(stripped, line_no)
             if key not in _SECTION_KEYS[section]:
-                raise ConfigError(f"Line {line_no}: unknown key {key!r} in {section!r}")
+                valid_keys = ", ".join(sorted(f.name for f in fields(_SECTION_TYPES[section])))
+                raise ConfigError(f"Line {line_no}: unknown key {key!r} in {section!r} (valid keys: {valid_keys})")
             if key in data[section]:
                 raise ConfigError(f"Line {line_no}: duplicate key {key!r} in {section!r}")
             if not val_raw:

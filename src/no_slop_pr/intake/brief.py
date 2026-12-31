@@ -14,6 +14,15 @@ from no_slop_pr.models import VALID_TRUST_LEVELS, IntakeError, TaskBrief
 _KNOWN_FRONTMATTER_SCALARS = frozenset(
     {"title", "issue_url", "issue_author", "repro_hint", "repro_cmd", "test_cmd", "trust"}
 )
+_RESERVED_METADATA_KEYS = frozenset(
+    {
+        "maintainer_endorsed",
+        "author_association",
+        "comment_author_associations",
+        "repo_contracts",
+        "sanitization_notes",
+    }
+)
 _HEADING_RE = re.compile(r"^\s*#\s+(.+?)\s*$")
 _KEY_VAL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 
@@ -118,11 +127,20 @@ def _finalize_brief(
         if repro_hint is not None:
             repro_hint, r_notes = sanitize_untrusted_text(repro_hint)
             notes.extend(f"repro_hint: {n}" for n in r_notes)
+        sanitized_constraints: list[str] = []
+        for idx, item in enumerate(constraints, start=1):
+            clean_c, c_notes = sanitize_untrusted_text(item)
+            notes.extend(f"constraint#{idx}: {n}" for n in c_notes)
+            clean_c = clean_c.strip()
+            if clean_c:
+                sanitized_constraints.append(clean_c)
+        constraints = sanitized_constraints
     else:
         title = title.replace("\r\n", "\n").replace("\r", "\n")
         body = body.replace("\r\n", "\n").replace("\r", "\n")
         if repro_hint is not None:
             repro_hint = repro_hint.replace("\r\n", "\n").replace("\r", "\n")
+        constraints = [c.replace("\r\n", "\n").replace("\r", "\n").strip() for c in constraints if c.strip()]
 
     title = title.strip()
     body = body.strip()
@@ -131,7 +149,7 @@ def _finalize_brief(
     if not body:
         raise IntakeError("Brief body must be a non-empty string")
 
-    meta = dict(raw_metadata)
+    meta = {k: v for k, v in raw_metadata.items() if k not in _RESERVED_METADATA_KEYS}
     if notes:
         meta["sanitization_notes"] = notes
     if repo_root is not None:

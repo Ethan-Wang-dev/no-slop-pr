@@ -255,9 +255,10 @@ class AttemptRecord:
     review_verdict: str | None = None
     blocking_reasons: list[str] = field(default_factory=list)
     head_sha: str | None = None
+    coder_summary: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d: dict[str, Any] = {
             "round_num": self.round_num,
             "repro_exit_code": self.repro_exit_code,
             "test_exit_code": self.test_exit_code,
@@ -266,6 +267,9 @@ class AttemptRecord:
             "blocking_reasons": list(self.blocking_reasons),
             "head_sha": self.head_sha,
         }
+        if self.coder_summary is not None:
+            d["coder_summary"] = self.coder_summary
+        return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AttemptRecord:
@@ -282,6 +286,7 @@ class AttemptRecord:
             review_verdict=_opt_str(data, "review_verdict", "AttemptRecord"),
             blocking_reasons=_str_list(data, "blocking_reasons", "AttemptRecord"),
             head_sha=_opt_str(data, "head_sha", "AttemptRecord"),
+            coder_summary=_opt_str(data, "coder_summary", "AttemptRecord"),
         )
 
 
@@ -305,6 +310,8 @@ class RunState:
     review_receipt_path: str | None = None
     pr_draft_path: str | None = None
     stop_reason: str | None = None
+    coder_summary: str | None = None
+    run_options: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.schema_version != 1:
@@ -313,7 +320,7 @@ class RunState:
             raise ValueError(f"RunState.phase must be one of {VALID_RUN_PHASES}, got {self.phase!r}")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d: dict[str, Any] = {
             "schema_version": self.schema_version,
             "run_id": self.run_id,
             "repo_root": self.repo_root,
@@ -332,7 +339,11 @@ class RunState:
             "review_receipt_path": self.review_receipt_path,
             "pr_draft_path": self.pr_draft_path,
             "stop_reason": self.stop_reason,
+            "run_options": dict(self.run_options),
         }
+        if self.coder_summary is not None:
+            d["coder_summary"] = self.coder_summary
+        return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RunState:
@@ -352,6 +363,9 @@ class RunState:
         raw_attempts = data.get("attempts", [])
         if not isinstance(raw_attempts, list):
             raise ValueError("RunState: field 'attempts' must be a list")
+        raw_opts = data.get("run_options", {})
+        if not isinstance(raw_opts, dict):
+            raise ValueError("RunState: field 'run_options' must be an object")
         return cls(
             schema_version=sv,
             run_id=_req_str(data, "run_id", "RunState"),
@@ -371,4 +385,6 @@ class RunState:
             review_receipt_path=_opt_str(data, "review_receipt_path", "RunState"),
             pr_draft_path=_opt_str(data, "pr_draft_path", "RunState"),
             stop_reason=_opt_str(data, "stop_reason", "RunState"),
+            coder_summary=_opt_str(data, "coder_summary", "RunState"),
+            run_options=dict(raw_opts),
         )

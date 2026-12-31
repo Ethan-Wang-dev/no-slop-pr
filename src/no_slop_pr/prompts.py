@@ -229,8 +229,11 @@ PR_DRAFT_TEMPLATE = """\
 ## Quality Gates
 - **`no-slop-pr check` ({profile}):** `{check_verdict}` — prod={prod_files} file(s) (+{prod_added}/-{prod_deleted}, net {prod_net:+d}), test={test_files} file(s) (+{test_added}/-{test_deleted}, net {test_net:+d}), doc={doc_files} file(s)
 - **`no-slop-pr review`:** `{review_verdict}` (author=`{author_model}`, reviewer=`{reviewer_model}`, reachability=`{caller_reachability}`)
-- **Review receipt:** `{review_receipt_path}`
 
+<!-- LOCAL-ONLY WORKSPACE FOOTER (do not paste below this line into GitHub) -->
 ---
-> **Not pushed.** Inspect branch `{branch_name}` in `{worktree_path}` before pushing or opening a PR.
+> **Not pushed.** Local workspace details (omit when pasting PR body to GitHub):
+> - **Branch:** `{branch_name}`
+> - **Worktree:** `{worktree_path}`
+> - **Review receipt:** `{review_receipt_path}`
 """

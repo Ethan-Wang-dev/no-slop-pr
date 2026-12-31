@@ -146,7 +146,16 @@ class TestConfig(unittest.TestCase):
         self.assertEqual((oss.run.issue_policy, oss.run.max_rounds), ("require-endorsement", 2))
         self.assertEqual((dev.run.issue_policy, dev.run.max_rounds), ("trust-issue", 2))
         self.assertIn(".github/workflows/", oss.run.protected_paths)
+        self.assertIn(".github/actions/", oss.run.protected_paths)
         self.assertIn(".no-slop-pr.yml", oss.run.protected_paths)
+        self.assertIn("GEMINI.md", oss.run.protected_paths)
+        self.assertIn(".mcp.json", oss.run.protected_paths)
+        self.assertIn(".pre-commit-config.yaml", oss.run.protected_paths)
+
+        with self.assertRaises(ConfigError) as ctx:
+            build_config(parse_minimal_yaml("run:\n  timeout: 60\n"))
+        for expected_key in ("issue_policy", "max_rounds", "protected_paths"):
+            self.assertIn(expected_key, str(ctx.exception))
 
         yml = (
             "profile: oss-pr\n"

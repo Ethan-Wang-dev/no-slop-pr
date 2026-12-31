@@ -112,13 +112,29 @@ def _resolve_from_registry(
         return "custom", argv
     if cmd:
         raise AgentError("--cmd is only valid with --agent custom")
+    known_families = {a.family for a in registry.values()}
+    model_fam = extract_model_family(model) if model else ""
     if agent != "auto":
-        if not shutil.which(registry[agent].binary):
-            raise AgentError(f"Agent CLI {registry[agent].binary!r} not found on PATH")
-        return agent, registry[agent].argv(model, instruction)
+        adapter = registry[agent]
+        if model_fam and model_fam in known_families and model_fam != adapter.family:
+            raise AgentError(
+                f"Model {model!r} (family {model_fam!r}) is incompatible with agent {agent!r} (family {adapter.family!r})"
+            )
+        if not shutil.which(adapter.binary):
+            raise AgentError(f"Agent CLI {adapter.binary!r} not found on PATH")
+        return agent, adapter.argv(model, instruction)
     found = [a for a in registry.values() if shutil.which(a.binary)]
     if not found:
         raise AgentError(f"No agent CLI found on PATH (tried {', '.join(registry)}); install one or pass --agent custom --cmd '...'")
+    if model_fam and model_fam in known_families:
+        matched = next((a for a in found if a.family == model_fam), None)
+        if matched is None:
+            wanted = next(a for a in registry.values() if a.family == model_fam)
+            raise AgentError(
+                f"Model {model!r} requires agent CLI {wanted.binary!r} (family {model_fam!r}), "
+                f"which was not found on PATH; install {wanted.binary!r} or pass --agent custom --cmd '...'"
+            )
+        return matched.name, matched.argv(model, instruction)
     avoid_fam = extract_model_family(avoid_model) if avoid_model else ""
     chosen = next((a for a in found if a.family != avoid_fam), found[0])
     return chosen.name, chosen.argv(model, instruction)
@@ -180,9 +196,10 @@ def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 0.3) 
             pass
         try:
             proc.wait(timeout=grace_s)
-            return
         except subprocess.TimeoutExpired:
             pass
+        # Always SIGKILL the full process group even if the leader exited during grace_s,
+        # so SIGTERM-ignoring child/grandchild processes are guaranteed killed.
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
@@ -255,12 +272,22 @@ def run_process_captured(
         _terminate_process_group(proc)
         try:
             rest_out, rest_err = proc.communicate(timeout=2.0)
+            final_out = (
+                rest_out
+                if (not partial_out or (rest_out or "").startswith(partial_out))
+                else partial_out + (rest_out or "")
+            )
+            final_err = (
+                rest_err
+                if (not partial_err or (rest_err or "").startswith(partial_err))
+                else partial_err + (rest_err or "")
+            )
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            rest_out, rest_err = "", ""
+            final_out, final_err = partial_out, partial_err
         return AgentExecResult(
             exit_code=-1,
-            stdout=partial_out + (rest_out or ""),
-            stderr=partial_err + (rest_err or ""),
+            stdout=final_out or "",
+            stderr=final_err or "",
             timed_out=True,
             duration_s=round(time.monotonic() - started, 3),
         )

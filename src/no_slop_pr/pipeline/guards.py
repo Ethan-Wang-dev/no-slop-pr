@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import shlex
 from typing import Sequence
 
+from no_slop_pr.checks import classify_file
 from no_slop_pr.config import DEFAULT_PROTECTED_PATHS, VALID_ISSUE_POLICIES
-from no_slop_pr.git_ops import hash_files
-from no_slop_pr.models import TaskBrief
+from no_slop_pr.git_ops import hash_files, is_inside_repo
+from no_slop_pr.models import PipelineError, TaskBrief
 from no_slop_pr.verify import extract_model_family, is_placeholder_model, normalize_model_id
 
 UNTRUSTED_SENSITIVE_PREFIXES: tuple[str, ...] = tuple(p for p in DEFAULT_PROTECTED_PATHS if p.endswith("/"))
@@ -66,7 +68,15 @@ def _matches_protected_pattern(norm_lower: str, pattern: str) -> bool:
     if not pat:
         return False
     if pat.endswith("/"):
-        return norm_lower.startswith(pat) or f"/{pat}" in norm_lower
+        bare = pat.rstrip("/")
+        if not bare:
+            return False
+        return (
+            norm_lower == bare
+            or norm_lower.endswith(f"/{bare}")
+            or norm_lower.startswith(pat)
+            or f"/{pat}" in norm_lower
+        )
     if any(ch in pat for ch in ("*", "?", "[")):
         return fnmatch.fnmatch(norm_lower, pat)
     if "/" not in pat:
@@ -103,6 +113,89 @@ def check_untrusted_sensitive_paths(
         if is_sensitive_untrusted_path(norm, protected_paths=protected_paths):
             violations.append(norm)
     return sorted(set(violations))
+
+
+def normalize_repo_rel_path(worktree_path: str, raw_path: str) -> str:
+    """Validate and normalize a repo-relative path strictly inside `worktree_path`."""
+    norm = _norm_rel(raw_path.strip())
+    if not norm or norm.startswith("/") or ".." in norm.split("/"):
+        raise PipelineError(f"Invalid repo-relative file path: {raw_path!r}")
+    real_wt = os.path.realpath(worktree_path)
+    full = os.path.join(real_wt, norm)
+    real_full = os.path.realpath(full)
+    if not is_inside_repo(real_wt, real_full) or real_full == real_wt:
+        raise PipelineError(f"File path escapes worktree root: {raw_path!r}")
+    return os.path.relpath(real_full, real_wt).replace("\\", "/") if os.path.lexists(full) else norm
+
+
+def _is_lockable_repro_candidate(rel_path: str) -> bool:
+    return classify_file(rel_path) == "test" or "repro" in os.path.basename(rel_path).lower()
+
+
+def _tokenize_shell_command(command: str) -> list[str]:
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return command.split()
+
+
+def extract_repro_file_candidates(
+    repro_cmd: str,
+    worktree_path: str,
+    extra_files: Sequence[str] = (),
+) -> list[str]:
+    """Deterministically extract existing repo files to SHA-256 lock for an explicit `--repro-cmd`."""
+    real_wt = os.path.realpath(worktree_path)
+    locked: set[str] = set()
+
+    for raw in extra_files:
+        rel = normalize_repo_rel_path(real_wt, raw)
+        full = os.path.realpath(os.path.join(real_wt, rel))
+        if not os.path.isfile(full):
+            raise PipelineError(f"--repro-file does not exist in worktree: {raw!r}")
+        locked.add(rel)
+
+    shell_ops = {"&&", "||", ";", "|", "&", ">", ">>", "<", "2>&1", "(", ")"}
+    for tok in _tokenize_shell_command(repro_cmd):
+        if not tok or tok in shell_ops:
+            continue
+        if tok.startswith("-"):
+            if "=" not in tok:
+                continue
+            cand = tok.split("=", 1)[1].strip()
+        else:
+            cand = tok.strip()
+        if not cand:
+            continue
+        cand = cand.split("::", 1)[0].strip()
+        if not cand:
+            continue
+
+        direct_full = cand if os.path.isabs(cand) else os.path.join(real_wt, cand)
+        if os.path.isfile(direct_full):
+            real_direct = os.path.realpath(direct_full)
+            if is_inside_repo(real_wt, real_direct) and real_direct != real_wt:
+                rel = os.path.relpath(real_direct, real_wt).replace("\\", "/")
+                if _is_lockable_repro_candidate(rel):
+                    locked.add(rel)
+            continue
+
+        if "." in cand and "/" not in cand and "\\" not in cand:
+            parts = [p for p in cand.split(".") if p]
+            for k in range(len(parts), 0, -1):
+                rel_guess = "/".join(parts[:k]) + ".py"
+                guess_full = os.path.join(real_wt, rel_guess)
+                if os.path.isfile(guess_full):
+                    real_guess = os.path.realpath(guess_full)
+                    if is_inside_repo(real_wt, real_guess) and real_guess != real_wt:
+                        rel = os.path.relpath(real_guess, real_wt).replace("\\", "/")
+                        if _is_lockable_repro_candidate(rel):
+                            locked.add(rel)
+                    break
+
+    return sorted(locked)
 
 
 def check_repro_tamper(

@@ -70,6 +70,41 @@ def get_current_branch(repo: str) -> str:
     return _git_ok(repo, ["rev-parse", "--abbrev-ref", "HEAD"], "Unable to resolve current branch").strip()
 
 
+def get_symbolic_head(repo: str | os.PathLike[str]) -> str | None:
+    """Return full symbolic ref of HEAD (e.g. 'refs/heads/main') or None if detached."""
+    rc, out, _ = run_git(os.fspath(repo), ["symbolic-ref", "--quiet", "HEAD"])
+    return out.strip() if rc == 0 and out.strip() else None
+
+
+def validate_branch_name(repo: str | os.PathLike[str], branch_name: str) -> str:
+    """Validate that `branch_name` is a legal git branch name, returning the stripped name."""
+    cleaned = branch_name.strip()
+    if not cleaned or cleaned.startswith("-"):
+        raise GitError(f"Invalid branch name: {branch_name!r}")
+    rc_fmt, _, err_fmt = run_git(os.fspath(repo), ["check-ref-format", "--branch", cleaned])
+    if rc_fmt != 0:
+        raise GitError(f"Invalid branch name {branch_name!r}: {err_fmt.strip()}")
+    return cleaned
+
+
+def branch_exists(repo: str | os.PathLike[str], branch_name: str) -> bool:
+    """True when `refs/heads/<branch_name>` already exists in `repo`."""
+    cleaned = branch_name.strip()
+    if not cleaned or cleaned.startswith("-"):
+        return False
+    return run_git(os.fspath(repo), ["show-ref", "--verify", "--quiet", f"refs/heads/{cleaned}"])[0] == 0
+
+
+def file_exists_at_ref(repo: str | os.PathLike[str], ref: str, rel_path: str) -> bool:
+    """True when `rel_path` exists as a tracked object in git `ref`."""
+    norm = rel_path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm or norm.startswith("/") or ".." in norm.split("/"):
+        return False
+    return run_git(os.fspath(repo), ["cat-file", "-e", f"{ref}:{norm}"])[0] == 0
+
+
 def get_dirty_tracked_files(repo: str) -> list[str]:
     out = _git_ok(repo, ["status", "--porcelain", "--untracked-files=no"], "Unable to inspect git status", require_nonempty=False)
     return [line[3:].strip() for line in out.splitlines() if len(line) >= 4]
@@ -241,12 +276,7 @@ def create_worktree(
     real_wt = os.path.realpath(wt_str)
     if is_inside_repo(real_repo, real_wt):
         raise GitError(f"Worktree path must be outside the repository root: {wt_str}")
-    cleaned_branch = branch_name.strip()
-    if not cleaned_branch or cleaned_branch.startswith("-"):
-        raise GitError(f"Invalid branch name: {branch_name!r}")
-    rc_fmt, _, err_fmt = run_git(real_repo, ["check-ref-format", "--branch", cleaned_branch])
-    if rc_fmt != 0:
-        raise GitError(f"Invalid branch name {branch_name!r}: {err_fmt.strip()}")
+    cleaned_branch = validate_branch_name(real_repo, branch_name)
     if os.path.lexists(real_wt):
         raise GitError(f"Worktree path already exists: {wt_str}")
     base_sha = resolve_commit_sha(real_repo, base_ref)
@@ -277,22 +307,68 @@ def remove_worktree(
     _git_ok(real_repo, args, f"Failed to remove git worktree {worktree_path}", require_nonempty=False)
 
 
+_WORKTREE_CACHE_DIR_PARTS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+_WORKTREE_CACHE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _is_cache_artifact_path(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm:
+        return False
+    return bool(set(norm.split("/")) & _WORKTREE_CACHE_DIR_PARTS) or norm.endswith(_WORKTREE_CACHE_SUFFIXES)
+
+
+def _list_untracked_paths(worktree: str) -> list[str]:
+    out_status = _git_ok(
+        worktree,
+        ["status", "--porcelain", "-z", "--untracked-files=all"],
+        "Failed to inspect worktree status",
+        require_nonempty=False,
+    )
+    untracked: list[str] = []
+    tokens = iter(out_status.split("\x00"))
+    for entry in tokens:
+        if len(entry) < 4:
+            continue
+        if "R" in entry[:2] or "C" in entry[:2]:
+            next(tokens, None)
+            continue
+        if entry[:2] == "??":
+            rel = entry[3:].replace("\\", "/")
+            if rel:
+                untracked.append(rel)
+    return untracked
+
+
 def commit_all_in_worktree(
     worktree: str | os.PathLike[str],
     message: str,
     *,
     base_sha: str | None = None,
+    expected_branch: str | None = None,
 ) -> str:
     """Stage all changes in `worktree` and create a clean commit (no AI trailers), returning HEAD SHA."""
     wt = os.fspath(worktree)
     msg = message.strip()
     if not msg:
         raise GitError("Commit message must be non-empty")
+    if expected_branch is not None:
+        sym = get_symbolic_head(wt)
+        expected_ref = f"refs/heads/{expected_branch}"
+        if sym != expected_ref:
+            raise GitError(
+                f"WORKTREE_BRANCH_CHANGED: expected HEAD attached to {expected_ref!r}, found {sym or 'detached HEAD'!r}"
+            )
     if base_sha is not None:
         head_now = get_head_sha(wt)
         if head_now.lower() != base_sha.strip().lower():
             _git_ok(wt, ["reset", "--soft", base_sha.strip()], "Failed to reset worktree branch to base_sha", require_nonempty=False)
+    untracked_cache = [p for p in _list_untracked_paths(wt) if _is_cache_artifact_path(p)]
     _git_ok(wt, ["add", "-A"], "Failed to stage changes in worktree", require_nonempty=False)
+    if untracked_cache:
+        run_git(wt, ["reset", "-q", "HEAD", "--", *[f":(literal){p}" for p in untracked_cache]])
     rc_diff, _, _ = run_git(wt, ["diff", "--cached", "--quiet"])
     if rc_diff == 0:
         raise GitError("No changes to commit in worktree")
@@ -336,34 +412,35 @@ def hash_files(root: str | os.PathLike[str], rel_paths: Sequence[str]) -> dict[s
     return digests
 
 
+def list_committed_changed_paths(
+    worktree: str | os.PathLike[str],
+    base_sha: str,
+    head_ref: str = "HEAD",
+) -> list[str]:
+    """Return sorted POSIX paths changed between `base_sha` and `head_ref` with renames disabled."""
+    wt = os.fspath(worktree)
+    out_diff = _git_ok(
+        wt,
+        ["diff", "--no-renames", "--name-only", "-z", base_sha, head_ref],
+        f"Failed to list committed diff between {base_sha} and {head_ref}",
+        require_nonempty=False,
+    )
+    return sorted({tok.replace("\\", "/") for tok in out_diff.split("\x00") if tok})
+
+
 def list_worktree_changed_paths(worktree: str | os.PathLike[str], base_sha: str) -> list[str]:
     """Return sorted repo-relative POSIX paths modified, added, deleted, or untracked relative to `base_sha`."""
     wt = os.fspath(worktree)
     paths: set[str] = set()
     out_diff = _git_ok(
         wt,
-        ["diff", "--name-only", "-z", base_sha],
+        ["diff", "--no-renames", "--name-only", "-z", base_sha],
         f"Failed to list worktree diff against {base_sha}",
         require_nonempty=False,
     )
     for tok in out_diff.split("\x00"):
         if tok:
             paths.add(tok.replace("\\", "/"))
-    out_status = _git_ok(
-        wt,
-        ["status", "--porcelain", "-z", "--untracked-files=all"],
-        "Failed to inspect worktree status",
-        require_nonempty=False,
-    )
-    tokens = iter(out_status.split("\x00"))
-    for entry in tokens:
-        if len(entry) < 4:
-            continue
-        rel = entry[3:].replace("\\", "/")
-        if rel:
-            paths.add(rel)
-        if "R" in entry[:2] or "C" in entry[:2]:
-            old = next(tokens, None)
-            if old:
-                paths.add(old.replace("\\", "/"))
+    for rel in _list_untracked_paths(wt):
+        paths.add(rel)
     return sorted(paths)

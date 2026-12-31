@@ -70,12 +70,14 @@ def atomic_write_text(path: str, content: str) -> str:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
-    except OSError as exc:
+    except BaseException as exc:
         try:
             os.unlink(tmp_path)
         except OSError:
             pass
-        raise PipelineError(f"Unable to write {path}: {exc}") from exc
+        if isinstance(exc, OSError):
+            raise PipelineError(f"Unable to write {path}: {exc}") from exc
+        raise
     return path
 
 
@@ -106,7 +108,7 @@ def load_state(path: str) -> tuple[str, RunState]:
     try:
         with open(state_file, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise PipelineError(f"Failed to read checkpoint {state_file}: {exc}") from exc
     try:
         state = RunState.from_dict(raw)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from typing import Callable, Sequence
 
 from no_slop_pr import __version__
@@ -105,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--repo", default=".", help="Path inside git repository (default: .)")
     bp.add_argument("--base", default=None, help="Base git ref (default: auto-detect, preferring origin/main)")
     bp.add_argument("--profile", choices=VALID_PROFILES, default=None, help="Built-in gate profile override (default: config or oss-pr)")
-    bp.add_argument("--mode", choices=TRIAGE_MODES, default="contributor", help="Triage audience mode (default: contributor)")
+    bp.add_argument("--mode", choices=TRIAGE_MODES, default=None, help="Triage audience mode (default: contributor)")
     bp.add_argument("--config", default=None, help="Explicit path to .no-slop-pr.yml")
     bp.add_argument("--no-config", action="store_true", help="Ignore base-branch .no-slop-pr.yml")
     bp.add_argument("--coder-agent", choices=AGENT_CHOICES, default="auto", help="Coding agent CLI adapter (claude, codex, gemini, custom, or auto)")
@@ -114,11 +115,12 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--reviewer-agent", choices=AGENT_CHOICES, default="auto", help="Reviewer agent CLI adapter (claude, codex, gemini, custom, or auto)")
     bp.add_argument("--reviewer-cmd", default=None, help="Command for --reviewer-agent custom (shlex-split, supports {prompt_file})")
     bp.add_argument("--reviewer-model", default=None, help="Model id for the independent reviewer (must differ from --coder-model unless --allow-same-model)")
-    bp.add_argument("--triage-agent", choices=AGENT_CHOICES, default=None, help="Triage agent CLI adapter (defaults to --reviewer-agent)")
+    bp.add_argument("--triage-agent", choices=AGENT_CHOICES, default=None, help="Triage agent CLI adapter (defaults to --reviewer-agent; needs read-only local repo access, whereas --reviewer-agent can be diff-only/tool-less)")
     bp.add_argument("--triage-cmd", default=None, help="Command for --triage-agent custom (defaults to --reviewer-cmd)")
     bp.add_argument("--triage-model", default=None, help="Model id for triage (defaults to --reviewer-model)")
-    bp.add_argument("--allow-same-model", action="store_true", help="Allow identical coder/reviewer model ids for local debugging only")
+    bp.add_argument("--allow-same-model", action="store_true", default=None, help="Allow identical coder/reviewer model ids for local debugging only")
     bp.add_argument("--repro-cmd", default=None, help="Explicit reproduction command (must fail on base before fix)")
+    bp.add_argument("--repro-file", action="append", default=[], help="Repo-relative reproduction file to SHA-256 lock alongside --repro-cmd (repeatable)")
     bp.add_argument("--test-cmd", default=None, help="Regression test command run after fix (must pass)")
     bp.add_argument("--max-rounds", type=int, default=None, help=f"Maximum bounded fix/review rounds ({MIN_RUN_ROUNDS}..{MAX_RUN_ROUNDS}; default: config or 2)")
     bp.add_argument("--timeout", type=int, default=360, help="Per-agent step timeout in seconds (default: 360)")
@@ -129,12 +131,12 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--skip-triage", action="store_true", help="Skip pre-code triage for already-triaged tasks")
     bp.add_argument("--skip-repro", action="store_true", help="Skip repro-first Red phase (not recommended unless workflow has no runnable repro)")
     bp.add_argument("--dry-run", action="store_true", help="Validate inputs and print blueprint plan without creating a worktree or running agents")
-    bp.add_argument("--allow-repro-edit", action="store_true", help="Allow Fix step to modify locked reproduction test files")
+    bp.add_argument("--allow-repro-edit", action="store_true", default=None, help="Allow Fix step to modify locked reproduction test files")
     bp.add_argument("--issue-policy", choices=VALID_ISSUE_POLICIES, default=None, help="How linked issues lift COLD_PATH_PRECONDITIONS (require-endorsement, always-strict, trust-issue)")
-    bp.add_argument("--confirmed-issue", action="store_true", help="One-off override vouching for a linked issue to lift COLD_PATH_PRECONDITIONS")
+    bp.add_argument("--confirmed-issue", action="store_true", default=None, help="One-off override vouching for a linked issue to lift COLD_PATH_PRECONDITIONS")
     bp.add_argument("--verify-baseline", action="store_true", help="Run --test-cmd before Repro/Fix to assert a clean baseline")
-    bp.add_argument("--keep-worktree", action=argparse.BooleanOptionalAction, default=True, help="Keep isolated worktree on completion/escalation (default: true)")
-    bp.add_argument("--cleanup-on-drop", action=argparse.BooleanOptionalAction, default=True, help="Clean up worktree if triage returns DROP (default: true)")
+    bp.add_argument("--keep-worktree", action=argparse.BooleanOptionalAction, default=None, help="Keep isolated worktree on completion/escalation (default: true)")
+    bp.add_argument("--cleanup-on-drop", action=argparse.BooleanOptionalAction, default=None, help="Clean up worktree if triage returns DROP (default: true)")
     bp.add_argument("--json", action="store_true", help="Emit JSON output")
     return parser
 
@@ -144,4 +146,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
-    return _DISPATCH[args.command](args)
+    try:
+        return _DISPATCH[args.command](args)
+    except KeyboardInterrupt:
+        print("Interrupted (SIGINT).", file=sys.stderr)
+        return 130

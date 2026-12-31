@@ -1,4 +1,4 @@
-# Example configuration for no-slop-pr (v0.1.1 schema)
+# Example configuration for no-slop-pr (v0.4.0 schema)
 # Loaded from `<base>:.no-slop-pr.yml` so PR diffs cannot weaken their own rules.
 # Supported YAML subset: flat keys, 2-level sections, inline/block lists, scalars, `#` comments.
 profile: oss-pr # oss-pr | internal-dev
@@ -25,3 +25,24 @@ verify:
   require_distinct_reviewer_model: true
   max_receipt_age_hours: 6
   max_niche_preconditions_without_issue: 1
+
+# Optional settings for `no-slop-pr run` Blueprint Bug-to-PR closed-loop pipeline
+run:
+  issue_policy: require-endorsement # require-endorsement | always-strict | trust-issue (internal-dev default: trust-issue)
+  max_rounds: 2 # bounded fix/review retry cap (1..5)
+  protected_paths: # paths blocked from modification when running on untrusted issues
+    - .github/workflows/
+    - .github/actions/
+    - .git/
+    - .githooks/
+    - .husky/
+    - .pre-commit-config.yaml
+    - .no-slop-pr.yml
+    - .mcp.json
+    - .claude/
+    - .codex/
+    - .gemini/
+    - .cursor/
+    - AGENTS.md
+    - CLAUDE.md
+    - GEMINI.md

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "no-slop-pr"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zero-dependency CLI and Agent Skill toolkit for triaging, fixing, checking, and reviewing zero-slop pull requests"
 readme = "README.md"
 license = { file = "LICENSE" }

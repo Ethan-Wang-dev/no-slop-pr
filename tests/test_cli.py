@@ -22,8 +22,11 @@ from no_slop_pr.verify import REQUIRED_RECEIPT_FIELDS
 
 EXPECTED_SKILL_FILES = (
     "SKILL.md",
+    "references/author-antipatterns.md",
     "references/bug-discovery-and-triage.md",
+    "references/external-issue-playbook.md",
     "references/minimal-fix-and-tests.md",
+    "references/review-and-pr-rubric.md",
 )
 
 
@@ -80,7 +83,7 @@ class TestCLI(unittest.TestCase):
             self.assertFalse(os.path.exists(target_outside))
 
     def test_init_skill_and_agent_safe_install(self) -> None:
-        self.assertEqual(__version__, "0.3.0")
+        self.assertEqual(__version__, "0.4.0")
         loaded_pairs = load_bundled_skill_files()
         loaded = dict(loaded_pairs)
         self.assertEqual([rel for rel, _ in loaded_pairs], sorted(EXPECTED_SKILL_FILES))

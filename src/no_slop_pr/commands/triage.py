@@ -30,6 +30,7 @@ COMPLEXITY_TIERS = ("L1", "L2", "L3")
 MAX_IDEA_CHARS = 20_000
 MAX_GUIDE_FILE_CHARS = 3_000
 MAX_TOTAL_GUIDE_CHARS = 8_000
+MAX_TRIAGE_HYDRATED_BYTES = 8_000
 
 _GUIDE_CANDIDATES: tuple[tuple[str, ...], ...] = (
     ("CONTRIBUTING.md", ".github/CONTRIBUTING.md"),
@@ -105,12 +106,22 @@ def gather_repo_guidance(repo_root: str) -> list[tuple[str, str]]:
     return snippets
 
 
+def _bound_utf8(text: str, max_bytes: int) -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    marker = f"\n[hydrated context truncated at {max_bytes} bytes]"
+    budget = max(0, max_bytes - len(marker.encode("utf-8")))
+    return raw[:budget].decode("utf-8", errors="ignore").rstrip() + marker
+
+
 def build_triage_prompt(
     repo_root: str,
     idea: str,
     *,
     mode: str = "contributor",
     issue_url: str | None = None,
+    hydrated_context: str | None = None,
 ) -> str:
     if mode not in TRIAGE_MODES:
         raise TriageError(f"Invalid --mode {mode!r}; expected one of: {', '.join(TRIAGE_MODES)}")
@@ -121,6 +132,10 @@ def build_triage_prompt(
         guide_block = "\n\n".join(f"--- {rel} ---\n{body}" for rel, body in guidance)
     else:
         guide_block = "(none found)"
+    hydrated_section = ""
+    if hydrated_context and hydrated_context.strip():
+        bounded = _bound_utf8(hydrated_context.strip(), MAX_TRIAGE_HYDRATED_BYTES)
+        hydrated_section = f"\n\n--- pre-hydrated repository context (deterministic, zero-LLM) ---\n{bounded}"
     return (
         f"{TRIAGE_PROMPT}\n{MODE_FRAMING[mode]}\n\n"
         f"=== BEGIN CANDIDATE ===\n"
@@ -129,7 +144,7 @@ def build_triage_prompt(
         f"head_sha: {head_sha[:12]}\n"
         f"linked_issue: {issue_url or '(none provided)'}\n\n"
         f"--- repository guidance ---\n{guide_block}\n\n"
-        f"--- candidate bug idea ---\n{idea}\n"
+        f"--- candidate bug idea ---\n{idea}{hydrated_section}\n"
         f"=== END CANDIDATE ===\n"
     )
 

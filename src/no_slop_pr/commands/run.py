@@ -6,12 +6,20 @@ import argparse
 from dataclasses import replace
 import hashlib
 import json
+import math
 import os
 import shlex
 import sys
 from typing import Any
 
-from no_slop_pr.agent_runner import ADAPTERS, AGENT_CHOICES, TRUST_NOTE, resolve_agent, resolve_coding_agent, run_readonly_agent
+from no_slop_pr.agent_runner import (
+    ADAPTERS,
+    AGENT_CHOICES,
+    TRUST_NOTE,
+    resolve_agent,
+    resolve_coding_agent,
+    run_readonly_agent_captured,
+)
 from no_slop_pr.commands.review import (
     ReviewError,
     build_prompt as build_review_prompt,
@@ -45,14 +53,17 @@ from no_slop_pr.pipeline import (
     RunOptions,
     StageRunners,
     TriageStageResult,
+    UsageLedger,
     atomic_write_text,
     check_heterogeneity,
     default_branch_name,
     default_state_dir,
+    effective_resume_phase,
     format_brief_for_prompt,
     generate_run_id,
     is_issue_endorsed,
     load_state,
+    parse_usage_from_output,
     run_pipeline,
     sanitize_json_value,
     validate_off_repo_dir,
@@ -155,6 +166,9 @@ def build_dry_run_plan(state: RunState, options: RunOptions, cfg: Config) -> dic
         "repro_cmd": effective_repro,
         "test_cmd": effective_test,
         "setup_cmd": options.setup_cmd or None,
+        "hydrate_max_bytes": options.hydrate_max_bytes,
+        "max_tokens": options.max_tokens,
+        "max_cost_usd": options.max_cost_usd,
         "max_rounds": options.max_rounds,
         "timeout": options.timeout,
         "cmd_timeout": options.cmd_timeout,
@@ -162,7 +176,7 @@ def build_dry_run_plan(state: RunState, options: RunOptions, cfg: Config) -> dic
         "skip_repro": options.skip_repro,
         "sanitization_notes": list(state.brief.raw_metadata.get("sanitization_notes", [])),
         "phases": _planned_phases(
-            state.phase,
+            effective_resume_phase(state),
             skip_triage=options.skip_triage,
             skip_repro=options.skip_repro,
             has_repro_cmd=bool(effective_repro),
@@ -193,7 +207,13 @@ def _run_triage_stage(
         issue_policy=effective_policy,
         confirmed_issue=options.confirmed_issue,
     )
-    prompt = build_triage_prompt(repo_root, idea, mode=options.mode, issue_url=endorsed_issue_url)
+    prompt = build_triage_prompt(
+        repo_root,
+        idea,
+        mode=options.mode,
+        issue_url=endorsed_issue_url,
+        hydrated_context=options.hydrated_context or None,
+    )
     adapter, argv = resolve_agent(
         options.triage_agent,
         options.triage_cmd,
@@ -201,8 +221,17 @@ def _run_triage_stage(
         options.coder_model,
         instruction=TRIAGE_GEMINI_INSTRUCTION,
     )
-    output = run_readonly_agent(adapter, argv, prompt, repo_root, options.timeout, operation="triage")
-    triage = parse_triage_output(output)
+    exec_res = run_readonly_agent_captured(adapter, argv, prompt, repo_root, options.timeout, operation="triage")
+    triage = parse_triage_output(exec_res.stdout)
+    stage_usage = parse_usage_from_output(
+        exec_res.stdout,
+        exec_res.stderr,
+        prompt_chars=len(prompt),
+        stage="triage",
+        round_num=0,
+        model=triage.get("reviewer_model") or options.triage_model or adapter,
+        duration_s=exec_res.duration_s,
+    )
     passed, findings = evaluate_triage_policy(triage, cfg, issue_url=endorsed_issue_url)
     errors = [f for f in findings if f.severity == "error"]
     warnings = [f for f in findings if f.severity == "warning"]
@@ -231,6 +260,7 @@ def _run_triage_stage(
         receipt_path=receipt_path,
         summary=summary,
         payload=payload,
+        usage=stage_usage,
     )
 
 
@@ -275,6 +305,7 @@ def _run_review_stage(
         head_sha,
         pr_body=pr_body,
         issue_url=endorsed_issue_url,
+        handoff_json=options.handoff_json or None,
     )
     adapter, argv = resolve_agent(
         options.reviewer_agent,
@@ -283,8 +314,17 @@ def _run_review_stage(
         options.coder_model,
         instruction=GEMINI_INSTRUCTION,
     )
-    output = run_readonly_agent(adapter, argv, prompt, worktree_path, options.timeout, operation="review")
-    review = parse_review_output(output)
+    exec_res = run_readonly_agent_captured(adapter, argv, prompt, worktree_path, options.timeout, operation="review")
+    review = parse_review_output(exec_res.stdout)
+    stage_usage = parse_usage_from_output(
+        exec_res.stdout,
+        exec_res.stderr,
+        prompt_chars=len(prompt),
+        stage="review",
+        round_num=round_num,
+        model=review.get("reviewer_model") or options.reviewer_model or adapter,
+        duration_s=exec_res.duration_s,
+    )
 
     safe_author: str | None = None
     if endorsed_issue_url and brief.issue_author:
@@ -338,6 +378,7 @@ def _run_review_stage(
         findings=list(review["findings"]),
         verify_errors=verify_errors,
         payload=payload,
+        usage=stage_usage,
     )
 
 
@@ -398,6 +439,16 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         raise PipelineError("--timeout must be a positive number of seconds")
     if args.cmd_timeout <= 0:
         raise PipelineError("--cmd-timeout must be a positive number of seconds")
+    if args.no_hydrate and args.hydrate_max_bytes is not None:
+        raise PipelineError("Cannot combine --no-hydrate and --hydrate-max-bytes")
+    if args.hydrate_max_bytes is not None and args.hydrate_max_bytes < 0:
+        raise PipelineError("--hydrate-max-bytes must be a non-negative integer")
+    if args.max_tokens is not None and args.max_tokens <= 0:
+        raise PipelineError("--max-tokens must be a positive integer")
+    if args.max_cost_usd is not None and (
+        math.isnan(args.max_cost_usd) or math.isinf(args.max_cost_usd) or args.max_cost_usd <= 0
+    ):
+        raise PipelineError("--max-cost-usd must be a positive number")
     if args.config is not None and args.no_config:
         raise PipelineError("Cannot combine --config and --no-config")
 
@@ -500,8 +551,9 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             if args.worktree_dir
             else os.path.join(state_dir, "worktree")
         )
+        resume_phase = effective_resume_phase(state)
         branch_name = state.branch_name or args.branch or default_branch_name(state.brief.title, state.run_id)
-        if state.phase in ("init", "triaged") and not _has_reusable_worktree(state):
+        if resume_phase in ("init", "triaged") and not _has_reusable_worktree(state):
             branch_name = validate_branch_name(state.repo_root, branch_name)
             if branch_exists(state.repo_root, branch_name):
                 raise PipelineError(f"Target branch already exists: {branch_name!r}; choose a different --branch")
@@ -574,6 +626,27 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             args.max_rounds
             if args.max_rounds is not None
             else (saved_max_rounds if isinstance(saved_max_rounds, int) and not isinstance(saved_max_rounds, bool) else None)
+        )
+        saved_hydrate = saved_opts.get("hydrate_max_bytes")
+        if args.no_hydrate:
+            effective_hydrate_arg: int | None = 0
+        elif args.hydrate_max_bytes is not None:
+            effective_hydrate_arg = args.hydrate_max_bytes
+        elif isinstance(saved_hydrate, int) and not isinstance(saved_hydrate, bool):
+            effective_hydrate_arg = saved_hydrate
+        else:
+            effective_hydrate_arg = None
+        saved_max_tokens = saved_opts.get("max_tokens")
+        effective_max_tokens_arg: int | None = (
+            args.max_tokens
+            if args.max_tokens is not None
+            else (saved_max_tokens if isinstance(saved_max_tokens, int) and not isinstance(saved_max_tokens, bool) else None)
+        )
+        saved_max_cost = saved_opts.get("max_cost_usd")
+        effective_max_cost_arg: float | None = (
+            args.max_cost_usd
+            if args.max_cost_usd is not None
+            else (float(saved_max_cost) if isinstance(saved_max_cost, (int, float)) and not isinstance(saved_max_cost, bool) else None)
         )
         saved_repro_files = saved_opts.get("repro_files")
         effective_repro_files = (
@@ -680,6 +753,9 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         effective_keep_worktree = True if args.keep_worktree is None else bool(args.keep_worktree)
         effective_cleanup_on_drop = True if args.cleanup_on_drop is None else bool(args.cleanup_on_drop)
         effective_max_rounds_arg = args.max_rounds
+        effective_hydrate_arg = 0 if args.no_hydrate else args.hydrate_max_bytes
+        effective_max_tokens_arg = args.max_tokens
+        effective_max_cost_arg = args.max_cost_usd
         effective_repro_files = tuple(args.repro_file or ())
         effective_repro_cmd = args.repro_cmd
         effective_skip_triage = bool(args.skip_triage)
@@ -705,6 +781,15 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
     effective_setup_cmd = (
         effective_setup_cmd_arg if effective_setup_cmd_arg is not None else cfg.run.setup_cmd.strip()
     )
+    effective_hydrate_max_bytes = (
+        effective_hydrate_arg if effective_hydrate_arg is not None else cfg.run.hydrate_max_bytes
+    )
+    effective_max_tokens = (
+        effective_max_tokens_arg if effective_max_tokens_arg is not None else cfg.run.max_tokens
+    )
+    effective_max_cost_usd = (
+        effective_max_cost_arg if effective_max_cost_arg is not None else cfg.run.max_cost_usd
+    )
 
     state.run_options = {
         "config_path": effective_config_path,
@@ -722,6 +807,9 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         "test_cmd": effective_test_cmd,
         "repro_cmd": effective_repro_cmd,
         "setup_cmd": effective_setup_cmd,
+        "hydrate_max_bytes": effective_hydrate_max_bytes,
+        "max_tokens": effective_max_tokens,
+        "max_cost_usd": effective_max_cost_usd,
         "profile": cfg.profile,
         "mode": effective_mode,
         "max_rounds": effective_max_rounds,
@@ -774,10 +862,14 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         issue_policy=effective_issue_policy,
         repro_files=effective_repro_files,
         setup_cmd=effective_setup_cmd,
+        hydrate_max_bytes=effective_hydrate_max_bytes,
+        max_tokens=effective_max_tokens,
+        max_cost_usd=effective_max_cost_usd,
     )
 
-    if not args.dry_run and state.phase != "verified":
-        if not options.skip_triage and state.phase == "init":
+    active_phase = effective_resume_phase(state)
+    if not args.dry_run and active_phase != "verified":
+        if not options.skip_triage and active_phase == "init":
             resolve_agent(
                 options.triage_agent,
                 options.triage_cmd,
@@ -816,6 +908,7 @@ def _run_pipeline_cli(args: argparse.Namespace, state_dir_box: list[str]) -> int
             "passed": result.exit_code == 0,
             "state_dir": result.state_dir,
             "state": result.state.to_dict(),
+            "usage_summary": UsageLedger(result.state.usage_ledger).summary_dict(),
         }
         print(json.dumps(payload, indent=2))
     else:

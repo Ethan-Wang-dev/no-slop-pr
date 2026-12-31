@@ -32,7 +32,7 @@ from no_slop_pr.git_ops import (
     run_git,
 )
 from no_slop_pr.intake import wrap_untrusted_block
-from no_slop_pr.models import AgentError, AttemptRecord, CheckResult, PipelineError, RunState, TaskBrief
+from no_slop_pr.models import AgentError, AttemptRecord, CheckResult, PipelineError, RunState, StageUsage, TaskBrief
 from no_slop_pr.pipeline.guards import (
     check_heterogeneity,
     check_repro_tamper,
@@ -42,7 +42,18 @@ from no_slop_pr.pipeline.guards import (
     is_issue_endorsed,
     normalize_repo_rel_path,
 )
-from no_slop_pr.pipeline.state import LOGS_DIRNAME, atomic_write_text, sanitize_utf8_text, save_state
+from no_slop_pr.pipeline.handoff import StageHandoff, compose_cache_stable_prompt, save_handoff
+from no_slop_pr.pipeline.hydrate import DEFAULT_HYDRATE_MAX_BYTES, HydrationResult, hydrate_context
+from no_slop_pr.pipeline.state import (
+    HYDRATED_CONTEXT_FILENAME,
+    LOGS_DIRNAME,
+    atomic_write_text,
+    effective_resume_phase,
+    is_budget_exceeded_stop,
+    sanitize_utf8_text,
+    save_state,
+)
+from no_slop_pr.pipeline.usage import UsageLedger, parse_usage_from_output, render_usage_table_markdown
 from no_slop_pr.prompts import FIX_PROMPT, PR_DRAFT_TEMPLATE, REPRO_PROMPT
 from no_slop_pr.verify import verify_receipt
 
@@ -95,6 +106,11 @@ class RunOptions:
     issue_policy: str | None = None
     repro_files: tuple[str, ...] = ()
     setup_cmd: str | None = None
+    hydrate_max_bytes: int = DEFAULT_HYDRATE_MAX_BYTES
+    max_tokens: int | None = None
+    max_cost_usd: float | None = None
+    hydrated_context: str = ""
+    handoff_json: str = ""
 
 
 @dataclass(frozen=True)
@@ -104,6 +120,7 @@ class TriageStageResult:
     receipt_path: str
     summary: str
     payload: dict[str, Any]
+    usage: StageUsage | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +134,7 @@ class ReviewStageResult:
     findings: list[dict[str, str]]
     verify_errors: list[str]
     payload: dict[str, Any]
+    usage: StageUsage | None = None
 
 
 TriageFn = Callable[[str, TaskBrief, Config, RunOptions, str], TriageStageResult]
@@ -239,13 +257,25 @@ def _build_repro_prompt(
     *,
     issue_policy: str = "require-endorsement",
     confirmed_issue: bool = False,
+    handoff_json: str = "",
+    hydrated_context: str = "",
 ) -> str:
-    return (
-        f"{REPRO_PROMPT}\n"
+    sections = [
         f"Repository base_ref: {state.base_ref} ({state.base_sha[:12]})\n"
-        f"Source: {brief.source} | Trust: {brief.trust}\n\n"
-        f"{format_brief_for_prompt(brief, issue_policy=issue_policy, confirmed_issue=confirmed_issue)}\n"
-    )
+        f"Source: {brief.source} | Trust: {brief.trust}",
+        format_brief_for_prompt(brief, issue_policy=issue_policy, confirmed_issue=confirmed_issue),
+    ]
+    if handoff_json.strip():
+        sections.append(
+            f"=== STAGE HANDOFF (JSON) ===\n{handoff_json.strip()}\n=== END STAGE HANDOFF ==="
+        )
+    if hydrated_context.strip():
+        sections.append(
+            f"=== PRE-HYDRATED REPOSITORY CONTEXT (deterministic, zero-LLM) ===\n"
+            f"{hydrated_context.strip()}\n"
+            f"=== END PRE-HYDRATED REPOSITORY CONTEXT ==="
+        )
+    return compose_cache_stable_prompt(REPRO_PROMPT, "\n\n".join(sections) + "\n")
 
 
 def _build_fix_prompt(
@@ -259,15 +289,10 @@ def _build_fix_prompt(
     allow_repro_edit: bool,
     issue_policy: str = "require-endorsement",
     confirmed_issue: bool = False,
+    handoff_json: str = "",
+    hydrated_context: str = "",
 ) -> str:
     locked_list = "\n".join(f"- {p}" for p in sorted(state.repro_files)) or "(none)"
-    retry_block = ""
-    if round_num > 1 and prev_reasons:
-        retry_block = (
-            "\n=== PREVIOUS ROUND BLOCKING REASONS (fix every item) ===\n"
-            + "\n".join(f"- {r}" for r in prev_reasons)
-            + "\n=== END PREVIOUS ROUND BLOCKING REASONS ===\n"
-        )
     test_line = f"Regression test command: {effective_test_cmd}\n" if effective_test_cmd else ""
     if allow_repro_edit:
         edit_note = "editing locked repro files is explicitly allowed"
@@ -281,9 +306,9 @@ def _build_fix_prompt(
             else ""
         )
     repro_line = state.repro_command or "(skipped via --skip-repro)"
-    return (
-        f"{FIX_PROMPT}\n"
-        f"Round: {round_num} of {max_rounds}\n"
+
+    # Place run-invariant context before round-varying tail so prefix caches reuse across rounds.
+    invariant_header = (
         f"Base commit: {state.base_ref} ({state.base_sha[:12]})\n"
         f"Locked reproduction command: {repro_line}\n"
         f"Observed Red exit code: {state.repro_red_exit_code}\n"
@@ -291,9 +316,30 @@ def _build_fix_prompt(
         f"Locked reproduction files ({edit_note}):\n{locked_list}\n"
         f"{locked_extra}"
         f"{test_line}"
-        f"{retry_block}\n"
-        f"{format_brief_for_prompt(brief, issue_policy=issue_policy, confirmed_issue=confirmed_issue)}\n"
-    )
+    ).rstrip()
+    sections = [
+        invariant_header,
+        format_brief_for_prompt(brief, issue_policy=issue_policy, confirmed_issue=confirmed_issue),
+    ]
+    if hydrated_context.strip():
+        sections.append(
+            f"=== PRE-HYDRATED REPOSITORY CONTEXT (deterministic, zero-LLM) ===\n"
+            f"{hydrated_context.strip()}\n"
+            f"=== END PRE-HYDRATED REPOSITORY CONTEXT ==="
+        )
+    if handoff_json.strip():
+        sections.append(
+            f"=== STAGE HANDOFF (JSON) ===\n{handoff_json.strip()}\n=== END STAGE HANDOFF ==="
+        )
+    round_lines = [f"Round: {round_num} of {max_rounds}"]
+    if round_num > 1 and prev_reasons:
+        round_lines.append(
+            "=== PREVIOUS ROUND BLOCKING REASONS (fix every item) ===\n"
+            + "\n".join(f"- {r}" for r in prev_reasons)
+            + "\n=== END PREVIOUS ROUND BLOCKING REASONS ==="
+        )
+    sections.append("\n".join(round_lines))
+    return compose_cache_stable_prompt(FIX_PROMPT, "\n\n".join(sections) + "\n")
 
 
 def _parse_repro_agent_json(stdout: str) -> dict[str, Any]:
@@ -549,37 +595,42 @@ def render_pr_draft(
         regression_line = ""
     m = check_result.metrics
     red_tail = _relativize_worktree_paths(state.repro_red_output_tail or "(no output)", state.worktree_path)
-    return sanitize_utf8_text(
-        PR_DRAFT_TEMPLATE.format(
-            title=state.brief.title,
-            issue_line=issue_line,
-            coder_summary=coder_summary,
-            diff_stat=diff_stat,
-            repro_command=state.repro_command or "(skipped via --skip-repro)",
-            repro_red_exit_code=state.repro_red_exit_code if state.repro_red_exit_code is not None else "n/a",
-            repro_red_output_tail=red_tail,
-            repro_green_exit_code=last_attempt.repro_exit_code if last_attempt.repro_exit_code is not None else "n/a",
-            regression_line=regression_line,
-            profile=check_result.profile,
-            check_verdict="PASS" if check_result.passed else "FAIL",
-            prod_files=len(m.prod_files),
-            prod_added=m.prod_added,
-            prod_deleted=m.prod_deleted,
-            prod_net=m.prod_net,
-            test_files=len(m.test_files),
-            test_added=m.test_added,
-            test_deleted=m.test_deleted,
-            test_net=m.test_net,
-            doc_files=len(m.doc_files),
-            review_verdict=review_result.verdict,
-            author_model=options.coder_model or "unspecified",
-            reviewer_model=review_result.reviewer_model,
-            caller_reachability=review_result.caller_reachability,
-            review_receipt_path=review_result.receipt_path,
-            branch_name=state.branch_name or "(detached)",
-            worktree_path=state.worktree_path or "(none)",
-        )
+    rendered = PR_DRAFT_TEMPLATE.format(
+        title=state.brief.title,
+        issue_line=issue_line,
+        coder_summary=coder_summary,
+        diff_stat=diff_stat,
+        repro_command=state.repro_command or "(skipped via --skip-repro)",
+        repro_red_exit_code=state.repro_red_exit_code if state.repro_red_exit_code is not None else "n/a",
+        repro_red_output_tail=red_tail,
+        repro_green_exit_code=last_attempt.repro_exit_code if last_attempt.repro_exit_code is not None else "n/a",
+        regression_line=regression_line,
+        profile=check_result.profile,
+        check_verdict="PASS" if check_result.passed else "FAIL",
+        prod_files=len(m.prod_files),
+        prod_added=m.prod_added,
+        prod_deleted=m.prod_deleted,
+        prod_net=m.prod_net,
+        test_files=len(m.test_files),
+        test_added=m.test_added,
+        test_deleted=m.test_deleted,
+        test_net=m.test_net,
+        doc_files=len(m.doc_files),
+        review_verdict=review_result.verdict,
+        author_model=options.coder_model or "unspecified",
+        reviewer_model=review_result.reviewer_model,
+        caller_reachability=review_result.caller_reachability,
+        review_receipt_path=review_result.receipt_path,
+        branch_name=state.branch_name or "(detached)",
+        worktree_path=state.worktree_path or "(none)",
     )
+    if state.usage_ledger:
+        rendered = (
+            f"{rendered.rstrip()}\n\n"
+            f"### Local Token & Cost Usage (not for GitHub PR body)\n\n"
+            f"{render_usage_table_markdown(state.usage_ledger)}\n"
+        )
+    return sanitize_utf8_text(rendered)
 
 
 def _write_escalation_summary(state: RunState, state_dir: str, *, keep_worktree: bool = True) -> str:
@@ -601,6 +652,8 @@ def _write_escalation_summary(state: RunState, state_dir: str, *, keep_worktree:
         )
         for reason in att.blocking_reasons:
             lines.append(f"  - {reason}")
+    if state.usage_ledger:
+        lines.extend(["", "## Token & Cost Usage", "", render_usage_table_markdown(state.usage_ledger)])
     footer = (
         "The isolated worktree and branch were preserved for manual inspection."
         if keep_worktree
@@ -608,6 +661,84 @@ def _write_escalation_summary(state: RunState, state_dir: str, *, keep_worktree:
     )
     lines.extend(["", footer])
     return atomic_write_text(os.path.join(state_dir, "escalation-summary.md"), sanitize_utf8_text("\n".join(lines) + "\n"))
+
+
+def _budget_reason(state: RunState, options: RunOptions, *, before_stage: bool) -> str | None:
+    if options.max_tokens is None and options.max_cost_usd is None:
+        return None
+    return UsageLedger(state.usage_ledger).check_budget(
+        max_tokens=options.max_tokens,
+        max_cost_usd=options.max_cost_usd,
+        before_stage=before_stage,
+    )
+
+
+def _escalate_budget(
+    state: RunState,
+    state_dir: str,
+    reason: str,
+    *,
+    resume_phase: str,
+) -> PipelineRunResult:
+    """Pause cleanly on BUDGET_EXCEEDED while preserving worktree & checkpoint for `--resume`."""
+    state.last_completed_phase = resume_phase
+    state.phase = "escalated"
+    state.stop_reason = reason
+    _write_escalation_summary(state, state_dir, keep_worktree=bool(state.worktree_path))
+    save_state(state_dir, state)
+    return PipelineRunResult(state=state, state_dir=state_dir, exit_code=1)
+
+
+def _prepare_hydration(state: RunState, state_dir: str, options: RunOptions) -> str:
+    """Run (or reload on resume) deterministic zero-token pre-hydration and persist stats/context."""
+    if options.hydrate_max_bytes <= 0:
+        state.hydration_stats = HydrationResult("", [], [], [], 0, False).to_stats_dict()
+        return ""
+    hydrated_path = os.path.join(state_dir, HYDRATED_CONTEXT_FILENAME)
+    if os.path.isfile(hydrated_path) and isinstance(state.hydration_stats, dict):
+        try:
+            with open(hydrated_path, "r", encoding="utf-8", errors="replace") as fh:
+                existing = fh.read()
+            if len(existing.encode("utf-8")) <= options.hydrate_max_bytes:
+                return existing
+        except OSError:
+            pass
+    root = state.worktree_path if (state.worktree_path and os.path.isdir(state.worktree_path)) else state.repo_root
+    res = hydrate_context(root, state.brief, max_bytes=options.hydrate_max_bytes)
+    state.hydration_stats = res.to_stats_dict()
+    atomic_write_text(hydrated_path, sanitize_utf8_text(res.context_block))
+    return res.context_block
+
+
+def _hydrated_files_list(state: RunState) -> list[str]:
+    if isinstance(state.hydration_stats, dict):
+        files = state.hydration_stats.get("files_included")
+        if isinstance(files, list):
+            return [str(x) for x in files if isinstance(x, str)]
+    return []
+
+
+def _load_triage_facts(state: RunState) -> tuple[list[str], str]:
+    triage_path = (state.triage_receipt_path or "").strip()
+    if not triage_path or not os.path.isfile(triage_path):
+        return [], ""
+    try:
+        with open(triage_path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        triage_obj = raw.get("triage") if isinstance(raw, dict) else None
+        if not isinstance(triage_obj, dict):
+            return [], ""
+        facts: list[str] = []
+        plan = triage_obj.get("minimal_fix_plan")
+        if isinstance(plan, str) and plan.strip():
+            facts.append(f"plan: {plan.strip()}")
+        refs = triage_obj.get("evidence_refs")
+        if isinstance(refs, list):
+            facts.extend(str(r) for r in refs[:4] if isinstance(r, str) and r.strip())
+        summary = str(triage_obj.get("summary") or "").strip()
+        return facts, summary
+    except (OSError, ValueError):
+        return [], ""
 
 
 def _maybe_cleanup_worktree(state: RunState, state_dir: str, options: RunOptions) -> None:
@@ -691,14 +822,27 @@ def run_pipeline(
     effective_issue_policy = options.issue_policy or cfg.run.issue_policy
     protected_paths = cfg.run.protected_paths
     strip_env = state.brief.trust == "untrusted"
-    rank = _PHASE_RANK.get(state.phase)
+
+    resuming_from_budget = is_budget_exceeded_stop(state)
+    resume_phase = effective_resume_phase(state)
+    rank = _PHASE_RANK.get(resume_phase)
     if rank is None:
         raise PipelineError(f"Cannot execute pipeline from phase {state.phase!r}")
 
-    if state.stop_reason == "INTERRUPTED":
+    if resuming_from_budget:
+        if b_reason := _budget_reason(state, options, before_stage=(resume_phase != "verified")):
+            return _escalate_budget(state, state_dir, b_reason, resume_phase=resume_phase)
+        state.phase = resume_phase
+        state.stop_reason = None
+        save_state(state_dir, state)
+    elif state.stop_reason == "INTERRUPTED":
         state.stop_reason = None
 
     try:
+        hydrated_context = ""
+        if rank < 5:
+            hydrated_context = _prepare_hydration(state, state_dir, options)
+
         if rank == 0:
             save_state(state_dir, state)
 
@@ -706,12 +850,18 @@ def run_pipeline(
         if rank < 1:
             if options.skip_triage:
                 state.phase = "triaged"
+                state.last_completed_phase = "triaged"
                 save_state(state_dir, state)
             else:
+                if b_reason := _budget_reason(state, options, before_stage=True):
+                    return _escalate_budget(state, state_dir, b_reason, resume_phase="init")
+                triage_options = replace(options, hydrated_context=hydrated_context)
                 try:
-                    triage_res = runners.triage_fn(state.repo_root, state.brief, cfg, options, state_dir)
+                    triage_res = runners.triage_fn(state.repo_root, state.brief, cfg, triage_options, state_dir)
                 except (AgentError, GitError) as exc:
                     return _fail_run(state, state_dir, f"TRIAGE_ERROR: {exc}")
+                if triage_res.usage is not None:
+                    state.usage_ledger.append(triage_res.usage)
                 state.triage_receipt_path = triage_res.receipt_path
                 if not triage_res.passed:
                     state.phase = "dropped"
@@ -725,8 +875,25 @@ def run_pipeline(
                 triage_tier = triage_obj.get("complexity_tier") if isinstance(triage_obj, dict) else None
                 if isinstance(triage_tier, str) and triage_tier in VALID_TIERS:
                     state.run_options["complexity_tier"] = triage_tier
+                triage_facts, triage_summary = _load_triage_facts(state)
+                save_handoff(
+                    state_dir,
+                    "triage-to-repro",
+                    StageHandoff(
+                        from_stage="triage",
+                        to_stage="repro",
+                        round_num=0,
+                        target_files=_hydrated_files_list(state),
+                        confirmed_facts=triage_facts,
+                        invariants=["Leave production code untouched during reproduction", "Zero flaky sleeps"],
+                        summary=triage_summary or triage_res.summary,
+                    ),
+                )
                 state.phase = "triaged"
+                state.last_completed_phase = "triaged"
                 save_state(state_dir, state)
+                if b_reason := _budget_reason(state, options, before_stage=False):
+                    return _escalate_budget(state, state_dir, b_reason, resume_phase="triaged")
 
         # Phase 2: Isolate in an off-repo git worktree on a dedicated feature branch
         if rank < 2:
@@ -790,6 +957,7 @@ def run_pipeline(
                 if base_res.exit_code != 0:
                     return _fail_run(state, state_dir, f"BASELINE_TESTS_FAILED (exit {base_res.exit_code})")
             state.phase = "isolated"
+            state.last_completed_phase = "isolated"
             save_state(state_dir, state)
 
         worktree = state.worktree_path
@@ -805,6 +973,7 @@ def run_pipeline(
                 state.repro_red_exit_code = None
                 state.repro_red_output_tail = "(repro skipped via --skip-repro)"
                 state.phase = "reproduced"
+                state.last_completed_phase = "reproduced"
                 save_state(state_dir, state)
             elif explicit_repro:
                 repro_info = inspect_repro_command(explicit_repro, worktree, options.repro_files)
@@ -886,8 +1055,25 @@ def run_pipeline(
                 state.repro_red_exit_code = cmd_res.exit_code
                 state.repro_red_output_tail = _relativize_worktree_paths(_tail_exec(cmd_res), worktree)
                 state.phase = "reproduced"
+                state.last_completed_phase = "reproduced"
                 save_state(state_dir, state)
             else:
+                if b_reason := _budget_reason(state, options, before_stage=True):
+                    return _escalate_budget(state, state_dir, b_reason, resume_phase="isolated")
+                triage_facts, triage_summary = _load_triage_facts(state)
+                _, triage_to_repro_json = save_handoff(
+                    state_dir,
+                    "triage-to-repro",
+                    StageHandoff(
+                        from_stage="triage",
+                        to_stage="repro",
+                        round_num=0,
+                        target_files=_hydrated_files_list(state),
+                        confirmed_facts=triage_facts,
+                        invariants=["Leave production code untouched during reproduction", "Zero flaky sleeps"],
+                        summary=triage_summary or state.brief.title,
+                    ),
+                )
                 try:
                     coder_adapter, coder_argv = resolve_coding_agent(
                         options.coder_agent,
@@ -900,10 +1086,23 @@ def run_pipeline(
                         state,
                         issue_policy=effective_issue_policy,
                         confirmed_issue=options.confirmed_issue,
+                        handoff_json=triage_to_repro_json,
+                        hydrated_context=hydrated_context,
                     )
                     agent_res = run_coding_agent(coder_adapter, coder_argv, repro_prompt, worktree, options.timeout)
                 except AgentError as exc:
                     return _fail_run(state, state_dir, f"REPRO_AGENT_ERROR: {exc}")
+                state.usage_ledger.append(
+                    parse_usage_from_output(
+                        agent_res.stdout,
+                        agent_res.stderr,
+                        prompt_chars=len(repro_prompt),
+                        stage="repro",
+                        round_num=0,
+                        model=options.coder_model or coder_adapter,
+                        duration_s=agent_res.duration_s,
+                    )
+                )
                 _write_log(state_dir, "repro-agent.log", header=f"repro-agent ({coder_adapter})", res=agent_res)
                 if agent_res.timed_out:
                     return _fail_run(state, state_dir, f"REPRO_AGENT_TIMED_OUT ({options.timeout}s)")
@@ -1003,7 +1202,10 @@ def run_pipeline(
                 state.repro_red_exit_code = cmd_res.exit_code
                 state.repro_red_output_tail = _relativize_worktree_paths(_tail_exec(cmd_res), worktree)
                 state.phase = "reproduced"
+                state.last_completed_phase = "reproduced"
                 save_state(state_dir, state)
+                if b_reason := _budget_reason(state, options, before_stage=False):
+                    return _escalate_budget(state, state_dir, b_reason, resume_phase="reproduced")
 
         # Phase 5 resume fast-path: `verified` checkpoint -> re-verify HEAD, clean worktree, check, and receipt before finalizing
         if rank == 5:
@@ -1083,10 +1285,65 @@ def run_pipeline(
             return _escalate_run(state, state_dir, options)
 
         for round_num in range(start_round, options.max_rounds + 1):
+            pre_fix_resume = "reproduced" if not state.attempts else "fixing"
+            if b_reason := _budget_reason(state, options, before_stage=True):
+                return _escalate_budget(state, state_dir, b_reason, resume_phase=pre_fix_resume)
+
             state.phase = "fixing"
             save_state(state_dir, state)
 
             prev_reasons = list(state.attempts[-1].blocking_reasons) if state.attempts else []
+            triage_facts, _ = _load_triage_facts(state)
+            fix_invariants = [
+                "Keep fix minimal at the infection origin",
+                (
+                    "Editing locked repro files is explicitly allowed"
+                    if options.allow_repro_edit
+                    else "Do not modify or delete locked repro files"
+                ),
+            ]
+            if round_num == 1:
+                _, to_fix_handoff_json = save_handoff(
+                    state_dir,
+                    "repro-to-fix",
+                    StageHandoff(
+                        from_stage="repro",
+                        to_stage="fix",
+                        round_num=1,
+                        target_files=_hydrated_files_list(state),
+                        locked_repro_files=sorted(state.repro_files),
+                        repro_cmd=state.repro_command or "",
+                        repro_red_exit=state.repro_red_exit_code,
+                        confirmed_facts=[
+                            *(
+                                [f"Red repro verified (exit {state.repro_red_exit_code})"]
+                                if state.repro_red_exit_code is not None
+                                else []
+                            ),
+                            *triage_facts[:3],
+                        ],
+                        invariants=fix_invariants,
+                        summary=(state.repro_red_output_tail or state.brief.title)[:240],
+                    ),
+                )
+            else:
+                _, to_fix_handoff_json = save_handoff(
+                    state_dir,
+                    f"review-round-{round_num - 1}-to-fix",
+                    StageHandoff(
+                        from_stage="review",
+                        to_stage="fix",
+                        round_num=round_num,
+                        target_files=_hydrated_files_list(state),
+                        locked_repro_files=sorted(state.repro_files),
+                        repro_cmd=state.repro_command or "",
+                        repro_red_exit=state.repro_red_exit_code,
+                        blocking_reasons=prev_reasons,
+                        invariants=fix_invariants,
+                        summary=f"Round {round_num - 1} blocked ({len(prev_reasons)} reason(s)); address every item.",
+                    ),
+                )
+
             fix_prompt = _build_fix_prompt(
                 state.brief,
                 state,
@@ -1097,6 +1354,8 @@ def run_pipeline(
                 allow_repro_edit=options.allow_repro_edit,
                 issue_policy=effective_issue_policy,
                 confirmed_issue=options.confirmed_issue,
+                handoff_json=to_fix_handoff_json,
+                hydrated_context=hydrated_context,
             )
 
             attempt = AttemptRecord(round_num=round_num)
@@ -1110,7 +1369,20 @@ def run_pipeline(
                 fix_res = None
 
             if fix_res is not None:
+                state.usage_ledger.append(
+                    parse_usage_from_output(
+                        fix_res.stdout,
+                        fix_res.stderr,
+                        prompt_chars=len(fix_prompt),
+                        stage="fix",
+                        round_num=round_num,
+                        model=options.coder_model or coder_adapter,
+                        duration_s=fix_res.duration_s,
+                    )
+                )
                 _write_log(state_dir, f"fix-round-{round_num}.log", header=f"fix round {round_num} ({coder_adapter})", res=fix_res)
+                if b_reason := _budget_reason(state, options, before_stage=False):
+                    return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
                 if fix_res.timed_out:
                     blocking.append(f"FIX_AGENT_TIMED_OUT: coding agent timed out after {options.timeout}s")
                 elif fix_res.exit_code != 0:
@@ -1209,6 +1481,7 @@ def run_pipeline(
 
             # 4e. Clean Round Commit + Committed-Tree Guard + Deterministic Mechanical Gate (`no-slop-pr check`)
             check_res: CheckResult | None = None
+            committed_paths: list[str] = []
             if not blocking:
                 commit_msg = _sanitize_commit_subject(state.brief.title)
                 try:
@@ -1253,7 +1526,45 @@ def run_pipeline(
             # 4f. Cross-Model Blind Review (`no-slop-pr review` + `verify`)
             review_res: ReviewStageResult | None = None
             if not blocking:
-                review_options = replace(options, repro_files=tuple(sorted(state.repro_files)))
+                if b_reason := _budget_reason(state, options, before_stage=True):
+                    return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
+                _, fix_to_review_json = save_handoff(
+                    state_dir,
+                    f"fix-round-{round_num}-to-review",
+                    StageHandoff(
+                        from_stage="fix",
+                        to_stage="review",
+                        round_num=round_num,
+                        target_files=committed_paths or _hydrated_files_list(state),
+                        locked_repro_files=sorted(state.repro_files),
+                        repro_cmd=state.repro_command or "",
+                        repro_red_exit=state.repro_red_exit_code,
+                        confirmed_facts=[
+                            *(
+                                [f"Repro transitioned Red({state.repro_red_exit_code}) -> Green({attempt.repro_exit_code})"]
+                                if attempt.repro_exit_code is not None
+                                else []
+                            ),
+                            *(
+                                [f"Regression test exit={attempt.test_exit_code}"]
+                                if attempt.test_exit_code is not None
+                                else []
+                            ),
+                            f"Objective check={attempt.check_verdict or 'PASS'}",
+                        ],
+                        invariants=[
+                            "Locked repro files verified unchanged"
+                            if not options.allow_repro_edit and state.repro_files
+                            else "Clean single commit on isolated worktree"
+                        ],
+                        summary=attempt.coder_summary or state.brief.title,
+                    ),
+                )
+                review_options = replace(
+                    options,
+                    repro_files=tuple(sorted(state.repro_files)),
+                    handoff_json=fix_to_review_json,
+                )
                 try:
                     review_res = runners.review_fn(
                         worktree, state.base_sha, "HEAD", state.brief, cfg, review_options, state_dir, round_num
@@ -1261,6 +1572,8 @@ def run_pipeline(
                 except (AgentError, GitError) as exc:
                     blocking.append(f"REVIEW_ERROR: {exc}")
                 else:
+                    if review_res.usage is not None:
+                        state.usage_ledger.append(review_res.usage)
                     attempt.review_verdict = review_res.verdict
                     state.review_receipt_path = review_res.receipt_path
                     if not review_res.passed:
@@ -1281,7 +1594,10 @@ def run_pipeline(
                 overall_summary = _compose_overall_coder_summary(state.attempts, state.brief.title)
                 state.coder_summary = overall_summary
                 state.phase = "verified"
+                state.last_completed_phase = "verified"
                 save_state(state_dir, state)
+                if b_reason := _budget_reason(state, options, before_stage=False):
+                    return _escalate_budget(state, state_dir, b_reason, resume_phase="verified")
                 return _finalize_completed_run(
                     state,
                     state_dir,
@@ -1293,7 +1609,10 @@ def run_pipeline(
                     last_attempt=attempt,
                 )
 
+            state.last_completed_phase = "fixing"
             save_state(state_dir, state)
+            if b_reason := _budget_reason(state, options, before_stage=False):
+                return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
             if round_num == options.max_rounds:
                 return _escalate_run(state, state_dir, options)
 

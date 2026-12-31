@@ -37,6 +37,7 @@ from no_slop_pr.git_ops import (
     run_git,
 )
 from no_slop_pr.models import AgentError
+from no_slop_pr.pipeline.handoff import compose_cache_stable_prompt
 from no_slop_pr.prompts import GEMINI_INSTRUCTION, REVIEW_PROMPT
 from no_slop_pr.verify import REACHABILITY_VALUES, is_placeholder_model, verify_receipt
 
@@ -117,18 +118,34 @@ def _diff_section(repo_root: str, base_ref: str, head_sha: str) -> tuple[list[st
     return files, diff
 
 
-def build_prompt(repo_root: str, base_ref: str, head_label: str, head_sha: str, *, pr_body: str | None = None, issue_url: str | None = None) -> str:
+def build_prompt(
+    repo_root: str,
+    base_ref: str,
+    head_label: str,
+    head_sha: str,
+    *,
+    pr_body: str | None = None,
+    issue_url: str | None = None,
+    handoff_json: str | None = None,
+) -> str:
     files, diff = _diff_section(repo_root, base_ref, head_sha)
     if not files:
         raise ReviewError(f"No changes between {base_ref} and {head_label}; nothing to review")
     commits = [f"--- commit {sha[:12]} ---\n{msg or '(empty message)'}" for sha, msg in get_commit_messages(repo_root, base_ref, head_sha)]
-    return (
-        f"{REVIEW_PROMPT}\n=== BEGIN CHANGE ===\nbase_ref: {base_ref}\nhead_ref: {head_label} ({head_sha})\n"
+    handoff_block = (
+        f"\n\n--- stage handoff (JSON) ---\n{handoff_json.strip()}"
+        if handoff_json and handoff_json.strip()
+        else ""
+    )
+    dynamic_tail = (
+        f"=== BEGIN CHANGE ===\nbase_ref: {base_ref}\nhead_ref: {head_label} ({head_sha})\n"
         f"linked_issue: {issue_url or '(none provided)'}\nchanged_files:\n" + "\n".join(files)
         + "\n\ncommit_messages (full):\n" + ("\n".join(commits) or "(none)")
         + "\n\n--- PR description ---\n" + ((pr_body or "").strip() or "(none provided)")
+        + handoff_block
         + f"\n\n--- unified diff ({base_ref}...{head_sha}) ---\n{diff}\n=== END CHANGE ===\n"
     )
+    return compose_cache_stable_prompt(REVIEW_PROMPT, dynamic_tail)
 
 
 def parse_agent_output(text: str) -> dict[str, Any]:

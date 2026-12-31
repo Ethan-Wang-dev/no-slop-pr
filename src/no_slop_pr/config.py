@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
+import math
 import os
 import re
 from typing import Any, Iterator
@@ -76,6 +77,9 @@ class RunPolicy:
     max_rounds: int = 2
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS
     setup_cmd: str = ""
+    hydrate_max_bytes: int = 25000
+    max_tokens: int | None = None
+    max_cost_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -370,8 +374,10 @@ def _coerce_field(name: str, type_str: str, val: Any) -> Any:
         if isinstance(val, bool) or not isinstance(val, int) or val < 0:
             raise ConfigError(f"Config key {name!r} must be a non-negative integer, got {val!r}")
         return val
-    if type_str == "float":
-        if isinstance(val, bool) or not isinstance(val, (int, float)) or val <= 0:
+    if type_str in ("float | None", "float"):
+        if type_str == "float | None" and val is None:
+            return None
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or math.isnan(val) or math.isinf(val) or val <= 0:
             raise ConfigError(f"Config key {name!r} must be a positive number, got {val!r}")
         return float(val)
     if type_str == "tuple[str, ...]":
@@ -423,6 +429,8 @@ def build_config(raw: dict[str, Any], profile_override: str | None = None, sourc
         )
     if any(not p.strip() for p in run_policy.protected_paths):
         raise ConfigError("run.protected_paths cannot contain empty entries")
+    if run_policy.max_tokens is not None and run_policy.max_tokens < 1:
+        raise ConfigError(f"Config key 'run.max_tokens' must be a positive integer or null, got {run_policy.max_tokens!r}")
 
     return Config(
         profile=selected,

@@ -57,6 +57,9 @@ class TestConfig(unittest.TestCase):
             rendered = render_config_yaml(prof)
             self.assertIn("\nrun:\n", rendered)
             self.assertIn('  setup_cmd: ""\n', rendered)
+            self.assertIn("  hydrate_max_bytes: 25000\n", rendered)
+            self.assertIn("  max_tokens: null\n", rendered)
+            self.assertIn("  max_cost_usd: null\n", rendered)
             self.assertIn("  protected_paths:\n", rendered)
             self.assertIn("  ignore_paths: []\n", rendered)
             cfg = build_config(parse_minimal_yaml(rendered))
@@ -160,7 +163,15 @@ class TestConfig(unittest.TestCase):
 
         with self.assertRaises(ConfigError) as ctx:
             build_config(parse_minimal_yaml("run:\n  timeout: 60\n"))
-        for expected_key in ("issue_policy", "max_rounds", "protected_paths", "setup_cmd"):
+        for expected_key in (
+            "issue_policy",
+            "max_rounds",
+            "protected_paths",
+            "setup_cmd",
+            "hydrate_max_bytes",
+            "max_tokens",
+            "max_cost_usd",
+        ):
             self.assertIn(expected_key, str(ctx.exception))
 
         yml = (
@@ -169,6 +180,9 @@ class TestConfig(unittest.TestCase):
             "  issue_policy: always-strict\n"
             "  max_rounds: 4\n"
             "  setup_cmd: \"pip install -e .\"\n"
+            "  hydrate_max_bytes: 12000\n"
+            "  max_tokens: 50000\n"
+            "  max_cost_usd: 0.75\n"
             "  protected_paths:\n"
             "    - .github/workflows/\n"
             "    - deploy/**\n"
@@ -178,7 +192,15 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.run.issue_policy, "always-strict")
         self.assertEqual(cfg.run.max_rounds, 4)
         self.assertEqual(cfg.run.setup_cmd, "pip install -e .")
+        self.assertEqual(cfg.run.hydrate_max_bytes, 12000)
+        self.assertEqual(cfg.run.max_tokens, 50000)
+        self.assertAlmostEqual(cfg.run.max_cost_usd or 0.0, 0.75)
         self.assertEqual(cfg.run.protected_paths, (".github/workflows/", "deploy/**", "Makefile"))
+
+        zero_hydrate = build_config(parse_minimal_yaml("run:\n  hydrate_max_bytes: 0\n  max_tokens: null\n  max_cost_usd: null\n"))
+        self.assertEqual(zero_hydrate.run.hydrate_max_bytes, 0)
+        self.assertIsNone(zero_hydrate.run.max_tokens)
+        self.assertIsNone(zero_hydrate.run.max_cost_usd)
 
         empty_setup = build_config(parse_minimal_yaml('run:\n  setup_cmd: ""\n'))
         self.assertEqual(empty_setup.run.setup_cmd, "")
@@ -192,6 +214,13 @@ class TestConfig(unittest.TestCase):
             "run:\n  protected_paths: ['']\n",
             "run:\n  setup_cmd: true\n",
             "run:\n  setup_cmd: 123\n",
+            "run:\n  hydrate_max_bytes: -1\n",
+            "run:\n  hydrate_max_bytes: true\n",
+            "run:\n  max_tokens: 0\n",
+            "run:\n  max_tokens: -10\n",
+            "run:\n  max_cost_usd: 0\n",
+            "run:\n  max_cost_usd: -0.5\n",
+            "run:\n  max_cost_usd: true\n",
         ):
             with self.subTest(bad=bad):
                 with self.assertRaises(ConfigError):

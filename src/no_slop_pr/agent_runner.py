@@ -370,7 +370,7 @@ def run_coding_agent(
     return run_process_captured(argv, cwd=worktree_path, timeout=timeout, stdin_text=prompt)
 
 
-def run_agent(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+def _run_agent_captured(argv: list[str], prompt: str, cwd: str, timeout: int) -> AgentExecResult:
     res = run_process_captured(argv, cwd=cwd, timeout=timeout, stdin_text=prompt)
     if res.timed_out:
         raise AgentError(f"Agent CLI {argv[0]!r} timed out after {timeout}s")
@@ -378,10 +378,14 @@ def run_agent(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
         err_tail, out_tail = _tail(res.stderr), _tail(res.stdout)  # some CLIs (e.g. "Not logged in") report errors on stdout
         parts = [*([f"stderr: {err_tail}"] if err_tail else []), *([f"stdout: {out_tail}"] if out_tail and len(err_tail) < 200 else [])]
         raise AgentError(f"Agent CLI {argv[0]!r} exited with code {res.exit_code}: {' | '.join(parts) or '(no output)'}")
-    return res.stdout
+    return res
 
 
-def run_agent_with_prompt_file(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+def run_agent(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+    return _run_agent_captured(argv, prompt, cwd, timeout).stdout
+
+
+def _run_agent_with_prompt_file_captured(argv: list[str], prompt: str, cwd: str, timeout: int) -> AgentExecResult:
     """Replace `{prompt_file}` in argv tokens with a 0600 temp file holding the prompt (stdin is empty); always deleted."""
     require_tmp_outside(cwd, f"set TMPDIR to a directory outside the repo to use {PROMPT_FILE_TOKEN}")
     try:
@@ -391,12 +395,38 @@ def run_agent_with_prompt_file(argv: list[str], prompt: str, cwd: str, timeout: 
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(prompt)
-        return run_agent([tok.replace(PROMPT_FILE_TOKEN, path) for tok in argv], "", cwd, timeout)
+        return _run_agent_captured([tok.replace(PROMPT_FILE_TOKEN, path) for tok in argv], "", cwd, timeout)
     finally:
         try:
             os.unlink(path)
         except OSError:
             pass
+
+
+def run_agent_with_prompt_file(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+    """Replace `{prompt_file}` in argv tokens with a 0600 temp file holding the prompt (stdin is empty); always deleted."""
+    return _run_agent_with_prompt_file_captured(argv, prompt, cwd, timeout).stdout
+
+
+def run_readonly_agent_captured(
+    adapter: str,
+    argv: list[str],
+    prompt: str,
+    repo_root: str,
+    timeout: int,
+    *,
+    operation: str = "run",
+) -> AgentExecResult:
+    """Execute an agent CLI read-only returning full stdout/stderr/duration, aborting on worktree mutation."""
+    before = worktree_snapshot(repo_root)
+    if adapter == "custom" and any(PROMPT_FILE_TOKEN in tok for tok in argv):
+        res = _run_agent_with_prompt_file_captured(argv, prompt, repo_root, timeout)
+    else:
+        res = _run_agent_captured(argv, prompt, repo_root, timeout)
+    after = worktree_snapshot(repo_root)
+    if changed := diff_worktree_snapshots(before, after):
+        raise AgentError(f"Agent modified or created files during a read-only {operation}: {', '.join(changed[:4])}")
+    return res
 
 
 def run_readonly_agent(
@@ -409,33 +439,60 @@ def run_readonly_agent(
     operation: str = "run",
 ) -> str:
     """Execute an agent CLI read-only, aborting if tracked/untracked worktree state changes."""
-    before = worktree_snapshot(repo_root)
-    if adapter == "custom" and any(PROMPT_FILE_TOKEN in tok for tok in argv):
-        output = run_agent_with_prompt_file(argv, prompt, repo_root, timeout)
-    else:
-        output = run_agent(argv, prompt, repo_root, timeout)
-    after = worktree_snapshot(repo_root)
-    if changed := diff_worktree_snapshots(before, after):
-        raise AgentError(f"Agent modified or created files during a read-only {operation}: {', '.join(changed[:4])}")
-    return output
+    return run_readonly_agent_captured(adapter, argv, prompt, repo_root, timeout, operation=operation).stdout
 
 
-def extract_json_objects(text: str) -> list[Any]:
-    """Extract parsed JSON candidates from whole stdout, ```json blocks (last first), or first '{' .. last '}'."""
-    raw = text.strip()
-    if not raw:
-        raise AgentError("Agent returned empty output; expected a JSON object")
+def _extract_raw_json_candidates(raw: str) -> tuple[list[Any], str]:
     fences = _FENCE_RE.findall(raw)
     start, end = raw.find("{"), raw.rfind("}")
-    parsed, last_err = [], ""
+    parsed: list[Any] = []
+    last_err = ""
     for cand in [raw, *reversed(fences), *([raw[start:end + 1]] if 0 <= start < end else [])]:
         try:
             parsed.append(json.loads(cand))
         except json.JSONDecodeError as exc:
             last_err = str(exc)
+    if not parsed and "\n" in raw:
+        for line in reversed(raw.splitlines()):
+            s = line.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    parsed.append(json.loads(s))
+                except json.JSONDecodeError as exc:
+                    last_err = str(exc)
+    return parsed, last_err
+
+
+def _unwrap_envelope_texts(obj: Any) -> list[str]:
+    if not isinstance(obj, dict):
+        return []
+    texts: list[str] = []
+    for key in ("result", "response"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            texts.append(val.strip())
+    item = obj.get("item")
+    if isinstance(item, dict):
+        txt = item.get("text")
+        if isinstance(txt, str) and txt.strip():
+            texts.append(txt.strip())
+    return texts
+
+
+def extract_json_objects(text: str) -> list[Any]:
+    """Extract parsed JSON candidates from whole stdout, ```json blocks (last first), JSONL, or CLI envelopes."""
+    raw = text.strip()
+    if not raw:
+        raise AgentError("Agent returned empty output; expected a JSON object")
+    parsed, last_err = _extract_raw_json_candidates(raw)
     if not parsed:
         raise AgentError(f"Agent output is not valid JSON ({last_err}); output starts with {raw[:120]!r}")
-    return parsed
+    expanded = list(parsed)
+    for obj in parsed:
+        for inner in _unwrap_envelope_texts(obj):
+            nested, _ = _extract_raw_json_candidates(inner)
+            expanded.extend(nested)
+    return expanded
 
 
 def select_json_object(text: str, required_fields: Sequence[str]) -> dict[str, Any]:

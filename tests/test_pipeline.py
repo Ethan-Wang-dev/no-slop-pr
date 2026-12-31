@@ -640,9 +640,9 @@ sys.stdout.write(json.dumps({"summary": "Fixed parse(None) on resume.", "files_c
     def test_11_timeout_kills_spawned_child_process_group_and_coding_adapters(self) -> None:
         # Verify built-in coding adapter flag generation
         for name, expected in (
-            ("claude", ["claude", "-p", "--no-session-persistence", "--permission-mode", "acceptEdits", "--model", "m1"]),
-            ("codex", ["codex", "exec", "--full-auto", "-m", "m1", "-"]),
-            ("gemini", ["gemini", "-p", "", "--approval-mode", "auto_edit", "-m", "m1"]),
+            ("claude", ["claude", "-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "acceptEdits", "--model", "m1"]),
+            ("codex", ["codex", "exec", "--json", "--full-auto", "-m", "m1", "-"]),
+            ("gemini", ["gemini", "--output-format", "json", "-p", "", "--approval-mode", "auto_edit", "-m", "m1"]),
         ):
             _write_exec(os.path.join(self.agents.path, name), "pass\n")
             adapter, argv = resolve_coding_agent(name, None, "m1")
@@ -2552,7 +2552,7 @@ sys.stdout.write(json.dumps({"summary": "Focused L2 multi-site fix.", "files_cha
         rev_l1, _ = self._make_dual_reviewer_stub("rev-l1", triage_overrides={"complexity_tier": "L1"})
         sdir_l1 = self._state_dir("s-l1-fail")
         code_l1, out_l1, err_l1 = self._run_cli(
-            "--brief", self.brief_path, "--skip-repro", "--max-rounds", "1",
+            "--brief", self.brief_path, "--skip-repro", "--max-rounds", "1", "--review-lane", "fast",
             "--coder-agent", "custom", "--coder-cmd", shlex.quote(big_fix_coder), "--coder-model", "claude-opus-5",
             "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_l1), "--reviewer-model", "gemini-2.5-pro",
             "--state-dir", sdir_l1, "--json",

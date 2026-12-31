@@ -12,6 +12,21 @@ TRUST_NOTE = "External CLI output is self-declared by the reviewer model, not cr
 class AgentError(RuntimeError):
     """Raised when an external agent CLI command cannot produce a trustworthy verdict (exit 2)."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: Any = None,
+        stdout: str = "",
+        stderr: str = "",
+        duration_s: float = 0.0,
+    ) -> None:
+        super().__init__(message)
+        self.usage = usage
+        self.stdout = stdout
+        self.stderr = stderr
+        self.duration_s = duration_s
+
 
 class IntakeError(ValueError):
     """Raised when a TaskBrief or GitHub issue cannot be loaded or validated (exit 2)."""
@@ -417,6 +432,7 @@ class RunState:
     hydration_stats: dict[str, Any] | None = None
     usage_ledger: list[StageUsage] = field(default_factory=list)
     run_options: dict[str, Any] = field(default_factory=dict)
+    pending_round: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != 1:
@@ -459,6 +475,7 @@ class RunState:
             "hydration_stats": dict(self.hydration_stats) if self.hydration_stats is not None else None,
             "usage_ledger": [u.to_dict() for u in self.usage_ledger],
             "run_options": dict(self.run_options),
+            "pending_round": dict(self.pending_round) if self.pending_round is not None else None,
         }
         if self.coder_summary is not None:
             d["coder_summary"] = self.coder_summary
@@ -491,6 +508,9 @@ class RunState:
         raw_opts = data.get("run_options", {})
         if not isinstance(raw_opts, dict):
             raise ValueError("RunState: field 'run_options' must be an object")
+        raw_pending = data.get("pending_round")
+        if raw_pending is not None and not isinstance(raw_pending, dict):
+            raise ValueError("RunState: field 'pending_round' must be an object or null")
         for opt_str_key in (
             "config_path",
             "config_sha256",
@@ -555,4 +575,5 @@ class RunState:
             hydration_stats=dict(raw_hydration) if raw_hydration is not None else None,
             usage_ledger=[StageUsage.from_dict(u) for u in raw_usage],
             run_options=dict(raw_opts),
+            pending_round=dict(raw_pending) if raw_pending is not None else None,
         )

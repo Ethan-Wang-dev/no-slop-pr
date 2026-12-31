@@ -93,7 +93,7 @@ class TestTriage(unittest.TestCase):
         self.assertEqual((data["triage"]["verdict"], data["triage"]["adapter"], data["triage"]["mode"]), ("GO", "gemini", "contributor"))
         self.assertEqual(data["head_sha"], self.sha)
         call = self.log("gemini")
-        self.assertEqual(call["argv"], ["-p", TRIAGE_GEMINI_INSTRUCTION])
+        self.assertEqual(call["argv"], ["--output-format", "json", "-p", TRIAGE_GEMINI_INSTRUCTION])
         self.assertIn(idea, call["stdin"])
         self.assertNotIn(idea, " ".join(call["argv"]))
 

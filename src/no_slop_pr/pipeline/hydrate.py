@@ -56,6 +56,23 @@ _BINARY_OR_ASSET_EXTS: frozenset[str] = frozenset({
     ".sqlite", ".db", ".bin", ".dat",
 })
 
+_SECRET_EXACT_NAMES: frozenset[str] = frozenset({
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "credentials",
+    "credentials.json",
+})
+
+_SECRET_EXTS: frozenset[str] = frozenset({
+    ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore",
+})
+
 _GENERIC_BASENAMES: frozenset[str] = frozenset({
     "__init__.py", "main.py", "app.py", "index.js", "index.ts", "index.tsx",
     "mod.rs", "lib.rs", "main.go", "readme.md", "changelog.md", "license",
@@ -84,6 +101,14 @@ _SYMBOL_STOPWORDS: frozenset[str] = frozenset({
     "string", "object", "array", "number", "boolean", "dict", "list", "tuple", "set",
     "todo", "fixme", "note", "http", "https", "json", "yaml", "html", "utf",
     "readme", "changelog", "github", "issue", "pull", "request", "commit", "branch",
+    # Python builtins and common ultra-generic identifiers (Val-B UX 2)
+    "int", "str", "len", "dict", "list", "set", "type", "open", "id", "all", "any",
+    "min", "max", "sum", "next", "iter", "bool", "float", "bytes", "range", "repr",
+    "hash", "vars", "help", "eval", "exec", "sort", "sorted", "reversed", "filter",
+    "enumerate", "isinstance", "issubclass", "getattr", "setattr", "hasattr", "delattr",
+    "callable", "object", "format", "round", "slice", "super", "staticmethod",
+    "classmethod", "property", "now", "key", "val", "res", "err", "out", "tmp",
+    "url", "app", "run",
 })
 
 _URL_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s)\]>\"']+")
@@ -125,7 +150,7 @@ class HydrationResult:
 
 
 def _norm_posix(raw: str) -> str:
-    cleaned = raw.strip().strip("`\"'()[]{}<>.,;:!?").replace("\\", "/")
+    cleaned = raw.strip().strip("`\"'()[]{}<>,;:!?").rstrip(".").replace("\\", "/")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     return cleaned
@@ -140,8 +165,15 @@ def _is_skipped_rel_path(rel_posix: str) -> bool:
     base = parts[-1].lower()
     if base in LOCKFILES:
         return True
+    if (
+        base in _SECRET_EXACT_NAMES
+        or base.startswith(".env.")
+        or "secret" in base
+        or "credential" in base
+    ):
+        return True
     _, ext = os.path.splitext(base)
-    if ext in _BINARY_OR_ASSET_EXTS:
+    if ext in _BINARY_OR_ASSET_EXTS or ext in _SECRET_EXTS:
         return True
     return False
 
@@ -197,18 +229,118 @@ def _safe_resolve_file(real_root: Path, raw_path: str) -> tuple[str, Path] | Non
     return rel_posix, resolved
 
 
-def _list_repo_files(real_root: Path) -> list[str]:
-    """List tracked files via `git ls-files`, falling back to bounded non-symlink walk if not a git repo."""
-    rc, out, _ = run_git(str(real_root), ["ls-files", "-z"])
-    if rc == 0:
-        files = sorted({tok.replace("\\", "/") for tok in out.split("\x00") if tok})
-        return [f for f in files if not _is_skipped_rel_path(f)]
+def _resolve_git_base_ref(real_root: Path, base_ref: str | None) -> tuple[bool, str | None]:
+    """Return `(is_git_repo, resolved_commit_sha_or_none)` strictly matching `real_root`."""
+    rc, top, _ = run_git(str(real_root), ["rev-parse", "--show-toplevel"])
+    if rc != 0 or not top.strip():
+        return False, None
+    try:
+        top_real = Path(top.strip()).resolve()
+    except OSError:
+        return False, None
+    if top_real != real_root:
+        return False, None
+    candidates: list[str] = []
+    if base_ref and base_ref.strip():
+        candidates.append(base_ref.strip())
+    candidates.append("HEAD")
+    for candidate in candidates:
+        if not candidate or candidate.startswith("-"):
+            continue
+        rc_v, sha_out, _ = run_git(str(real_root), ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"])
+        if rc_v == 0 and sha_out.strip():
+            return True, sha_out.strip()
+    return True, None
+
+
+def _read_git_blob_text(
+    real_root: Path,
+    git_ref: str,
+    rel_posix: str,
+    *,
+    max_bytes: int = _MAX_FILE_READ_BYTES,
+) -> str | None:
+    """Read a tracked regular file's content strictly from `git_ref`, refusing skipped/oversized/binary blobs."""
+    if not rel_posix or rel_posix.startswith("/") or ".." in rel_posix.split("/") or _is_skipped_rel_path(rel_posix):
+        return None
+    rc_s, size_out, _ = run_git(str(real_root), ["cat-file", "-s", f"{git_ref}:{rel_posix}"])
+    if rc_s != 0:
+        return None
+    try:
+        size = int(size_out.strip())
+    except ValueError:
+        return None
+    if size < 0 or size > max_bytes:
+        return None
+    rc_b, content, _ = run_git(str(real_root), ["show", f"{git_ref}:{rel_posix}"])
+    if rc_b != 0 or "\x00" in content[:4096]:
+        return None
+    return content
+
+
+def _read_source_text(
+    real_root: Path,
+    rel_posix: str,
+    *,
+    git_ref: str | None = None,
+    tracked_set: set[str] | None = None,
+    max_bytes: int = _MAX_FILE_READ_BYTES,
+) -> tuple[str, str] | None:
+    """Return `(norm_rel_posix, text)` reading from `git_ref` when in a git repo, else safe filesystem read."""
+    if git_ref is not None:
+        if tracked_set is not None and rel_posix not in tracked_set:
+            return None
+        content = _read_git_blob_text(real_root, git_ref, rel_posix, max_bytes=max_bytes)
+        if content is None:
+            return None
+        return rel_posix, content
+    res = _safe_resolve_file(real_root, rel_posix)
+    if res is None:
+        return None
+    norm_rel, resolved = res
+    if tracked_set is not None and norm_rel not in tracked_set:
+        return None
+    try:
+        if resolved.stat().st_size > max_bytes:
+            return None
+        return norm_rel, resolved.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _list_repo_files(
+    real_root: Path,
+    *,
+    is_git_repo: bool = False,
+    git_ref: str | None = None,
+) -> list[str]:
+    """List regular tracked files strictly from `git ls-tree <git_ref>` in git repos; bounded non-symlink walk otherwise."""
+    if is_git_repo:
+        if git_ref is None:
+            return []
+        rc, out, _ = run_git(str(real_root), ["ls-tree", "-r", "-z", git_ref])
+        if rc != 0:
+            return []
+        files: set[str] = set()
+        for entry in out.split("\x00"):
+            if not entry or "\t" not in entry:
+                continue
+            meta, path = entry.split("\t", 1)
+            meta_parts = meta.split()
+            if len(meta_parts) < 2 or meta_parts[0] not in ("100644", "100755") or meta_parts[1] != "blob":
+                continue
+            norm = path.replace("\\", "/")
+            if norm and not _is_skipped_rel_path(norm):
+                files.add(norm)
+        return sorted(files)
 
     collected: list[str] = []
     for dirpath, dirnames, filenames in os.walk(str(real_root), followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIR_PARTS)
         for fname in sorted(filenames):
             full = Path(dirpath) / fname
+            if full.is_symlink():
+                continue
             try:
                 rel = full.relative_to(real_root).as_posix()
             except ValueError:
@@ -224,8 +356,10 @@ def _extract_paths_and_lines(
     texts: Sequence[str],
     real_root: Path,
     tracked_files: Sequence[str],
+    *,
+    is_git_repo: bool = False,
 ) -> tuple[list[str], dict[str, set[int]]]:
-    """Parse explicit file paths and line numbers from brief text fields, validated strictly within `real_root`."""
+    """Parse explicit file paths and line numbers from brief text fields, validated strictly within `real_root` / `tracked_files`."""
     tracked_set = set(tracked_files)
     by_basename: dict[str, list[str]] = {}
     for rel in tracked_files:
@@ -236,11 +370,23 @@ def _extract_paths_and_lines(
     seen_files: set[str] = set()
     line_hits: dict[str, set[int]] = {}
 
-    def _add_resolved(raw_cand: str, line_no: int | None = None) -> bool:
-        hit = _safe_resolve_file(real_root, raw_cand)
-        if hit is None and os.path.isabs(raw_cand):
-            # Map container/CI absolute traceback paths (e.g. /app/src/pkg/foo.py) onto tracked repo suffix safely
-            parts = [p for p in raw_cand.replace("\\", "/").split("/") if p]
+    def _resolve_candidate(raw_cand: str) -> str | None:
+        norm = _norm_posix(raw_cand)
+        if not norm or _is_skipped_rel_path(norm):
+            return None
+        if is_git_repo:
+            if norm in tracked_set:
+                return norm
+            if os.path.isabs(norm):
+                parts = [p for p in norm.split("/") if p]
+                for i in range(1, len(parts)):
+                    suffix = "/".join(parts[i:])
+                    if suffix in tracked_set and not _is_skipped_rel_path(suffix):
+                        return suffix
+            return None
+        hit = _safe_resolve_file(real_root, norm)
+        if hit is None and os.path.isabs(norm):
+            parts = [p for p in norm.split("/") if p]
             for i in range(1, len(parts)):
                 suffix = "/".join(parts[i:])
                 if suffix in tracked_set:
@@ -248,8 +394,13 @@ def _extract_paths_and_lines(
                     if hit is not None:
                         break
         if hit is None:
+            return None
+        return hit[0]
+
+    def _add_resolved(raw_cand: str, line_no: int | None = None) -> bool:
+        rel = _resolve_candidate(raw_cand)
+        if rel is None:
             return False
-        rel, _ = hit
         if rel not in seen_files:
             seen_files.add(rel)
             ordered_files.append(rel)
@@ -263,7 +414,7 @@ def _extract_paths_and_lines(
         cleaned = _URL_RE.sub(" ", raw_text)
 
         for m in _PY_TRACEBACK_RE.finditer(cleaned):
-            _add_resolved(m.group(1), int(m.group(2)))
+            _add_resolved(_norm_posix(m.group(1)), int(m.group(2)))
 
         for m in _PATH_LINE_RE.finditer(cleaned):
             cand = _norm_posix(m.group(1))
@@ -290,14 +441,16 @@ def _extract_paths_and_lines(
 
 
 def _is_valid_symbol(sym: str) -> bool:
-    if not sym or len(sym) < 3 or len(sym) > 80:
+    if not sym or len(sym) <= 3 or len(sym) > 80:
         return False
     low = sym.lower()
     if low in _SYMBOL_STOPWORDS:
         return False
     if "." in sym:
         parts = sym.split(".")
-        if parts[-1].lower() in _FILE_EXT_TAILS:
+        if parts[-1].lower() in _FILE_EXT_TAILS or parts[-1].lower() in _SYMBOL_STOPWORDS:
+            return False
+        if len(parts[-1]) <= 3:
             return False
         if any(not p or p[0].isdigit() for p in parts):
             return False
@@ -528,7 +681,7 @@ def _extract_python_ast_snippet(
 
 def _extract_file_snippet(
     rel_path: str,
-    resolved: Path,
+    text: str,
     symbols: Sequence[str],
     hit_lines: set[int],
     *,
@@ -536,10 +689,6 @@ def _extract_file_snippet(
     window_lines: int,
 ) -> tuple[str, list[str], str] | None:
     """Return `(formatted_snippet, matched_symbols, mode_label)` for a single validated file."""
-    try:
-        text = resolved.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
     lines = text.splitlines()
     if not lines:
         return None
@@ -594,11 +743,20 @@ def _scan_tracked_files_by_symbols(
     tracked_files: Sequence[str],
     symbols: Sequence[str],
     exclude: set[str],
+    *,
+    git_ref: str | None = None,
+    tracked_set: set[str] | None = None,
 ) -> list[str]:
     """Deterministically scan a bounded set of tracked source files matching top symbol identifiers."""
     if not symbols:
         return []
-    leaf_syms = list(dict.fromkeys(s.split(".")[-1] for s in symbols[:10] if len(s.split(".")[-1]) >= 3))
+    leaf_syms = list(
+        dict.fromkeys(
+            s.split(".")[-1]
+            for s in symbols[:10]
+            if len(s.split(".")[-1]) > 3 and s.split(".")[-1].lower() not in _SYMBOL_STOPWORDS
+        )
+    )
     if not leaf_syms:
         return []
     def_pats = [
@@ -614,16 +772,16 @@ def _scan_tracked_files_by_symbols(
 
     scored: list[tuple[int, str]] = []
     for rel in candidates:
-        res = _safe_resolve_file(real_root, rel)
-        if res is None:
+        read_res = _read_source_text(
+            real_root,
+            rel,
+            git_ref=git_ref,
+            tracked_set=tracked_set,
+            max_bytes=_MAX_SCAN_FILE_BYTES,
+        )
+        if read_res is None:
             continue
-        _, resolved = res
-        try:
-            if resolved.stat().st_size > _MAX_SCAN_FILE_BYTES:
-                continue
-            content = resolved.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        _, content = read_res
         score = 0
         for _, dp in def_pats:
             if dp.search(content):
@@ -638,10 +796,10 @@ def _scan_tracked_files_by_symbols(
     return [rel for _, rel in scored[:_MAX_FALLBACK_FILES]]
 
 
-def _extract_python_test_symbols(resolved: Path) -> list[str]:
+def _extract_python_test_symbols(text: str) -> list[str]:
     try:
-        tree = ast.parse(resolved.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, SyntaxError):
+        tree = ast.parse(text)
+    except SyntaxError:
         return []
     names: list[str] = []
     for stmt in tree.body:
@@ -671,6 +829,10 @@ def _discover_related_tests(
     real_root: Path,
     tracked_files: Sequence[str],
     source_files: Sequence[str],
+    *,
+    is_git_repo: bool = False,
+    git_ref: str | None = None,
+    tracked_set: set[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Find related test files matching source file stems and extract Python test symbols via AST."""
     stems: list[str] = []
@@ -686,6 +848,12 @@ def _discover_related_tests(
     all_tests = [rel for rel in tracked_files if classify_file(rel) == "test"]
     matched: list[str] = []
     seen_tests: set[str] = set()
+
+    def _validate_test_rel(rel_cand: str) -> str | None:
+        if is_git_repo:
+            return rel_cand if (tracked_set is None or rel_cand in tracked_set) and not _is_skipped_rel_path(rel_cand) else None
+        res = _safe_resolve_file(real_root, rel_cand)
+        return res[0] if res is not None else None
 
     for rel in all_tests:
         low_rel = rel.lower()
@@ -706,36 +874,35 @@ def _discover_related_tests(
                 hit = True
                 break
         if hit and rel not in seen_tests:
-            res = _safe_resolve_file(real_root, rel)
-            if res is not None:
-                seen_tests.add(res[0])
-                matched.append(res[0])
+            valid = _validate_test_rel(rel)
+            if valid is not None:
+                seen_tests.add(valid)
+                matched.append(valid)
 
     # Include directly referenced test files as well
     for rel in source_files:
         if classify_file(rel) == "test" and rel not in seen_tests:
-            res = _safe_resolve_file(real_root, rel)
-            if res is not None:
-                seen_tests.add(res[0])
-                matched.append(res[0])
+            valid = _validate_test_rel(rel)
+            if valid is not None:
+                seen_tests.add(valid)
+                matched.append(valid)
 
     # If no stem match found, surface up to 5 repo test files as a compact hint
     if not matched and all_tests:
         for rel in all_tests[:5]:
-            res = _safe_resolve_file(real_root, rel)
-            if res is not None and res[0] not in seen_tests:
-                seen_tests.add(res[0])
-                matched.append(res[0])
+            valid = _validate_test_rel(rel)
+            if valid is not None and valid not in seen_tests:
+                seen_tests.add(valid)
+                matched.append(valid)
 
     matched = sorted(matched)[:_MAX_RELATED_TESTS]
     lines: list[str] = []
     for rel in matched:
-        res = _safe_resolve_file(real_root, rel)
-        if res is None:
-            continue
-        _, resolved = res
         if rel.lower().endswith(".py"):
-            syms = _extract_python_test_symbols(resolved)
+            read_res = _read_source_text(real_root, rel, git_ref=git_ref, tracked_set=tracked_set)
+            if read_res is None:
+                continue
+            syms = _extract_python_test_symbols(read_res[1])
             if syms:
                 lines.append(f"- `{rel}`: {', '.join(syms)}")
                 continue
@@ -743,7 +910,14 @@ def _discover_related_tests(
     return matched, lines
 
 
-def _build_repo_contract_header(real_root: Path, brief: TaskBrief) -> str:
+def _build_repo_contract_header(
+    real_root: Path,
+    brief: TaskBrief,
+    *,
+    is_git_repo: bool = False,
+    git_ref: str | None = None,
+    tracked_set: set[str] | None = None,
+) -> str:
     """Build a compact repository contract header (strictly bounded)."""
     lines: list[str] = []
     contracts = brief.raw_metadata.get("repo_contracts")
@@ -752,14 +926,13 @@ def _build_repo_contract_header(real_root: Path, brief: TaskBrief) -> str:
         if names:
             lines.append(f"- Contract docs loaded: {', '.join(names)}")
     for manifest in ("pyproject.toml", "package.json", "Cargo.toml", "go.mod"):
-        res = _safe_resolve_file(real_root, manifest)
-        if res is None:
+        if is_git_repo and git_ref is None:
+            break
+        read_res = _read_source_text(real_root, manifest, git_ref=git_ref, tracked_set=tracked_set)
+        if read_res is None:
             continue
-        rel, resolved = res
-        try:
-            head_lines = [ln.strip() for ln in resolved.read_text(encoding="utf-8", errors="replace").splitlines()[:15] if ln.strip()]
-        except OSError:
-            continue
+        rel, content = read_res
+        head_lines = [ln.strip() for ln in content.splitlines()[:15] if ln.strip()]
         summary_bits = [
             ln for ln in head_lines
             if any(k in ln.lower() for k in ("name", "requires-python", "pytest", "unittest", "scripts", "test", "module "))
@@ -799,11 +972,17 @@ def hydrate_context(
     repo_root: Path | str,
     brief: TaskBrief,
     *,
+    base_ref: str | None = None,
     max_bytes: int = DEFAULT_HYDRATE_MAX_BYTES,
     max_file_lines: int = DEFAULT_MAX_FILE_LINES,
     window_lines: int = DEFAULT_WINDOW_LINES,
 ) -> HydrationResult:
-    """Deterministically extract bounded code windows, related test index, and repo header with 0 LLM calls."""
+    """Deterministically extract bounded code windows, related test index, and repo header with 0 LLM calls.
+
+    When `repo_root` is a git repository, reads tracked regular blobs strictly from `base_ref`
+    (or `HEAD` if `base_ref` is None) via `git ls-tree` / `git show` so untracked/gitignored
+    files and uncommitted dirty edits are never read.
+    """
     if max_bytes <= 0:
         return HydrationResult(
             context_block="",
@@ -825,28 +1004,58 @@ def hydrate_context(
             truncated=False,
         )
 
+    is_git_repo, git_ref = _resolve_git_base_ref(real_root, base_ref)
     brief_texts = [brief.title, brief.repro_hint or "", brief.repro_cmd or "", brief.body]
-    tracked_files = _list_repo_files(real_root)
-    explicit_files, line_hits = _extract_paths_and_lines(brief_texts, real_root, tracked_files)
+    tracked_files = _list_repo_files(real_root, is_git_repo=is_git_repo, git_ref=git_ref)
+    tracked_set = set(tracked_files)
+    explicit_files, line_hits = _extract_paths_and_lines(
+        brief_texts,
+        real_root,
+        tracked_files,
+        is_git_repo=is_git_repo,
+    )
     symbols = _extract_symbols(brief_texts)
 
     candidate_files = list(explicit_files)
     if not candidate_files or not any(classify_file(f) == "prod" for f in candidate_files):
-        extra = _scan_tracked_files_by_symbols(real_root, tracked_files, symbols, set(candidate_files))
-        candidate_files.extend(extra)
+        if not is_git_repo or git_ref is not None:
+            extra = _scan_tracked_files_by_symbols(
+                real_root,
+                tracked_files,
+                symbols,
+                set(candidate_files),
+                git_ref=git_ref,
+                tracked_set=tracked_set,
+            )
+            candidate_files.extend(extra)
 
-    related_tests, related_test_lines = _discover_related_tests(real_root, tracked_files, candidate_files)
-    contract_header = _build_repo_contract_header(real_root, brief)
+    related_tests, related_test_lines = _discover_related_tests(
+        real_root,
+        tracked_files,
+        candidate_files,
+        is_git_repo=is_git_repo,
+        git_ref=git_ref,
+        tracked_set=tracked_set,
+    )
+    contract_header = _build_repo_contract_header(
+        real_root,
+        brief,
+        is_git_repo=is_git_repo,
+        git_ref=git_ref,
+        tracked_set=tracked_set,
+    )
 
     file_sections: list[tuple[str, str, list[str]]] = []
     for rel in candidate_files:
-        res = _safe_resolve_file(real_root, rel)
-        if res is None:
+        if is_git_repo and git_ref is None:
+            break
+        read_res = _read_source_text(real_root, rel, git_ref=git_ref, tracked_set=tracked_set)
+        if read_res is None:
             continue
-        norm_rel, resolved = res
+        norm_rel, content = read_res
         extracted = _extract_file_snippet(
             norm_rel,
-            resolved,
+            content,
             symbols,
             line_hits.get(norm_rel, set()),
             max_file_lines=max_file_lines,

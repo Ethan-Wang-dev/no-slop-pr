@@ -231,17 +231,38 @@ def _run_triage_stage(
         options.coder_model,
         instruction=TRIAGE_GEMINI_INSTRUCTION,
     )
-    exec_res = run_readonly_agent_captured(adapter, argv, prompt, repo_root, options.timeout, operation="triage")
-    triage = parse_triage_output(exec_res.stdout)
+    try:
+        exec_res = run_readonly_agent_captured(adapter, argv, prompt, repo_root, options.timeout, operation="triage")
+    except AgentError as exc:
+        if exc.usage is None:
+            exc.usage = parse_usage_from_output(
+                exc.stdout,
+                exc.stderr,
+                prompt_chars=len(prompt),
+                stage="triage",
+                round_num=0,
+                model=options.triage_model or adapter,
+                duration_s=exc.duration_s,
+            )
+        raise
     stage_usage = parse_usage_from_output(
         exec_res.stdout,
         exec_res.stderr,
         prompt_chars=len(prompt),
         stage="triage",
         round_num=0,
-        model=triage.get("reviewer_model") or options.triage_model or adapter,
+        model=options.triage_model or adapter,
         duration_s=exec_res.duration_s,
     )
+    try:
+        triage = parse_triage_output(exec_res.stdout)
+    except AgentError as exc:
+        if exc.usage is None:
+            exc.usage = stage_usage
+        raise
+    triage_model_label = triage.get("reviewer_model") or options.triage_model or adapter
+    if triage_model_label != stage_usage.model:
+        stage_usage = replace(stage_usage, model=triage_model_label)
     passed, findings = evaluate_triage_policy(triage, cfg, issue_url=endorsed_issue_url)
     errors = [f for f in findings if f.severity == "error"]
     warnings = [f for f in findings if f.severity == "warning"]
@@ -324,17 +345,38 @@ def _run_review_stage(
         options.coder_model,
         instruction=GEMINI_INSTRUCTION,
     )
-    exec_res = run_readonly_agent_captured(adapter, argv, prompt, worktree_path, options.timeout, operation="review")
-    review = parse_review_output(exec_res.stdout)
+    try:
+        exec_res = run_readonly_agent_captured(adapter, argv, prompt, worktree_path, options.timeout, operation="review")
+    except AgentError as exc:
+        if exc.usage is None:
+            exc.usage = parse_usage_from_output(
+                exc.stdout,
+                exc.stderr,
+                prompt_chars=len(prompt),
+                stage="review",
+                round_num=round_num,
+                model=options.reviewer_model or adapter,
+                duration_s=exc.duration_s,
+            )
+        raise
     stage_usage = parse_usage_from_output(
         exec_res.stdout,
         exec_res.stderr,
         prompt_chars=len(prompt),
         stage="review",
         round_num=round_num,
-        model=review.get("reviewer_model") or options.reviewer_model or adapter,
+        model=options.reviewer_model or adapter,
         duration_s=exec_res.duration_s,
     )
+    try:
+        review = parse_review_output(exec_res.stdout)
+    except AgentError as exc:
+        if exc.usage is None:
+            exc.usage = stage_usage
+        raise
+    rev_model_label = review.get("reviewer_model") or options.reviewer_model or adapter
+    if rev_model_label != stage_usage.model:
+        stage_usage = replace(stage_usage, model=rev_model_label)
 
     safe_author: str | None = None
     if endorsed_issue_url and brief.issue_author:
@@ -440,11 +482,14 @@ def _run_angle_b_stage(
         lane_reason=lane_reason,
     )
     ab_agent = options.angle_b_agent or options.reviewer_agent
-    ab_cmd = (
-        options.angle_b_cmd
-        if (options.angle_b_agent is not None or options.angle_b_cmd is not None)
-        else options.reviewer_cmd
-    )
+    if options.angle_b_cmd is not None:
+        ab_cmd = options.angle_b_cmd
+    elif ab_agent == "custom" and options.reviewer_agent == "custom":
+        ab_cmd = options.reviewer_cmd
+    elif options.angle_b_agent is not None:
+        ab_cmd = None
+    else:
+        ab_cmd = options.reviewer_cmd
     ab_model = options.angle_b_model if options.angle_b_model is not None else options.reviewer_model
     adapter, argv = resolve_agent(
         ab_agent,
@@ -453,24 +498,45 @@ def _run_angle_b_stage(
         options.coder_model,
         instruction=ANGLE_B_GEMINI_INSTRUCTION,
     )
-    exec_res = run_readonly_agent_captured(
-        adapter,
-        argv,
-        prompt,
-        worktree_path,
-        options.timeout,
-        operation="angle-b-review",
-    )
-    angle_b = parse_angle_b_output(exec_res.stdout)
+    try:
+        exec_res = run_readonly_agent_captured(
+            adapter,
+            argv,
+            prompt,
+            worktree_path,
+            options.timeout,
+            operation="angle-b-review",
+        )
+    except AgentError as exc:
+        if exc.usage is None:
+            exc.usage = parse_usage_from_output(
+                exc.stdout,
+                exc.stderr,
+                prompt_chars=len(prompt),
+                stage="review_angle_b",
+                round_num=round_num,
+                model=ab_model or adapter,
+                duration_s=exc.duration_s,
+            )
+        raise
     stage_usage = parse_usage_from_output(
         exec_res.stdout,
         exec_res.stderr,
         prompt_chars=len(prompt),
         stage="review_angle_b",
         round_num=round_num,
-        model=angle_b.get("reviewer_model") or ab_model or adapter,
+        model=ab_model or adapter,
         duration_s=exec_res.duration_s,
     )
+    try:
+        angle_b = parse_angle_b_output(exec_res.stdout)
+    except AgentError as exc:
+        if exc.usage is None:
+            exc.usage = stage_usage
+        raise
+    ab_model_label = angle_b.get("reviewer_model") or ab_model or adapter
+    if ab_model_label != stage_usage.model:
+        stage_usage = replace(stage_usage, model=ab_model_label)
     receipt = build_angle_b_receipt(
         angle_b,
         head_sha=head_sha,
@@ -685,6 +751,8 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
 
         if args.angle_b_cmd is not None:
             angle_b_cmd = args.angle_b_cmd
+        elif args.angle_b_agent == "custom" and reviewer_agent == "custom":
+            angle_b_cmd = reviewer_cmd
         elif args.angle_b_agent is not None:
             angle_b_cmd = None
         elif args.reviewer_agent is not None or args.reviewer_cmd is not None:
@@ -900,11 +968,14 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             triage_model = None
 
         angle_b_agent = args.angle_b_agent or reviewer_agent
-        angle_b_cmd = (
-            args.angle_b_cmd
-            if args.angle_b_agent is not None or args.angle_b_cmd is not None
-            else reviewer_cmd
-        )
+        if args.angle_b_cmd is not None:
+            angle_b_cmd = args.angle_b_cmd
+        elif angle_b_agent == "custom" and reviewer_agent == "custom":
+            angle_b_cmd = reviewer_cmd
+        elif args.angle_b_agent is not None:
+            angle_b_cmd = None
+        else:
+            angle_b_cmd = reviewer_cmd
         if args.angle_b_model is not None:
             angle_b_model = args.angle_b_model
         elif args.angle_b_agent is None or angle_b_agent == reviewer_agent or angle_b_agent == "auto":
@@ -1104,10 +1175,10 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
 
         if coder_retry_cmd_arg is not None:
             effective_coder_retry_cmd: str | None = coder_retry_cmd_arg
+        elif effective_coder_retry_agent == "custom" and coder_agent == "custom":
+            effective_coder_retry_cmd = coder_cmd
         elif coder_retry_agent_arg is not None:
             effective_coder_retry_cmd = None
-        elif effective_coder_retry_agent == "custom":
-            effective_coder_retry_cmd = coder_cmd
         else:
             effective_coder_retry_cmd = None
 

@@ -59,7 +59,7 @@ ADAPTERS: dict[str, Adapter] = {
         "claude",
         "claude",
         lambda m, _inst=None: [
-            "claude", "-p", "--permission-mode", "plan", "--no-session-persistence",
+            "claude", "-p", "--output-format", "json", "--permission-mode", "plan", "--no-session-persistence",
             "--disallowedTools", "Edit,Write,NotebookEdit,Bash", *(["--model", m] if m else []),
         ],
     ),
@@ -67,13 +67,16 @@ ADAPTERS: dict[str, Adapter] = {
         "codex",
         "codex",
         "openai",
-        lambda m, _inst=None: ["codex", "exec", "--sandbox", "read-only", *(["-m", m] if m else []), "-"],
+        lambda m, _inst=None: ["codex", "exec", "--json", "--sandbox", "read-only", *(["-m", m] if m else []), "-"],
     ),
     "gemini": Adapter(
         "gemini",
         "gemini",
         "gemini",
-        lambda m, inst=None: ["gemini", *(["-m", m] if m else []), "-p", inst if inst is not None else GEMINI_INSTRUCTION],
+        lambda m, inst=None: [
+            "gemini", "--output-format", "json", *(["-m", m] if m else []), "-p",
+            inst if inst is not None else GEMINI_INSTRUCTION,
+        ],
     ),
 }
 CODING_ADAPTERS: dict[str, Adapter] = {
@@ -82,7 +85,7 @@ CODING_ADAPTERS: dict[str, Adapter] = {
         "claude",
         "claude",
         lambda m, _inst=None: [
-            "claude", "-p", "--no-session-persistence", "--permission-mode", "acceptEdits",
+            "claude", "-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "acceptEdits",
             *(["--model", m] if m else []),
         ],
     ),
@@ -90,13 +93,16 @@ CODING_ADAPTERS: dict[str, Adapter] = {
         "codex",
         "codex",
         "openai",
-        lambda m, _inst=None: ["codex", "exec", "--full-auto", *(["-m", m] if m else []), "-"],
+        lambda m, _inst=None: ["codex", "exec", "--json", "--full-auto", *(["-m", m] if m else []), "-"],
     ),
     "gemini": Adapter(
         "gemini",
         "gemini",
         "gemini",
-        lambda m, _inst=None: ["gemini", "-p", "", "--approval-mode", "auto_edit", *(["-m", m] if m else [])],
+        lambda m, _inst=None: [
+            "gemini", "--output-format", "json", "-p", "", "--approval-mode", "auto_edit",
+            *(["-m", m] if m else []),
+        ],
     ),
 }
 AGENT_CHOICES = ("auto", *ADAPTERS, "custom")
@@ -387,11 +393,21 @@ def run_coding_agent(
 def _run_agent_captured(argv: list[str], prompt: str, cwd: str, timeout: int) -> AgentExecResult:
     res = run_process_captured(argv, cwd=cwd, timeout=timeout, stdin_text=prompt)
     if res.timed_out:
-        raise AgentError(f"Agent CLI {argv[0]!r} timed out after {timeout}s")
+        raise AgentError(
+            f"Agent CLI {argv[0]!r} timed out after {timeout}s",
+            stdout=res.stdout,
+            stderr=res.stderr,
+            duration_s=res.duration_s,
+        )
     if res.exit_code != 0:
         err_tail, out_tail = _tail(res.stderr), _tail(res.stdout)  # some CLIs (e.g. "Not logged in") report errors on stdout
         parts = [*([f"stderr: {err_tail}"] if err_tail else []), *([f"stdout: {out_tail}"] if out_tail and len(err_tail) < 200 else [])]
-        raise AgentError(f"Agent CLI {argv[0]!r} exited with code {res.exit_code}: {' | '.join(parts) or '(no output)'}")
+        raise AgentError(
+            f"Agent CLI {argv[0]!r} exited with code {res.exit_code}: {' | '.join(parts) or '(no output)'}",
+            stdout=res.stdout,
+            stderr=res.stderr,
+            duration_s=res.duration_s,
+        )
     return res
 
 
@@ -439,7 +455,12 @@ def run_readonly_agent_captured(
         res = _run_agent_captured(argv, prompt, repo_root, timeout)
     after = worktree_snapshot(repo_root)
     if changed := diff_worktree_snapshots(before, after):
-        raise AgentError(f"Agent modified or created files during a read-only {operation}: {', '.join(changed[:4])}")
+        raise AgentError(
+            f"Agent modified or created files during a read-only {operation}: {', '.join(changed[:4])}",
+            stdout=res.stdout,
+            stderr=res.stderr,
+            duration_s=res.duration_s,
+        )
     return res
 
 

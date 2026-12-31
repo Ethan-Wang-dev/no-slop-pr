@@ -853,6 +853,7 @@ def verify_angle_b_receipt(
         and author_model.strip()
         and isinstance(rec_author, str)
         and rec_author.strip()
+        and not (allow_same_model and is_placeholder_model(rec_author) and is_placeholder_model(author_model))
         and normalize_model_id(author_model) != normalize_model_id(rec_author)
     ):
         errors.append(

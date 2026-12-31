@@ -15,13 +15,14 @@ from no_slop_pr.agent_runner import (
     run_local_command,
     select_json_object,
 )
-from no_slop_pr.checks import classify_file, run_check
+from no_slop_pr.checks import classify_file, is_ignored, run_check
 from no_slop_pr.config import VALID_REVIEW_LANES, VALID_TIERS, Config, ConfigError, apply_tier_budget, load_config
 from no_slop_pr.git_ops import (
     GitError,
     commit_all_in_worktree,
     create_worktree,
     file_exists_at_ref,
+    get_numstat,
     get_repo_root,
     get_symbolic_head,
     hash_files,
@@ -437,7 +438,14 @@ def _sanitize_commit_subject(title: str) -> str:
         one_line = "resolve reported issue"
     if not re.match(r"^(?:fix|feat|refactor|chore|bug)(?:\([^)]+\))?:", one_line, re.IGNORECASE):
         one_line = f"fix: {one_line}"
-    return one_line[:72].rstrip()
+    if len(one_line) <= 72:
+        return one_line
+    cut = one_line[:72]
+    if one_line[72] != " ":
+        last_space = cut.rfind(" ")
+        if last_space > 20:
+            cut = cut[:last_space]
+    return cut.rstrip(" ,;:-")
 
 
 def _relativize_worktree_paths(text: str, worktree_path: str | None) -> str:
@@ -517,8 +525,32 @@ def _resolve_run_tier(state: RunState) -> str | None:
     return None
 
 
-def _effective_check_config(cfg: Config, state: RunState) -> Config:
-    return apply_tier_budget(cfg, _resolve_run_tier(state))
+def _diff_prod_counts(worktree: str, base_sha: str, cfg: Config) -> tuple[int, int]:
+    """Return `(prod_net, prod_added)` for `base_sha...HEAD` respecting `ignore_paths`."""
+    prod_added = 0
+    prod_deleted = 0
+    for st in get_numstat(worktree, base_sha, "HEAD"):
+        if is_ignored(st.path, cfg.checks.ignore_paths) or st.is_pure_rename or st.is_binary:
+            continue
+        if classify_file(st.path) == "prod":
+            prod_added += st.added or 0
+            prod_deleted += st.deleted or 0
+    return (prod_added - prod_deleted), prod_added
+
+
+def _effective_check_config(
+    cfg: Config,
+    state: RunState,
+    *,
+    worktree: str | None = None,
+    review_lane: str | None = None,
+) -> Config:
+    tier = _resolve_run_tier(state)
+    if review_lane != "fast" and worktree is not None:
+        prod_net, prod_added = _diff_prod_counts(worktree, state.base_sha, cfg)
+        if prod_net > 35 or prod_added > 65:
+            tier = "L2"
+    return apply_tier_budget(cfg, tier)
 
 
 def _can_reuse_existing_worktree(state: RunState) -> bool:
@@ -618,7 +650,14 @@ def _load_verified_angle_b_stage(
         raise PipelineError(
             f"Cannot resume verified checkpoint: Angle B receipt not found ({receipt_path or 'missing'})"
         )
-    expected_author = last_attempt.coder_model_used or options.coder_model
+    if (
+        options.allow_same_model
+        and not options.coder_model
+        and last_attempt.coder_model_used in (None, "", "custom", "auto", "claude", "codex", "gemini")
+    ):
+        expected_author: str | None = "unspecified"
+    else:
+        expected_author = last_attempt.coder_model_used or options.coder_model
     vres = verify_angle_b_receipt(
         receipt_path,
         live_head=live_head,
@@ -807,7 +846,7 @@ def _prepare_hydration(state: RunState, state_dir: str, options: RunOptions) -> 
         except OSError:
             pass
     root = state.worktree_path if (state.worktree_path and os.path.isdir(state.worktree_path)) else state.repo_root
-    res = hydrate_context(root, state.brief, max_bytes=options.hydrate_max_bytes)
+    res = hydrate_context(root, state.brief, base_ref=state.base_sha, max_bytes=options.hydrate_max_bytes)
     state.hydration_stats = res.to_stats_dict()
     atomic_write_text(hydrated_path, sanitize_utf8_text(res.context_block))
     return res.context_block
@@ -1017,6 +1056,10 @@ def run_pipeline(
                 try:
                     triage_res = runners.triage_fn(state.repo_root, state.brief, cfg, triage_options, state_dir)
                 except (AgentError, GitError) as exc:
+                    if isinstance(exc, AgentError) and exc.usage is not None:
+                        state.usage_ledger.append(exc.usage)
+                        if b_reason := _budget_reason(state, options, before_stage=False):
+                            return _escalate_budget(state, state_dir, b_reason, resume_phase="init")
                     return _fail_run(state, state_dir, f"TRIAGE_ERROR: {exc}")
                 if triage_res.usage is not None:
                     state.usage_ledger.append(triage_res.usage)
@@ -1249,6 +1292,10 @@ def run_pipeline(
                     )
                     agent_res = run_coding_agent(coder_adapter, coder_argv, repro_prompt, worktree, options.timeout)
                 except AgentError as exc:
+                    if exc.usage is not None:
+                        state.usage_ledger.append(exc.usage)
+                        if b_reason := _budget_reason(state, options, before_stage=False):
+                            return _escalate_budget(state, state_dir, b_reason, resume_phase="isolated")
                     return _fail_run(state, state_dir, f"REPRO_AGENT_ERROR: {exc}")
                 state.usage_ledger.append(
                     parse_usage_from_output(
@@ -1263,12 +1310,18 @@ def run_pipeline(
                 )
                 _write_log(state_dir, "repro-agent.log", header=f"repro-agent ({coder_adapter})", res=agent_res)
                 if agent_res.timed_out:
+                    if b_reason := _budget_reason(state, options, before_stage=False):
+                        return _escalate_budget(state, state_dir, b_reason, resume_phase="isolated")
                     return _fail_run(state, state_dir, f"REPRO_AGENT_TIMED_OUT ({options.timeout}s)")
                 if agent_res.exit_code != 0:
+                    if b_reason := _budget_reason(state, options, before_stage=False):
+                        return _escalate_budget(state, state_dir, b_reason, resume_phase="isolated")
                     return _fail_run(state, state_dir, f"REPRO_AGENT_FAILED (exit {agent_res.exit_code})")
                 try:
                     repro_data = _parse_repro_agent_json(agent_res.stdout)
                 except AgentError as exc:
+                    if b_reason := _budget_reason(state, options, before_stage=False):
+                        return _escalate_budget(state, state_dir, b_reason, resume_phase="isolated")
                     return _fail_run(state, state_dir, f"REPRO_OUTPUT_INVALID: {exc}")
                 if not repro_data["reproduced"]:
                     detail = repro_data["reason_if_not"] or repro_data["summary"] or "agent reported reproduced=false"
@@ -1400,7 +1453,7 @@ def run_pipeline(
                 )
             check_res = run_check(
                 worktree,
-                _effective_check_config(cfg, state),
+                _effective_check_config(cfg, state, worktree=worktree, review_lane=options.review_lane),
                 base_ref=state.base_sha,
                 head_ref="HEAD",
                 explicit_config=bool(options.config_path),
@@ -1468,273 +1521,366 @@ def run_pipeline(
 
         for round_num in range(start_round, options.max_rounds + 1):
             pre_fix_resume = "reproduced" if not state.attempts else "fixing"
-            if b_reason := _budget_reason(state, options, before_stage=True):
-                return _escalate_budget(state, state_dir, b_reason, resume_phase=pre_fix_resume)
-
-            if round_num >= 2 and has_retry_coder:
-                round_coder_agent = options.coder_retry_agent or options.coder_agent
-                round_coder_cmd = (
-                    options.coder_retry_cmd
-                    if (options.coder_retry_cmd is not None or options.coder_retry_agent is not None)
-                    else options.coder_cmd
-                )
-                round_coder_model = options.coder_retry_model or options.coder_model
-                round_coder_adapter, round_coder_argv = resolve_coding_agent(
-                    round_coder_agent,
-                    round_coder_cmd,
-                    round_coder_model,
-                    avoid_model=options.reviewer_model,
-                )
-            else:
-                round_coder_model = options.coder_model
-                round_coder_adapter, round_coder_argv = primary_coder_adapter, primary_coder_argv
-
-            state.phase = "fixing"
-            save_state(state_dir, state)
-
-            prev_reasons = list(state.attempts[-1].blocking_reasons) if state.attempts else []
-            triage_facts, _ = _load_triage_facts(state)
-            fix_invariants = [
-                "Keep fix minimal at the infection origin",
-                (
-                    "Editing locked repro files is explicitly allowed"
-                    if options.allow_repro_edit
-                    else "Do not modify or delete locked repro files"
-                ),
-            ]
-            if round_num == 1:
-                _, to_fix_handoff_json = save_handoff(
-                    state_dir,
-                    "repro-to-fix",
-                    StageHandoff(
-                        from_stage="repro",
-                        to_stage="fix",
-                        round_num=1,
-                        target_files=_hydrated_files_list(state),
-                        locked_repro_files=sorted(state.repro_files),
-                        repro_cmd=state.repro_command or "",
-                        repro_red_exit=state.repro_red_exit_code,
-                        confirmed_facts=[
-                            *(
-                                [f"Red repro verified (exit {state.repro_red_exit_code})"]
-                                if state.repro_red_exit_code is not None
-                                else []
-                            ),
-                            *triage_facts[:3],
-                        ],
-                        invariants=fix_invariants,
-                        summary=(state.repro_red_output_tail or state.brief.title)[:240],
-                    ),
-                )
-            else:
-                _, to_fix_handoff_json = save_handoff(
-                    state_dir,
-                    f"review-round-{round_num - 1}-to-fix",
-                    StageHandoff(
-                        from_stage="review",
-                        to_stage="fix",
-                        round_num=round_num,
-                        target_files=_hydrated_files_list(state),
-                        locked_repro_files=sorted(state.repro_files),
-                        repro_cmd=state.repro_command or "",
-                        repro_red_exit=state.repro_red_exit_code,
-                        blocking_reasons=prev_reasons,
-                        invariants=fix_invariants,
-                        summary=f"Round {round_num - 1} blocked ({len(prev_reasons)} reason(s)); address every item.",
-                    ),
-                )
-
-            fix_prompt = _build_fix_prompt(
-                state.brief,
-                state,
-                round_num=round_num,
-                max_rounds=options.max_rounds,
-                prev_reasons=prev_reasons,
-                effective_test_cmd=effective_test_cmd,
-                allow_repro_edit=options.allow_repro_edit,
-                issue_policy=effective_issue_policy,
-                confirmed_issue=options.confirmed_issue,
-                handoff_json=to_fix_handoff_json,
-                hydrated_context=hydrated_context,
-            )
-
-            attempt = AttemptRecord(round_num=round_num, coder_model_used=round_coder_model or round_coder_adapter)
-            blocking: list[str] = []
-            branch_violation: str | None = None
-
-            try:
-                fix_env = {"NO_SLOP_PR_CODER_MODEL": round_coder_model} if round_coder_model else None
-                fix_res = run_coding_agent(
-                    round_coder_adapter,
-                    round_coder_argv,
-                    fix_prompt,
-                    worktree,
-                    options.timeout,
-                    env_overrides=fix_env,
-                )
-            except AgentError as exc:
-                blocking.append(f"FIX_AGENT_ERROR: {exc}")
-                fix_res = None
-
-            if fix_res is not None:
-                state.usage_ledger.append(
-                    parse_usage_from_output(
-                        fix_res.stdout,
-                        fix_res.stderr,
-                        prompt_chars=len(fix_prompt),
-                        stage="fix",
-                        round_num=round_num,
-                        model=round_coder_model or round_coder_adapter,
-                        duration_s=fix_res.duration_s,
-                    )
-                )
-                _write_log(
-                    state_dir,
-                    f"fix-round-{round_num}.log",
-                    header=f"fix round {round_num} ({round_coder_adapter}:{round_coder_model or 'default'})",
-                    res=fix_res,
-                )
-                if b_reason := _budget_reason(state, options, before_stage=False):
-                    return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
-                if fix_res.timed_out:
-                    blocking.append(f"FIX_AGENT_TIMED_OUT: coding agent timed out after {options.timeout}s")
-                elif fix_res.exit_code != 0:
-                    blocking.append(f"FIX_AGENT_FAILED: coding agent exited {fix_res.exit_code}: {_tail_exec(fix_res)}")
-                else:
-                    attempt.coder_summary = _extract_coder_summary(fix_res.stdout, state.brief.title)
-
-            # 4b. Deterministic Branch, Untrusted-Path (unfiltered!), Repro-Tamper, and Non-Empty Diff Guards
-            if not blocking:
-                branch_violation = _verify_expected_branch(worktree, state.branch_name)
-                if branch_violation:
-                    blocking.append(branch_violation)
-            if not blocking:
+            pending = state.pending_round if isinstance(state.pending_round, dict) else None
+            resuming_substage: str | None = None
+            if (
+                pending is not None
+                and pending.get("round_num") == round_num
+                and pending.get("substage") in ("fix_committed", "angle_a_passed")
+            ):
+                p_head = pending.get("head_sha")
+                if not isinstance(p_head, str) or not p_head.strip():
+                    raise PipelineError("Cannot resume pending round checkpoint: missing head_sha")
+                branch_err = _verify_expected_branch(worktree, state.branch_name)
+                if branch_err:
+                    raise PipelineError(f"Cannot resume pending round checkpoint: {branch_err}")
+                rc_st, status_out, status_err = run_git(worktree, ["status", "--porcelain", "-z"])
+                if rc_st != 0:
+                    raise PipelineError(f"Cannot resume pending round checkpoint: git status failed: {status_err.strip()}")
+                if status_out:
+                    raise PipelineError("Cannot resume pending round checkpoint: worktree is dirty (uncommitted or untracked changes)")
                 try:
-                    raw_changed = list_worktree_changed_paths(worktree, state.base_sha)
-                    bad_paths = check_untrusted_sensitive_paths(
-                        raw_changed,
-                        trust=state.brief.trust,
-                        protected_paths=protected_paths,
-                    )
-                    if bad_paths:
-                        blocking.append(f"UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(bad_paths)}")
-                    tampered = check_repro_tamper(worktree, state.repro_files, allow_repro_edit=options.allow_repro_edit)
-                    if tampered:
-                        blocking.append(f"REPRO_TEST_MODIFIED_DURING_FIX: {'; '.join(tampered)}")
-                    changed_paths = _filter_cache_paths(raw_changed)
-                    non_repro = [p for p in changed_paths if p not in state.repro_files]
-                    if not non_repro:
-                        blocking.append("NO_PRODUCTION_DIFF: fix produced no changes outside locked reproduction files")
-                    elif cfg.budget.require_prod_files and not any(classify_file(p) == "prod" for p in non_repro):
-                        blocking.append("ZERO_PROD_FILES: fix did not modify any production file")
-                except GitError as exc:
-                    blocking.append(f"GUARD_ERROR: {exc}")
-
-            # 4c. Deterministic Repro Green Check
-            if not blocking and state.repro_command:
-                try:
-                    green_res = run_local_command(
-                        state.repro_command,
-                        worktree,
-                        options.cmd_timeout,
-                        strip_sensitive_env=strip_env,
-                    )
-                except AgentError as exc:
-                    blocking.append(f"REPRO_GREEN_ERROR: {exc}")
-                else:
-                    _write_log(state_dir, f"repro-green-round-{round_num}.log", header=f"repro-green round {round_num}", res=green_res)
-                    attempt.repro_exit_code = -1 if green_res.timed_out else green_res.exit_code
-                    if green_res.timed_out:
-                        blocking.append(f"REPRO_GREEN_TIMED_OUT: repro command timed out after {options.cmd_timeout}s")
-                    elif green_res.exit_code != 0:
-                        blocking.append(f"REPRO_STILL_FAILING (exit {green_res.exit_code}): {_tail_exec(green_res)}")
-
-            # 4d. Deterministic Regression Test Check
-            if not blocking and effective_test_cmd:
-                try:
-                    test_res = run_local_command(
-                        effective_test_cmd,
-                        worktree,
-                        options.cmd_timeout,
-                        strip_sensitive_env=strip_env,
-                    )
-                except AgentError as exc:
-                    blocking.append(f"TEST_CMD_ERROR: {exc}")
-                else:
-                    _write_log(state_dir, f"test-round-{round_num}.log", header=f"test round {round_num}", res=test_res)
-                    attempt.test_exit_code = -1 if test_res.timed_out else test_res.exit_code
-                    if test_res.timed_out:
-                        blocking.append(f"TEST_CMD_TIMED_OUT: test command timed out after {options.cmd_timeout}s")
-                    elif test_res.exit_code != 0:
-                        blocking.append(f"TEST_CMD_FAILED (exit {test_res.exit_code}): {_tail_exec(test_res)}")
-
-            # 4d-post. Re-run Security & Anti-Cheating Guards AFTER untrusted code ran in 4c/4d (before git add -A!)
-            if not blocking:
-                branch_violation = _verify_expected_branch(worktree, state.branch_name)
-                if branch_violation:
-                    blocking.append(branch_violation)
-            if not blocking:
-                try:
-                    post_exec_raw = list_worktree_changed_paths(worktree, state.base_sha)
-                    post_bad = check_untrusted_sensitive_paths(
-                        post_exec_raw,
-                        trust=state.brief.trust,
-                        protected_paths=protected_paths,
-                    )
-                    if post_bad:
-                        blocking.append(f"UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(post_bad)}")
-                    post_tampered = check_repro_tamper(worktree, state.repro_files, allow_repro_edit=options.allow_repro_edit)
-                    if post_tampered:
-                        blocking.append(f"REPRO_TEST_MODIFIED_DURING_FIX: {'; '.join(post_tampered)}")
-                    post_non_repro = [p for p in _filter_cache_paths(post_exec_raw) if p not in state.repro_files]
-                    if not post_non_repro:
-                        blocking.append("NO_PRODUCTION_DIFF: fix produced no changes outside locked reproduction files")
-                except GitError as exc:
-                    blocking.append(f"GUARD_ERROR: {exc}")
-
-            # 4e. Clean Round Commit + Committed-Tree Guard + Deterministic Mechanical Gate (`no-slop-pr check`)
-            check_res: CheckResult | None = None
-            committed_paths: list[str] = []
-            if not blocking:
-                commit_msg = _sanitize_commit_subject(state.brief.title)
-                try:
-                    attempt.head_sha = commit_all_in_worktree(
-                        worktree,
-                        commit_msg,
-                        base_sha=state.base_sha,
-                        expected_branch=state.branch_name,
-                    )
+                    live_head = resolve_commit_sha(worktree, "HEAD")
                     committed_paths = list_committed_changed_paths(worktree, state.base_sha, "HEAD")
-                    committed_bad = check_untrusted_sensitive_paths(
-                        committed_paths,
-                        trust=state.brief.trust,
-                        protected_paths=protected_paths,
+                except GitError as exc:
+                    raise PipelineError(f"Cannot resume pending round checkpoint: {exc}") from exc
+                if live_head.lower() != p_head.strip().lower():
+                    raise PipelineError(
+                        f"Cannot resume pending round checkpoint: live HEAD ({live_head[:12]}) != "
+                        f"checkpoint head_sha ({p_head.strip()[:12]})"
                     )
-                    if committed_bad:
-                        blocking.append(f"UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(committed_bad)}")
-                    committed_tampered = check_repro_tamper(worktree, state.repro_files, allow_repro_edit=options.allow_repro_edit)
-                    if committed_tampered:
-                        blocking.append(f"REPRO_TEST_MODIFIED_DURING_FIX: {'; '.join(committed_tampered)}")
-                    if not blocking:
-                        check_res = run_check(
-                            worktree,
-                            _effective_check_config(cfg, state),
-                            base_ref=state.base_sha,
-                            head_ref="HEAD",
-                            explicit_config=bool(options.config_path),
+                bad_p = check_untrusted_sensitive_paths(
+                    committed_paths,
+                    trust=state.brief.trust,
+                    protected_paths=protected_paths,
+                )
+                if bad_p:
+                    raise PipelineError(
+                        f"Cannot resume pending round checkpoint: UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(bad_p)}"
+                    )
+                tampered_p = check_repro_tamper(worktree, state.repro_files, allow_repro_edit=options.allow_repro_edit)
+                if tampered_p:
+                    raise PipelineError(
+                        f"Cannot resume pending round checkpoint: REPRO_TEST_MODIFIED_DURING_FIX: {'; '.join(tampered_p)}"
+                    )
+                resuming_substage = str(pending["substage"])
+                round_coder_model = (
+                    str(pending["coder_model_used"])
+                    if isinstance(pending.get("coder_model_used"), str) and pending["coder_model_used"].strip()
+                    else (options.coder_retry_model if (round_num >= 2 and options.coder_retry_model) else options.coder_model)
+                )
+                # Keep round_coder_model as None when no explicit coder model was set (for receipt heterogeneity semantics)
+                if (
+                    options.coder_model is None
+                    and (round_num < 2 or options.coder_retry_model is None)
+                    and round_coder_model in ("custom", "auto", "claude", "codex", "gemini")
+                ):
+                    round_coder_model = None
+                attempt = AttemptRecord(
+                    round_num=round_num,
+                    repro_exit_code=pending.get("repro_exit_code") if isinstance(pending.get("repro_exit_code"), int) else None,
+                    test_exit_code=pending.get("test_exit_code") if isinstance(pending.get("test_exit_code"), int) else None,
+                    check_verdict=pending.get("check_verdict") if isinstance(pending.get("check_verdict"), str) else "PASS",
+                    head_sha=live_head,
+                    coder_summary=pending.get("coder_summary") if isinstance(pending.get("coder_summary"), str) else None,
+                    coder_model_used=(
+                        str(pending["coder_model_used"])
+                        if isinstance(pending.get("coder_model_used"), str) and pending["coder_model_used"].strip()
+                        else (round_coder_model or primary_coder_adapter)
+                    ),
+                    review_lane_used=pending.get("review_lane") if isinstance(pending.get("review_lane"), str) else None,
+                )
+                blocking = []
+                branch_violation = None
+                check_res = run_check(
+                    worktree,
+                    _effective_check_config(cfg, state, worktree=worktree, review_lane=options.review_lane),
+                    base_ref=state.base_sha,
+                    head_ref="HEAD",
+                    explicit_config=bool(options.config_path),
+                )
+                attempt.check_verdict = "PASS" if check_res.passed else "FAIL"
+                if not check_res.passed:
+                    for f in check_res.errors:
+                        loc = f"{f.file}:{f.line}: " if f.file and f.line is not None else (f"{f.file}: " if f.file else "")
+                        blocking.append(f"CHECK_FAILED [{f.code}] {loc}{f.message}")
+            else:
+                if b_reason := _budget_reason(state, options, before_stage=True):
+                    return _escalate_budget(state, state_dir, b_reason, resume_phase=pre_fix_resume)
+
+                if round_num >= 2 and has_retry_coder:
+                    round_coder_agent = options.coder_retry_agent or options.coder_agent
+                    round_coder_cmd = (
+                        options.coder_retry_cmd
+                        if options.coder_retry_cmd is not None
+                        else (
+                            options.coder_cmd
+                            if (round_coder_agent == "custom" and options.coder_agent == "custom")
+                            else (None if options.coder_retry_agent is not None else options.coder_cmd)
                         )
-                        attempt.check_verdict = "PASS" if check_res.passed else "FAIL"
-                        if not check_res.passed:
-                            for f in check_res.errors:
-                                loc = f"{f.file}:{f.line}: " if f.file and f.line is not None else (f"{f.file}: " if f.file else "")
-                                blocking.append(f"CHECK_FAILED [{f.code}] {loc}{f.message}")
-                except (GitError, ConfigError) as exc:
-                    msg = str(exc)
-                    if "WORKTREE_BRANCH_CHANGED" in msg:
-                        branch_violation = msg
-                        blocking.append(msg)
+                    )
+                    round_coder_model = options.coder_retry_model or options.coder_model
+                    round_coder_adapter, round_coder_argv = resolve_coding_agent(
+                        round_coder_agent,
+                        round_coder_cmd,
+                        round_coder_model,
+                        avoid_model=options.reviewer_model,
+                    )
+                else:
+                    round_coder_model = options.coder_model
+                    round_coder_adapter, round_coder_argv = primary_coder_adapter, primary_coder_argv
+
+                state.phase = "fixing"
+                state.pending_round = None
+                save_state(state_dir, state)
+
+                prev_reasons = list(state.attempts[-1].blocking_reasons) if state.attempts else []
+                triage_facts, _ = _load_triage_facts(state)
+                fix_invariants = [
+                    "Keep fix minimal at the infection origin",
+                    (
+                        "Editing locked repro files is explicitly allowed"
+                        if options.allow_repro_edit
+                        else "Do not modify or delete locked repro files"
+                    ),
+                ]
+                if round_num == 1:
+                    _, to_fix_handoff_json = save_handoff(
+                        state_dir,
+                        "repro-to-fix",
+                        StageHandoff(
+                            from_stage="repro",
+                            to_stage="fix",
+                            round_num=1,
+                            target_files=_hydrated_files_list(state),
+                            locked_repro_files=sorted(state.repro_files),
+                            repro_cmd=state.repro_command or "",
+                            repro_red_exit=state.repro_red_exit_code,
+                            confirmed_facts=[
+                                *(
+                                    [f"Red repro verified (exit {state.repro_red_exit_code})"]
+                                    if state.repro_red_exit_code is not None
+                                    else []
+                                ),
+                                *triage_facts[:3],
+                            ],
+                            invariants=fix_invariants,
+                            summary=(state.repro_red_output_tail or state.brief.title)[:240],
+                        ),
+                    )
+                else:
+                    _, to_fix_handoff_json = save_handoff(
+                        state_dir,
+                        f"review-round-{round_num - 1}-to-fix",
+                        StageHandoff(
+                            from_stage="review",
+                            to_stage="fix",
+                            round_num=round_num,
+                            target_files=_hydrated_files_list(state),
+                            locked_repro_files=sorted(state.repro_files),
+                            repro_cmd=state.repro_command or "",
+                            repro_red_exit=state.repro_red_exit_code,
+                            blocking_reasons=prev_reasons,
+                            invariants=fix_invariants,
+                            summary=f"Round {round_num - 1} blocked ({len(prev_reasons)} reason(s)); address every item.",
+                        ),
+                    )
+
+                fix_prompt = _build_fix_prompt(
+                    state.brief,
+                    state,
+                    round_num=round_num,
+                    max_rounds=options.max_rounds,
+                    prev_reasons=prev_reasons,
+                    effective_test_cmd=effective_test_cmd,
+                    allow_repro_edit=options.allow_repro_edit,
+                    issue_policy=effective_issue_policy,
+                    confirmed_issue=options.confirmed_issue,
+                    handoff_json=to_fix_handoff_json,
+                    hydrated_context=hydrated_context,
+                )
+
+                attempt = AttemptRecord(round_num=round_num, coder_model_used=round_coder_model or round_coder_adapter)
+                blocking = []
+                branch_violation = None
+
+                try:
+                    fix_env = {"NO_SLOP_PR_CODER_MODEL": round_coder_model} if round_coder_model else None
+                    fix_res = run_coding_agent(
+                        round_coder_adapter,
+                        round_coder_argv,
+                        fix_prompt,
+                        worktree,
+                        options.timeout,
+                        env_overrides=fix_env,
+                    )
+                except AgentError as exc:
+                    if exc.usage is not None:
+                        state.usage_ledger.append(exc.usage)
+                        if b_reason := _budget_reason(state, options, before_stage=False):
+                            return _escalate_budget(state, state_dir, b_reason, resume_phase=pre_fix_resume)
+                    blocking.append(f"FIX_AGENT_ERROR: {exc}")
+                    fix_res = None
+
+                if fix_res is not None:
+                    state.usage_ledger.append(
+                        parse_usage_from_output(
+                            fix_res.stdout,
+                            fix_res.stderr,
+                            prompt_chars=len(fix_prompt),
+                            stage="fix",
+                            round_num=round_num,
+                            model=round_coder_model or round_coder_adapter,
+                            duration_s=fix_res.duration_s,
+                        )
+                    )
+                    _write_log(
+                        state_dir,
+                        f"fix-round-{round_num}.log",
+                        header=f"fix round {round_num} ({round_coder_adapter}:{round_coder_model or 'default'})",
+                        res=fix_res,
+                    )
+                    if b_reason := _budget_reason(state, options, before_stage=False):
+                        return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
+                    if fix_res.timed_out:
+                        blocking.append(f"FIX_AGENT_TIMED_OUT: coding agent timed out after {options.timeout}s")
+                    elif fix_res.exit_code != 0:
+                        blocking.append(f"FIX_AGENT_FAILED: coding agent exited {fix_res.exit_code}: {_tail_exec(fix_res)}")
                     else:
-                        blocking.append(f"COMMIT_OR_CHECK_ERROR: {msg}")
+                        attempt.coder_summary = _extract_coder_summary(fix_res.stdout, state.brief.title)
+
+                # 4b. Deterministic Branch, Untrusted-Path (unfiltered!), Repro-Tamper, and Non-Empty Diff Guards
+                if not blocking:
+                    branch_violation = _verify_expected_branch(worktree, state.branch_name)
+                    if branch_violation:
+                        blocking.append(branch_violation)
+                if not blocking:
+                    try:
+                        raw_changed = list_worktree_changed_paths(worktree, state.base_sha)
+                        bad_paths = check_untrusted_sensitive_paths(
+                            raw_changed,
+                            trust=state.brief.trust,
+                            protected_paths=protected_paths,
+                        )
+                        if bad_paths:
+                            blocking.append(f"UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(bad_paths)}")
+                        tampered = check_repro_tamper(worktree, state.repro_files, allow_repro_edit=options.allow_repro_edit)
+                        if tampered:
+                            blocking.append(f"REPRO_TEST_MODIFIED_DURING_FIX: {'; '.join(tampered)}")
+                        changed_paths = _filter_cache_paths(raw_changed)
+                        non_repro = [p for p in changed_paths if p not in state.repro_files]
+                        if not non_repro:
+                            blocking.append("NO_PRODUCTION_DIFF: fix produced no changes outside locked reproduction files")
+                        elif cfg.budget.require_prod_files and not any(classify_file(p) == "prod" for p in non_repro):
+                            blocking.append("ZERO_PROD_FILES: fix did not modify any production file")
+                    except GitError as exc:
+                        blocking.append(f"GUARD_ERROR: {exc}")
+
+                # 4c. Deterministic Repro Green Check
+                if not blocking and state.repro_command:
+                    try:
+                        green_res = run_local_command(
+                            state.repro_command,
+                            worktree,
+                            options.cmd_timeout,
+                            strip_sensitive_env=strip_env,
+                        )
+                    except AgentError as exc:
+                        blocking.append(f"REPRO_GREEN_ERROR: {exc}")
+                    else:
+                        _write_log(state_dir, f"repro-green-round-{round_num}.log", header=f"repro-green round {round_num}", res=green_res)
+                        attempt.repro_exit_code = -1 if green_res.timed_out else green_res.exit_code
+                        if green_res.timed_out:
+                            blocking.append(f"REPRO_GREEN_TIMED_OUT: repro command timed out after {options.cmd_timeout}s")
+                        elif green_res.exit_code != 0:
+                            blocking.append(f"REPRO_STILL_FAILING (exit {green_res.exit_code}): {_tail_exec(green_res)}")
+
+                # 4d. Deterministic Regression Test Check
+                if not blocking and effective_test_cmd:
+                    try:
+                        test_res = run_local_command(
+                            effective_test_cmd,
+                            worktree,
+                            options.cmd_timeout,
+                            strip_sensitive_env=strip_env,
+                        )
+                    except AgentError as exc:
+                        blocking.append(f"TEST_CMD_ERROR: {exc}")
+                    else:
+                        _write_log(state_dir, f"test-round-{round_num}.log", header=f"test round {round_num}", res=test_res)
+                        attempt.test_exit_code = -1 if test_res.timed_out else test_res.exit_code
+                        if test_res.timed_out:
+                            blocking.append(f"TEST_CMD_TIMED_OUT: test command timed out after {options.cmd_timeout}s")
+                        elif test_res.exit_code != 0:
+                            blocking.append(f"TEST_CMD_FAILED (exit {test_res.exit_code}): {_tail_exec(test_res)}")
+
+                # 4d-post. Re-run Security & Anti-Cheating Guards AFTER untrusted code ran in 4c/4d (before git add -A!)
+                if not blocking:
+                    branch_violation = _verify_expected_branch(worktree, state.branch_name)
+                    if branch_violation:
+                        blocking.append(branch_violation)
+                if not blocking:
+                    try:
+                        post_exec_raw = list_worktree_changed_paths(worktree, state.base_sha)
+                        post_bad = check_untrusted_sensitive_paths(
+                            post_exec_raw,
+                            trust=state.brief.trust,
+                            protected_paths=protected_paths,
+                        )
+                        if post_bad:
+                            blocking.append(f"UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(post_bad)}")
+                        post_tampered = check_repro_tamper(worktree, state.repro_files, allow_repro_edit=options.allow_repro_edit)
+                        if post_tampered:
+                            blocking.append(f"REPRO_TEST_MODIFIED_DURING_FIX: {'; '.join(post_tampered)}")
+                        post_non_repro = [p for p in _filter_cache_paths(post_exec_raw) if p not in state.repro_files]
+                        if not post_non_repro:
+                            blocking.append("NO_PRODUCTION_DIFF: fix produced no changes outside locked reproduction files")
+                    except GitError as exc:
+                        blocking.append(f"GUARD_ERROR: {exc}")
+
+                # 4e. Clean Round Commit + Committed-Tree Guard + Deterministic Mechanical Gate (`no-slop-pr check`)
+                check_res = None
+                committed_paths = []
+                if not blocking:
+                    commit_msg = _sanitize_commit_subject(state.brief.title)
+                    try:
+                        attempt.head_sha = commit_all_in_worktree(
+                            worktree,
+                            commit_msg,
+                            base_sha=state.base_sha,
+                            expected_branch=state.branch_name,
+                        )
+                        committed_paths = list_committed_changed_paths(worktree, state.base_sha, "HEAD")
+                        committed_bad = check_untrusted_sensitive_paths(
+                            committed_paths,
+                            trust=state.brief.trust,
+                            protected_paths=protected_paths,
+                        )
+                        if committed_bad:
+                            blocking.append(f"UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(committed_bad)}")
+                        committed_tampered = check_repro_tamper(worktree, state.repro_files, allow_repro_edit=options.allow_repro_edit)
+                        if committed_tampered:
+                            blocking.append(f"REPRO_TEST_MODIFIED_DURING_FIX: {'; '.join(committed_tampered)}")
+                        if not blocking:
+                            check_res = run_check(
+                                worktree,
+                                _effective_check_config(cfg, state, worktree=worktree, review_lane=options.review_lane),
+                                base_ref=state.base_sha,
+                                head_ref="HEAD",
+                                explicit_config=bool(options.config_path),
+                            )
+                            attempt.check_verdict = "PASS" if check_res.passed else "FAIL"
+                            if not check_res.passed:
+                                for f in check_res.errors:
+                                    loc = f"{f.file}:{f.line}: " if f.file and f.line is not None else (f"{f.file}: " if f.file else "")
+                                    blocking.append(f"CHECK_FAILED [{f.code}] {loc}{f.message}")
+                    except (GitError, ConfigError) as exc:
+                        msg = str(exc)
+                        if "WORKTREE_BRANCH_CHANGED" in msg:
+                            branch_violation = msg
+                            blocking.append(msg)
+                        else:
+                            blocking.append(f"COMMIT_OR_CHECK_ERROR: {msg}")
 
             # 4f. Cross-Model Blind Review (`no-slop-pr review` + `verify` + optional Angle B strict maintainer gate)
             review_res: ReviewStageResult | None = None
@@ -1752,9 +1898,22 @@ def run_pipeline(
                 )
                 attempt.review_lane_used = effective_lane
                 state.review_lane_used = effective_lane
-                state.review_angle_b_receipt_path = None
-                if b_reason := _budget_reason(state, options, before_stage=True):
-                    return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
+                if resuming_substage != "angle_a_passed":
+                    state.review_angle_b_receipt_path = None
+                state.pending_round = {
+                    "round_num": round_num,
+                    "substage": "angle_a_passed" if resuming_substage == "angle_a_passed" else "fix_committed",
+                    "head_sha": attempt.head_sha,
+                    "coder_model_used": attempt.coder_model_used,
+                    "coder_summary": attempt.coder_summary,
+                    "repro_exit_code": attempt.repro_exit_code,
+                    "test_exit_code": attempt.test_exit_code,
+                    "check_verdict": attempt.check_verdict,
+                    "review_receipt_path": state.review_receipt_path if resuming_substage == "angle_a_passed" else None,
+                    "review_lane": effective_lane,
+                    "effective_tier": effective_tier,
+                    "lane_reason": lane_reason,
+                }
                 _, fix_to_review_json = save_handoff(
                     state_dir,
                     f"fix-round-{round_num}-to-review",
@@ -1794,29 +1953,55 @@ def run_pipeline(
                     repro_files=tuple(sorted(state.repro_files)),
                     handoff_json=fix_to_review_json,
                 )
-                try:
-                    review_res = runners.review_fn(
-                        worktree, state.base_sha, "HEAD", state.brief, cfg, review_options, state_dir, round_num
+                if resuming_substage == "angle_a_passed":
+                    if isinstance(pending, dict) and isinstance(pending.get("review_receipt_path"), str):
+                        state.review_receipt_path = pending["review_receipt_path"]
+                    review_res = _load_verified_review_stage(
+                        state,
+                        review_options,
+                        worktree=worktree,
+                        cfg=cfg,
+                        live_head=attempt.head_sha or "",
+                        effective_issue_policy=effective_issue_policy,
                     )
-                except (AgentError, GitError) as exc:
-                    blocking.append(f"REVIEW_ERROR: {exc}")
-                else:
-                    if review_res.usage is not None:
-                        state.usage_ledger.append(review_res.usage)
                     attempt.review_verdict = review_res.verdict
-                    state.review_receipt_path = review_res.receipt_path
-                    if review_res.verdict == "DROP":
-                        drop_detail = review_res.summary or "Angle A reviewer returned DROP"
-                        attempt.blocking_reasons = [f"REVIEW_DROP: {drop_detail}"]
-                        state.attempts.append(attempt)
-                        return _drop_run(state, state_dir, options, f"REVIEW_DROP: {drop_detail}")
-                    if not review_res.passed:
-                        for item in review_res.findings:
-                            blocking.append(f"REVIEW_FINDING [{item['file']}]: {item['reason']} -> {item['fix']}")
-                        for verr in review_res.verify_errors:
-                            blocking.append(f"VERIFY_FAILED: {verr}")
-                        if not blocking:
-                            blocking.append(f"REVIEW_{review_res.verdict}: {review_res.summary or 'review did not pass'}")
+                else:
+                    if b_reason := _budget_reason(state, options, before_stage=True):
+                        return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
+                    try:
+                        review_res = runners.review_fn(
+                            worktree, state.base_sha, "HEAD", state.brief, cfg, review_options, state_dir, round_num
+                        )
+                    except (AgentError, GitError) as exc:
+                        if isinstance(exc, AgentError) and exc.usage is not None:
+                            state.usage_ledger.append(exc.usage)
+                            if b_reason := _budget_reason(state, options, before_stage=False):
+                                return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
+                        blocking.append(f"REVIEW_ERROR: {exc}")
+                    else:
+                        if review_res.usage is not None:
+                            state.usage_ledger.append(review_res.usage)
+                        attempt.review_verdict = review_res.verdict
+                        state.review_receipt_path = review_res.receipt_path
+                        if review_res.verdict == "DROP":
+                            drop_detail = review_res.summary or "Angle A reviewer returned DROP"
+                            attempt.blocking_reasons = [f"REVIEW_DROP: {drop_detail}"]
+                            state.pending_round = None
+                            state.attempts.append(attempt)
+                            return _drop_run(state, state_dir, options, f"REVIEW_DROP: {drop_detail}")
+                        if not review_res.passed:
+                            for item in review_res.findings:
+                                blocking.append(f"REVIEW_FINDING [{item['file']}]: {item['reason']} -> {item['fix']}")
+                            for verr in review_res.verify_errors:
+                                blocking.append(f"VERIFY_FAILED: {verr}")
+                            if not blocking:
+                                blocking.append(f"REVIEW_{review_res.verdict}: {review_res.summary or 'review did not pass'}")
+                        else:
+                            state.pending_round = {
+                                **state.pending_round,
+                                "substage": "angle_a_passed",
+                                "review_receipt_path": review_res.receipt_path,
+                            }
 
                 # Angle B strict maintainer 100-point audit (runs on dual lane only after Angle A passed)
                 if not blocking and review_res is not None and effective_lane == "dual":
@@ -1838,6 +2023,10 @@ def run_pipeline(
                             lane_reason,
                         )
                     except (AgentError, GitError) as exc:
+                        if isinstance(exc, AgentError) and exc.usage is not None:
+                            state.usage_ledger.append(exc.usage)
+                            if b_reason := _budget_reason(state, options, before_stage=False):
+                                return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
                         blocking.append(f"ANGLE_B_ERROR: {exc}")
                     else:
                         if angle_b_res.usage is not None:
@@ -1853,6 +2042,7 @@ def run_pipeline(
                                 else "Angle B strict maintainer rejected premise"
                             )
                             attempt.blocking_reasons = [f"ANGLE_B_DROP: {drop_detail}"]
+                            state.pending_round = None
                             state.attempts.append(attempt)
                             return _drop_run(state, state_dir, options, f"ANGLE_B_DROP: {drop_detail}")
                         if not angle_b_res.passed:
@@ -1869,6 +2059,7 @@ def run_pipeline(
                                     f"ANGLE_B_{angle_b_res.verdict}: {angle_b_res.summary or 'Angle B review did not pass'}"
                                 )
 
+            state.pending_round = None
             attempt.blocking_reasons = blocking
             state.attempts.append(attempt)
 

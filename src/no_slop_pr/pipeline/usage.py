@@ -25,6 +25,7 @@ _BOAT_EN_IN_RE = re.compile(r"\b(?:input|in)\s*[:=]?\s*([\d,]+)\b", re.IGNORECAS
 _BOAT_EN_OUT_RE = re.compile(r"\b(?:output|out)\s*[:=]?\s*([\d,]+)\b", re.IGNORECASE)
 _BOAT_EN_CW_RE = re.compile(r"\bcache[_\s-]?write\s*[:=]?\s*([\d,]+)\b", re.IGNORECASE)
 _BOAT_EN_CR_RE = re.compile(r"\bcache[_\s-]?read\s*[:=]?\s*([\d,]+)\b", re.IGNORECASE)
+_BOAT_USAGE_JSON_PREFIX = "BOAT_CLAUDE_USAGE_JSON:"
 _USD_RE = re.compile(r"(?:约\s*|~\s*)?\$\s*([0-9]+(?:\.[0-9]+)?)")
 
 
@@ -283,6 +284,58 @@ def _try_parse_codex_jsonl(dicts: Sequence[dict[str, Any]]) -> dict[str, Any] | 
     }
 
 
+def _try_parse_boat_usage_json_line(text: str) -> dict[str, Any] | None:
+    """Parse `BOAT_CLAUDE_USAGE_JSON: {...}` stderr/stdout line, preserving 6-decimal `cost_usd`."""
+    if not text or _BOAT_USAGE_JSON_PREFIX not in text:
+        return None
+    bounded = _bounded_text(text)
+    for raw_line in reversed(bounded.splitlines()):
+        stripped = raw_line.strip()
+        if not stripped.startswith(_BOAT_USAGE_JSON_PREFIX):
+            continue
+        payload = stripped[len(_BOAT_USAGE_JSON_PREFIX):].strip()
+        if not payload.startswith("{"):
+            continue
+        try:
+            d = json.loads(payload)
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        nested = _try_parse_claude_or_boat_json([d])
+        if nested is not None:
+            return {**nested, "source": "boat_json"}
+        in_tok = _safe_nonneg_int(d.get("input_tokens"))
+        out_tok = _safe_nonneg_int(d.get("output_tokens"))
+        if in_tok is None or out_tok is None:
+            continue
+        cw = _safe_nonneg_int(d.get("cache_creation_input_tokens"))
+        if cw is None:
+            cw = _safe_nonneg_int(d.get("cache_write_tokens")) or 0
+        cr = _safe_nonneg_int(d.get("cache_read_input_tokens"))
+        if cr is None:
+            cr = _safe_nonneg_int(d.get("cache_read_tokens")) or 0
+        comp = in_tok + out_tok + cw + cr
+        explicit_tot = _safe_nonneg_int(d.get("total_tokens"))
+        total_tok = explicit_tot if (explicit_tot is not None and explicit_tot >= comp) else comp
+        cost: float | None = None
+        for key in ("cost_usd", "total_cost_usd", "estimated_cost_usd"):
+            c = _safe_nonneg_float(d.get(key))
+            if c is not None:
+                cost = c
+                break
+        return {
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cache_write_tokens": cw,
+            "cache_read_tokens": cr,
+            "total_tokens": total_tok,
+            "cost_usd": cost,
+            "source": "boat_json",
+        }
+    return None
+
+
 def _try_parse_boat_summary_text(text: str) -> dict[str, Any] | None:
     if not text:
         return None
@@ -352,17 +405,20 @@ def parse_usage_from_output(
     safe_round = round_num if isinstance(round_num, int) and not isinstance(round_num, bool) and round_num >= 0 else 0
 
     try:
-        stdout_dicts = _collect_json_dicts(safe_stdout)
-        stderr_dicts = _collect_json_dicts(safe_stderr)
-        all_dicts = [*stdout_dicts, *stderr_dicts]
-
-        parsed: dict[str, Any] | None = None
-        if all_dicts:
-            parsed = (
-                _try_parse_gemini(all_dicts)
-                or _try_parse_claude_or_boat_json(all_dicts)
-                or _try_parse_codex_jsonl(all_dicts)
-            )
+        parsed: dict[str, Any] | None = (
+            _try_parse_boat_usage_json_line(safe_stderr)
+            or _try_parse_boat_usage_json_line(safe_stdout)
+        )
+        if parsed is None:
+            stdout_dicts = _collect_json_dicts(safe_stdout)
+            stderr_dicts = _collect_json_dicts(safe_stderr)
+            all_dicts = [*stdout_dicts, *stderr_dicts]
+            if all_dicts:
+                parsed = (
+                    _try_parse_gemini(all_dicts)
+                    or _try_parse_claude_or_boat_json(all_dicts)
+                    or _try_parse_codex_jsonl(all_dicts)
+                )
         if parsed is None:
             parsed = _try_parse_boat_summary_text(safe_stderr) or _try_parse_boat_summary_text(safe_stdout)
 
@@ -502,12 +558,18 @@ class UsageLedger:
             over = self.total_tokens >= max_tokens if before_stage else self.total_tokens > max_tokens
             if over:
                 reasons.append(f"tokens {self.total_tokens:,} / max {max_tokens:,}")
-        if max_cost_usd is not None and self.total_cost_usd is not None:
-            over_cost = (
-                self.total_cost_usd >= max_cost_usd if before_stage else self.total_cost_usd > max_cost_usd
-            )
-            if over_cost:
-                reasons.append(f"cost ${self.total_cost_usd:.4f} / max ${max_cost_usd:.4f}")
+        if max_cost_usd is not None:
+            if self.entries and any(e.cost_usd is None for e in self.entries):
+                return (
+                    "BUDGET_EXCEEDED: cost telemetry unavailable for --max-cost-usd "
+                    "(use --max-tokens or an adapter that reports USD cost)"
+                )
+            if self.total_cost_usd is not None:
+                over_cost = (
+                    self.total_cost_usd >= max_cost_usd if before_stage else self.total_cost_usd > max_cost_usd
+                )
+                if over_cost:
+                    reasons.append(f"cost ${self.total_cost_usd:.4f} / max ${max_cost_usd:.4f}")
         if not reasons:
             return None
         return (

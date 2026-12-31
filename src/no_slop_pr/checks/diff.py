@@ -21,7 +21,7 @@ _CI_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$", re.IGNORECASE
 _DOC_EXT_RE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 _DOC_DIR_RE = re.compile(r"(?:^|/)docs?/", re.IGNORECASE)
 _TEST_FILE_RE = re.compile(r"(?:^|/)__tests__/|(?:\.|_)(?:test|spec)\.[^/.]+$|_test\.[^/.]+$|(?:^|/)test_[^/]+\.py$", re.IGNORECASE)
-_TEST_DIR_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|testing|spec|testdata)/", re.IGNORECASE)
+_TEST_DIR_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|testdata)/|^(?:testing|spec)/", re.IGNORECASE)
 
 
 def classify_file(path: str) -> str:

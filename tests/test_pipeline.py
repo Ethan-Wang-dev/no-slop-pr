@@ -7,6 +7,7 @@ import datetime
 import io
 import json
 import os
+import select
 import shlex
 import signal
 import stat
@@ -37,6 +38,27 @@ def _write_exec(path: str, code: str) -> str:
         fh.write(f"#!{sys.executable}\n{code}")
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
     return path
+
+
+def _process_termination_state(pid: int) -> str:
+    """Return 'reaped', 'zombie', or 'alive' for a POSIX PID without sleeping."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return "reaped"
+    except PermissionError:
+        return "alive"
+    stat_path = f"/proc/{pid}/stat"
+    if os.path.isfile(stat_path):
+        try:
+            with open(stat_path, encoding="utf-8", errors="replace") as sfh:
+                raw = sfh.read()
+        except OSError:
+            return "reaped"
+        rparen = raw.rfind(")")
+        if rparen != -1 and raw[rparen + 2 : rparen + 3] in ("Z", "X"):
+            return "zombie"
+    return "alive"
 
 
 def _triage_payload(verdict: str = "GO", **overrides: Any) -> dict[str, Any]:
@@ -621,8 +643,7 @@ threading.Event().wait(60)
         with open(pid_file, encoding="utf-8") as pfh:
             child_pid = int(pfh.read().strip())
         if os.name == "posix":
-            with self.assertRaises(ProcessLookupError):
-                os.kill(child_pid, 0)
+            self.assertIn(_process_termination_state(child_pid), ("reaped", "zombie"))
 
         # Also verify explicit --repro-cmd fast-path skips Repro agent
         repro_script = self.repo.write_external(
@@ -1318,36 +1339,55 @@ else:
             _, loaded_int = load_state(sdir_int)
             self.assertEqual(loaded_int.phase, "isolated")
             self.assertEqual(loaded_int.stop_reason, "INTERRUPTED")
-            with self.assertRaises(ProcessLookupError):
-                os.kill(child_pid, 0)
+            self.assertIn(_process_termination_state(child_pid), ("reaped", "zombie"))
 
     def test_20_b7_sigterm_ignoring_grandchild_killed_and_nb9_no_stdout_duplication(self) -> None:
         if os.name != "posix":
             return
-        pid_file = os.path.join(self.repo.external_dir, "grandchild.pid")
-        stub = _write_exec(
-            os.path.join(self.agents.path, "sigterm-leader"),
-            f"""
+        fifo_path = os.path.join(self.repo.external_dir, "grandchild.fifo")
+        os.mkfifo(fifo_path)
+        r_fd = os.open(fifo_path, os.O_RDONLY | os.O_NONBLOCK)
+        child_pid: int | None = None
+        try:
+            grandchild_code = (
+                "import os, signal, sys, threading; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "fd = os.open(sys.argv[1], os.O_WRONLY); "
+                "os.write(fd, f'{os.getpid()}\\n'.encode('ascii')); "
+                "threading.Event().wait(60)"
+            )
+            stub = _write_exec(
+                os.path.join(self.agents.path, "sigterm-leader"),
+                f"""
 import signal, subprocess, sys, threading
-child = subprocess.Popen([
-    sys.executable, "-c",
-    "import signal, threading; signal.signal(signal.SIGTERM, signal.SIG_IGN); threading.Event().wait(60)"
-])
-open({pid_file!r}, "w", encoding="utf-8").write(str(child.pid))
+child = subprocess.Popen([sys.executable, "-c", {grandchild_code!r}, {fifo_path!r}])
 sys.stdout.write("MARKER_ONCE\\n")
 sys.stdout.flush()
 # Leader exits immediately on SIGTERM, leaving child alive if SIGKILL is not sent to process group!
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 threading.Event().wait(60)
 """,
-        )
-        res = run_local_command(shlex.quote(stub), self.repo.external_dir, timeout=1)
-        self.assertTrue(res.timed_out)
-        self.assertEqual(res.stdout.count("MARKER_ONCE"), 1, res.stdout)
-        with open(pid_file, encoding="utf-8") as pfh:
-            child_pid = int(pfh.read().strip())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child_pid, 0)
+            )
+            res = run_local_command(shlex.quote(stub), self.repo.external_dir, timeout=1)
+            self.assertTrue(res.timed_out)
+            self.assertEqual(res.stdout.count("MARKER_ONCE"), 1, res.stdout)
+            ready, _, _ = select.select([r_fd], [], [], 2.0)
+            self.assertEqual(ready, [r_fd])
+            raw_pid = os.read(r_fd, 64)
+            self.assertRegex(raw_pid.strip(), rb"^\d+$")
+            child_pid = int(raw_pid.strip())
+            # Only the SIGTERM-ignoring grandchild opens the FIFO write end; EOF proves it exited.
+            eof_ready, _, _ = select.select([r_fd], [], [], 2.0)
+            self.assertEqual(eof_ready, [r_fd])
+            self.assertEqual(os.read(r_fd, 1), b"")
+            self.assertIn(_process_termination_state(child_pid), ("reaped", "zombie"))
+        finally:
+            os.close(r_fd)
+            if child_pid is not None:
+                try:
+                    os.kill(child_pid, signal.SIGKILL)
+                except OSError:
+                    pass
 
     def test_21_b8_b9_b10_resume_soundness_and_state_dir_guards(self) -> None:
         reviewer, rev_log = self._make_dual_reviewer_stub("rev-b8")

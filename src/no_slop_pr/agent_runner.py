@@ -190,8 +190,9 @@ def _decode_partial(data: str | bytes | None) -> str:
 def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 0.3) -> None:
     """Terminate an agent or shell subprocess and its entire process group (SIGTERM -> grace -> SIGKILL)."""
     if os.name == "posix":
+        pgid = proc.pid
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            os.killpg(pgid, signal.SIGTERM)
         except OSError:
             pass
         try:
@@ -201,7 +202,7 @@ def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 0.3) 
         # Always SIGKILL the full process group even if the leader exited during grace_s,
         # so SIGTERM-ignoring child/grandchild processes are guaranteed killed.
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(pgid, signal.SIGKILL)
         except OSError:
             try:
                 proc.kill()
@@ -211,6 +212,15 @@ def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 0.3) 
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             pass
+        # Drain surviving process-group members briefly so kernel SIGKILL teardown and
+        # orphan reaping (e.g. PID 1 on Linux) finish before returning to the caller.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except OSError:
+                break
+            time.sleep(0.01)
     else:
         try:
             proc.terminate()

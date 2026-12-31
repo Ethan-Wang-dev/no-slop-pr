@@ -11,6 +11,22 @@ from no_slop_pr.git_ops import read_file_at_ref
 
 DEFAULT_CONFIG_FILENAME = ".no-slop-pr.yml"
 VALID_PROFILES = ("oss-pr", "internal-dev")
+VALID_ISSUE_POLICIES = ("require-endorsement", "always-strict", "trust-issue")
+MIN_RUN_ROUNDS = 1
+MAX_RUN_ROUNDS = 5
+DEFAULT_PROTECTED_PATHS: tuple[str, ...] = (
+    ".github/workflows/",
+    ".git/",
+    ".githooks/",
+    ".husky/",
+    ".no-slop-pr.yml",
+    ".claude/",
+    ".codex/",
+    ".gemini/",
+    ".cursor/",
+    "AGENTS.md",
+    "CLAUDE.md",
+)
 
 
 class ConfigError(ValueError):
@@ -48,21 +64,34 @@ class VerifyConfig:
 
 
 @dataclass(frozen=True)
+class RunPolicy:
+    issue_policy: str = "require-endorsement"
+    max_rounds: int = 2
+    protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS
+
+
+@dataclass(frozen=True)
 class Config:
     profile: str = "oss-pr"
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     checks: ChecksConfig = field(default_factory=ChecksConfig)
     verify: VerifyConfig = field(default_factory=VerifyConfig)
+    run: RunPolicy = field(default_factory=RunPolicy)
     source_path: str | None = None
 
 
-_SECTION_TYPES: dict[str, type] = {"budget": BudgetConfig, "checks": ChecksConfig, "verify": VerifyConfig}
+_SECTION_TYPES: dict[str, type] = {
+    "budget": BudgetConfig,
+    "checks": ChecksConfig,
+    "verify": VerifyConfig,
+    "run": RunPolicy,
+}
 _LEGACY_SECTION_KEYS: dict[str, frozenset[str]] = {"checks": frozenset({"block_secrets_and_paths"})}
 _SECTION_KEYS = {
     sec: frozenset(f.name for f in fields(cls)) | _LEGACY_SECTION_KEYS.get(sec, frozenset())
     for sec, cls in _SECTION_TYPES.items()
 }
-_LIST_KEYS = frozenset({"extra_blocked_patterns", "ignore_paths"})
+_LIST_KEYS = frozenset({"extra_blocked_patterns", "ignore_paths", "protected_paths"})
 _TOP_KEYS = frozenset({"profile", *_SECTION_TYPES})
 
 
@@ -73,6 +102,7 @@ def profile_defaults(profile: str) -> Config:
         return Config(
             profile="internal-dev",
             budget=BudgetConfig(None, None, None, None, True, False, 400, 10),
+            run=RunPolicy(issue_policy="trust-issue"),
         )
     raise ConfigError(f"Unknown profile {profile!r}; expected one of: {', '.join(VALID_PROFILES)}")
 
@@ -270,6 +300,10 @@ def parse_minimal_yaml(text: str) -> dict[str, Any]:
 
 
 def _coerce_field(name: str, type_str: str, val: Any) -> Any:
+    if type_str == "str":
+        if not isinstance(val, str) or not val.strip():
+            raise ConfigError(f"Config key {name!r} must be a non-empty string, got {val!r}")
+        return val.strip()
     if type_str == "bool":
         if not isinstance(val, bool):
             raise ConfigError(f"Config key {name!r} must be a boolean, got {val!r}")
@@ -322,7 +356,26 @@ def build_config(raw: dict[str, Any], profile_override: str | None = None, sourc
         except re.error as exc:
             raise ConfigError(f"Invalid regex in checks.extra_blocked_patterns ({pat!r}): {exc}") from exc
 
-    return Config(selected, merged["budget"], merged["checks"], merged["verify"], source_path)
+    run_policy: RunPolicy = merged["run"]
+    if run_policy.issue_policy not in VALID_ISSUE_POLICIES:
+        raise ConfigError(
+            f"Config key 'run.issue_policy' must be one of {', '.join(VALID_ISSUE_POLICIES)}, got {run_policy.issue_policy!r}"
+        )
+    if run_policy.max_rounds < MIN_RUN_ROUNDS or run_policy.max_rounds > MAX_RUN_ROUNDS:
+        raise ConfigError(
+            f"Config key 'run.max_rounds' must be between {MIN_RUN_ROUNDS} and {MAX_RUN_ROUNDS}, got {run_policy.max_rounds!r}"
+        )
+    if any(not p.strip() for p in run_policy.protected_paths):
+        raise ConfigError("run.protected_paths cannot contain empty entries")
+
+    return Config(
+        profile=selected,
+        budget=merged["budget"],
+        checks=merged["checks"],
+        verify=merged["verify"],
+        run=run_policy,
+        source_path=source_path,
+    )
 
 
 def load_config(

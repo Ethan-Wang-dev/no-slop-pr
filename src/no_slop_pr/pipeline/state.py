@@ -115,7 +115,12 @@ def load_state(path: str) -> tuple[str, RunState]:
     return state_dir, state
 
 
-def validate_resumable_state(state: RunState, *, expected_repo_root: str | None = None) -> None:
+def validate_resumable_state(
+    state: RunState,
+    *,
+    expected_repo_root: str | None = None,
+    allow_missing_repro: bool = False,
+) -> None:
     """Verify a loaded checkpoint belongs to the target repo and still has a valid worktree when required."""
     if state.phase in TERMINAL_RUN_PHASES:
         raise PipelineError(
@@ -149,6 +154,6 @@ def validate_resumable_state(state: RunState, *, expected_repo_root: str | None 
             raise PipelineError(
                 f"Checkpoint worktree branch mismatch: expected {state.branch_name!r}, found {wt_branch!r}"
             )
-    if state.phase in ("reproduced", "fixing", "verified"):
+    if state.phase in ("reproduced", "fixing", "verified") and not allow_missing_repro:
         if not state.repro_command or not state.repro_command.strip():
             raise PipelineError(f"Checkpoint in phase {state.phase!r} is missing repro_command")

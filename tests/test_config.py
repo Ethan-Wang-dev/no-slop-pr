@@ -140,6 +140,39 @@ class TestConfig(unittest.TestCase):
             ignored = load_config(repo.root, base_ref="main", no_config=True)
             self.assertEqual(ignored.budget.max_prod_net_lines, 35)
 
+    def test_run_policy_section_defaults_parsing_and_validation(self) -> None:
+        oss = profile_defaults("oss-pr")
+        dev = profile_defaults("internal-dev")
+        self.assertEqual((oss.run.issue_policy, oss.run.max_rounds), ("require-endorsement", 2))
+        self.assertEqual((dev.run.issue_policy, dev.run.max_rounds), ("trust-issue", 2))
+        self.assertIn(".github/workflows/", oss.run.protected_paths)
+        self.assertIn(".no-slop-pr.yml", oss.run.protected_paths)
+
+        yml = (
+            "profile: oss-pr\n"
+            "run:\n"
+            "  issue_policy: always-strict\n"
+            "  max_rounds: 4\n"
+            "  protected_paths:\n"
+            "    - .github/workflows/\n"
+            "    - deploy/**\n"
+            "    - Makefile\n"
+        )
+        cfg = build_config(parse_minimal_yaml(yml))
+        self.assertEqual(cfg.run.issue_policy, "always-strict")
+        self.assertEqual(cfg.run.max_rounds, 4)
+        self.assertEqual(cfg.run.protected_paths, (".github/workflows/", "deploy/**", "Makefile"))
+
+        for bad in (
+            "run:\n  issue_policy: invalid-mode\n",
+            "run:\n  max_rounds: 0\n",
+            "run:\n  max_rounds: 6\n",
+            "run:\n  protected_paths: ['']\n",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ConfigError):
+                    build_config(parse_minimal_yaml(bad))
+
 
 if __name__ == "__main__":
     unittest.main()

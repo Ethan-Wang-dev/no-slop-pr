@@ -29,6 +29,7 @@ DEFAULT_MAX_COMMENT_CHARS = 2_000
 DEFAULT_MAX_TOTAL_ISSUE_CHARS = 32_000
 DEFAULT_MAX_CONTRACT_FILE_CHARS = 3_000
 DEFAULT_MAX_TOTAL_CONTRACT_CHARS = 8_000
+MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
 JsonFetcher = Callable[[str, dict[str, str]], Any]
 
@@ -155,6 +156,10 @@ def fetch_github_issue(
     all_notes.extend(f"body: {n}" for n in b_notes)
     clean_body = _truncate(clean_body.strip(), max_body_chars, "issue body")
 
+    raw_issue_assoc = issue_data.get("author_association")
+    issue_assoc = raw_issue_assoc.strip().upper() if isinstance(raw_issue_assoc, str) and raw_issue_assoc.strip() else "NONE"
+    comment_assocs: list[str] = []
+
     comments_count = issue_data.get("comments", 0)
     rendered_comments: list[str] = []
     fetched_count = 0
@@ -166,6 +171,9 @@ def fetch_github_issue(
         for idx, item in enumerate(raw_comments[:max_comments], start=1):
             if not isinstance(item, dict):
                 continue
+            raw_c_assoc = item.get("author_association")
+            c_assoc = raw_c_assoc.strip().upper() if isinstance(raw_c_assoc, str) and raw_c_assoc.strip() else "NONE"
+            comment_assocs.append(c_assoc)
             c_user = item.get("user")
             c_author = c_user.get("login") if isinstance(c_user, dict) and isinstance(c_user.get("login"), str) else "unknown"
             c_body_raw = item.get("body")
@@ -175,9 +183,13 @@ def fetch_github_issue(
             all_notes.extend(f"comment#{idx}: {n}" for n in c_notes)
             c_body = _truncate(c_body, max_comment_chars, f"comment #{idx}")
             c_at = item.get("created_at") if isinstance(item.get("created_at"), str) else ""
-            header = f"### Comment {idx} by @{c_author}" + (f" ({c_at})" if c_at else "")
+            header = f"### Comment {idx} by @{c_author} ({c_assoc}" + (f", {c_at})" if c_at else ")")
             rendered_comments.append(f"{header}\n{c_body}")
             fetched_count += 1
+
+    maintainer_endorsed = issue_assoc in MAINTAINER_ASSOCIATIONS or any(
+        assoc in MAINTAINER_ASSOCIATIONS for assoc in comment_assocs
+    )
 
     parts = [clean_body or "(empty issue body)"]
     if rendered_comments:
@@ -199,6 +211,9 @@ def fetch_github_issue(
         "state": issue_data.get("state") if isinstance(issue_data.get("state"), str) else None,
         "labels": labels,
         "comments_fetched": fetched_count,
+        "author_association": issue_assoc,
+        "comment_author_associations": sorted(set(comment_assocs)),
+        "maintainer_endorsed": maintainer_endorsed,
         "sanitization_notes": all_notes,
     }
     if repo_root is not None:

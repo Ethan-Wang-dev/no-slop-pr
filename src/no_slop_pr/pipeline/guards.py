@@ -1,28 +1,18 @@
-"""Deterministic pre-flight heterogeneity, untrusted-path, and repro-tamper guards (Layer 1)."""
+"""Deterministic pre-flight heterogeneity, protected-path, issue-policy, and repro-tamper guards (Layer 1)."""
 
 from __future__ import annotations
 
+import fnmatch
 import os
 from typing import Sequence
 
+from no_slop_pr.config import DEFAULT_PROTECTED_PATHS, VALID_ISSUE_POLICIES
 from no_slop_pr.git_ops import hash_files
+from no_slop_pr.models import TaskBrief
 from no_slop_pr.verify import extract_model_family, is_placeholder_model, normalize_model_id
 
-UNTRUSTED_SENSITIVE_PREFIXES: tuple[str, ...] = (
-    ".github/workflows/",
-    ".git/",
-    ".githooks/",
-    ".husky/",
-    ".claude/",
-    ".codex/",
-    ".gemini/",
-    ".cursor/",
-)
-UNTRUSTED_SENSITIVE_FILES: frozenset[str] = frozenset({
-    ".no-slop-pr.yml",
-    "agents.md",
-    "claude.md",
-})
+UNTRUSTED_SENSITIVE_PREFIXES: tuple[str, ...] = tuple(p for p in DEFAULT_PROTECTED_PATHS if p.endswith("/"))
+UNTRUSTED_SENSITIVE_FILES: frozenset[str] = frozenset(p.lower() for p in DEFAULT_PROTECTED_PATHS if not p.endswith("/"))
 
 
 def check_heterogeneity(
@@ -71,22 +61,37 @@ def _norm_rel(path: str) -> str:
     return norm
 
 
-def is_sensitive_untrusted_path(rel_path: str) -> bool:
-    """True when `rel_path` targets CI workflows, git/hook internals, gate config, or agent instruction files."""
+def _matches_protected_pattern(norm_lower: str, pattern: str) -> bool:
+    pat = _norm_rel(pattern.strip()).lower()
+    if not pat:
+        return False
+    if pat.endswith("/"):
+        return norm_lower.startswith(pat) or f"/{pat}" in norm_lower
+    if any(ch in pat for ch in ("*", "?", "[")):
+        return fnmatch.fnmatch(norm_lower, pat)
+    if "/" not in pat:
+        return norm_lower == pat or os.path.basename(norm_lower) == pat
+    return norm_lower == pat
+
+
+def is_sensitive_untrusted_path(
+    rel_path: str,
+    *,
+    protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
+) -> bool:
+    """True when `rel_path` matches any configured protected path pattern."""
     norm = _norm_rel(rel_path).lower()
-    if any(norm.startswith(prefix) or f"/{prefix}" in norm for prefix in UNTRUSTED_SENSITIVE_PREFIXES):
-        return True
-    base = os.path.basename(norm)
-    return norm in UNTRUSTED_SENSITIVE_FILES or base in UNTRUSTED_SENSITIVE_FILES
+    return any(_matches_protected_pattern(norm, pat) for pat in protected_paths)
 
 
 def check_untrusted_sensitive_paths(
     changed_paths: Sequence[str],
     *,
     trust: str,
+    protected_paths: Sequence[str] = DEFAULT_PROTECTED_PATHS,
     allowlist: Sequence[str] = (),
 ) -> list[str]:
-    """Return sorted sensitive paths touched when `trust == 'untrusted'` (empty for trusted briefs)."""
+    """Return sorted protected paths touched when `trust == 'untrusted'` (empty for trusted briefs)."""
     if trust != "untrusted":
         return []
     allowed = {_norm_rel(p).lower() for p in allowlist}
@@ -95,7 +100,7 @@ def check_untrusted_sensitive_paths(
         norm = _norm_rel(raw)
         if norm.lower() in allowed:
             continue
-        if is_sensitive_untrusted_path(norm):
+        if is_sensitive_untrusted_path(norm, protected_paths=protected_paths):
             violations.append(norm)
     return sorted(set(violations))
 
@@ -117,3 +122,23 @@ def check_repro_tamper(
             status = "deleted" if actual_sha == "<missing>" else "modified"
             violations.append(f"{rel} was {status} during fix")
     return violations
+
+
+def is_issue_endorsed(
+    brief: TaskBrief,
+    *,
+    issue_policy: str = "require-endorsement",
+    confirmed_issue: bool = False,
+) -> bool:
+    """Decide whether `brief.issue_url` lifts COLD_PATH_PRECONDITIONS under the active `issue_policy`."""
+    if issue_policy not in VALID_ISSUE_POLICIES:
+        raise ValueError(f"Unknown issue_policy {issue_policy!r}; expected one of {', '.join(VALID_ISSUE_POLICIES)}")
+    if not brief.issue_url:
+        return False
+    if confirmed_issue:
+        return True
+    if issue_policy == "always-strict":
+        return False
+    if issue_policy == "trust-issue":
+        return True
+    return brief.raw_metadata.get("maintainer_endorsed") is True

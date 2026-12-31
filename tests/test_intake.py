@@ -35,6 +35,7 @@ from no_slop_pr.pipeline import (
     check_heterogeneity,
     check_repro_tamper,
     check_untrusted_sensitive_paths,
+    is_issue_endorsed,
     load_state,
     save_state,
     validate_resumable_state,
@@ -189,7 +190,43 @@ class TestBriefAndGithubIntake(unittest.TestCase):
             self.assertNotIn("Comment 4", brief.body)
             self.assertIn("AGENTS.md", brief.raw_metadata["repo_contracts"])
             self.assertNotIn("CONTRIBUTING.md", brief.raw_metadata["repo_contracts"])
+            self.assertEqual(brief.raw_metadata["author_association"], "NONE")
+            self.assertFalse(brief.raw_metadata["maintainer_endorsed"])
+            self.assertFalse(is_issue_endorsed(brief))
+            self.assertTrue(is_issue_endorsed(brief, confirmed_issue=True))
             self.assertEqual(len(seen_urls), 2)
+
+            # Maintainer endorsement detection: OWNER/MEMBER/COLLABORATOR on issue or comment, always trust="untrusted"
+            for label, issue_assoc, comment_assocs, expected in (
+                ("owner_author", "OWNER", [], True),
+                ("member_author", "MEMBER", [], True),
+                ("collaborator_comment", "NONE", ["NONE", "COLLABORATOR"], True),
+                ("contributor_only", "CONTRIBUTOR", ["FIRST_TIME_CONTRIBUTOR"], False),
+            ):
+                with self.subTest(label=label):
+                    def _assoc_fetch(
+                        api_url: str,
+                        _h: dict[str, str],
+                        ia: str = issue_assoc,
+                        cas: list[str] = comment_assocs,
+                    ) -> Any:
+                        if api_url.endswith("/comments?per_page=20"):
+                            return [
+                                {"user": {"login": f"c{i}"}, "author_association": a, "body": "ok"}
+                                for i, a in enumerate(cas)
+                            ]
+                        return {
+                            "title": "Issue title",
+                            "body": "Body",
+                            "author_association": ia,
+                            "comments": len(cas),
+                            "user": {"login": "reporter"},
+                        }
+
+                    b_assoc = fetch_github_issue("https://github.com/org/demo/issues/101", fetcher=_assoc_fetch)
+                    self.assertEqual(b_assoc.trust, "untrusted")
+                    self.assertEqual(b_assoc.raw_metadata["maintainer_endorsed"], expected)
+                    self.assertEqual(is_issue_endorsed(b_assoc), expected)
 
             # Pull request payload on /issues/N is rejected
             with self.assertRaises(IntakeError):

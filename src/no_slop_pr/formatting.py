@@ -95,7 +95,7 @@ def format_run_plan_human(plan: dict[str, Any]) -> str:
             f"reviewer={plan['reviewer_agent']}:{plan['reviewer_model'] or '(default)'} | "
             f"triage={plan['triage_agent']}:{plan['triage_model'] or '(default)'}"
         ),
-        f"limits: max_rounds={plan['max_rounds']}, timeout={plan['timeout']}s, cmd_timeout={plan['cmd_timeout']}s, profile={plan['profile']}, mode={plan['mode']}",
+        f"limits: max_rounds={plan['max_rounds']}, timeout={plan['timeout']}s, cmd_timeout={plan['cmd_timeout']}s, profile={plan['profile']}, mode={plan['mode']}, issue_policy={plan.get('issue_policy', 'require-endorsement')}",
         "phases:",
         *(f"  - {step}" for step in plan["phases"]),
     ]

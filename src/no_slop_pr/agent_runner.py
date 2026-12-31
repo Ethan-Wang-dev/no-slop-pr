@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from typing import Any, Callable, Sequence
 
 from no_slop_pr.git_ops import diff_worktree_snapshots, is_inside_repo, worktree_snapshot
@@ -30,6 +31,15 @@ class Adapter:
     binary: str
     family: str
     argv: Callable[[str | None, str | None], list[str]]
+
+
+@dataclass(frozen=True)
+class AgentExecResult:
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+    duration_s: float
 
 
 ADAPTERS: dict[str, Adapter] = {
@@ -55,18 +65,41 @@ ADAPTERS: dict[str, Adapter] = {
         lambda m, inst=None: ["gemini", *(["-m", m] if m else []), "-p", inst if inst is not None else GEMINI_INSTRUCTION],
     ),
 }
+CODING_ADAPTERS: dict[str, Adapter] = {
+    "claude": Adapter(
+        "claude",
+        "claude",
+        "claude",
+        lambda m, _inst=None: [
+            "claude", "-p", "--no-session-persistence", "--permission-mode", "acceptEdits",
+            *(["--model", m] if m else []),
+        ],
+    ),
+    "codex": Adapter(
+        "codex",
+        "codex",
+        "openai",
+        lambda m, _inst=None: ["codex", "exec", "--full-auto", *(["-m", m] if m else []), "-"],
+    ),
+    "gemini": Adapter(
+        "gemini",
+        "gemini",
+        "gemini",
+        lambda m, _inst=None: ["gemini", "-p", "", "--approval-mode", "auto_edit", *(["-m", m] if m else [])],
+    ),
+}
 AGENT_CHOICES = ("auto", *ADAPTERS, "custom")
 
 
-def resolve_agent(
+def _resolve_from_registry(
+    registry: dict[str, Adapter],
     agent: str,
     cmd: str | None,
     model: str | None,
-    author_model: str | None = None,
+    avoid_model: str | None = None,
     *,
     instruction: str | None = None,
 ) -> tuple[str, list[str]]:
-    """Return `(adapter_name, argv)`; untrusted data never enters argv (it goes on stdin)."""
     if model is not None and (not model or model.startswith("-") or any(c.isspace() for c in model)):
         raise AgentError(f"Invalid --model {model!r}: expected a non-empty model id without whitespace or a leading '-'")
     if agent == "custom":
@@ -80,15 +113,38 @@ def resolve_agent(
     if cmd:
         raise AgentError("--cmd is only valid with --agent custom")
     if agent != "auto":
-        if not shutil.which(ADAPTERS[agent].binary):
-            raise AgentError(f"Agent CLI {ADAPTERS[agent].binary!r} not found on PATH")
-        return agent, ADAPTERS[agent].argv(model, instruction)
-    found = [a for a in ADAPTERS.values() if shutil.which(a.binary)]
+        if not shutil.which(registry[agent].binary):
+            raise AgentError(f"Agent CLI {registry[agent].binary!r} not found on PATH")
+        return agent, registry[agent].argv(model, instruction)
+    found = [a for a in registry.values() if shutil.which(a.binary)]
     if not found:
-        raise AgentError(f"No agent CLI found on PATH (tried {', '.join(ADAPTERS)}); install one or pass --agent custom --cmd '...'")
-    author_fam = extract_model_family(author_model) if author_model else ""
-    chosen = next((a for a in found if a.family != author_fam), found[0])
+        raise AgentError(f"No agent CLI found on PATH (tried {', '.join(registry)}); install one or pass --agent custom --cmd '...'")
+    avoid_fam = extract_model_family(avoid_model) if avoid_model else ""
+    chosen = next((a for a in found if a.family != avoid_fam), found[0])
     return chosen.name, chosen.argv(model, instruction)
+
+
+def resolve_agent(
+    agent: str,
+    cmd: str | None,
+    model: str | None,
+    author_model: str | None = None,
+    *,
+    instruction: str | None = None,
+) -> tuple[str, list[str]]:
+    """Return `(adapter_name, argv)` for read-only agents; untrusted data never enters argv."""
+    return _resolve_from_registry(ADAPTERS, agent, cmd, model, author_model, instruction=instruction)
+
+
+def resolve_coding_agent(
+    agent: str,
+    cmd: str | None,
+    model: str | None,
+    *,
+    avoid_model: str | None = None,
+) -> tuple[str, list[str]]:
+    """Return `(adapter_name, argv)` for controlled read-write coding agents in an isolated worktree."""
+    return _resolve_from_registry(CODING_ADAPTERS, agent, cmd, model, avoid_model)
 
 
 def validate_issue_url(url: str) -> str:
@@ -107,33 +163,157 @@ def _tail(text: str) -> str:
     return " | ".join(text.strip().splitlines()[-5:])[-500:]
 
 
-def run_agent(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+def _decode_partial(data: str | bytes | None) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data
+
+
+def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 0.3) -> None:
+    """Terminate an agent or shell subprocess and its entire process group (SIGTERM -> grace -> SIGKILL)."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=grace_s)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+    else:
+        try:
+            proc.terminate()
+            proc.wait(timeout=grace_s)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=2.0)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def run_process_captured(
+    argv: list[str],
+    *,
+    cwd: str,
+    timeout: int,
+    stdin_text: str = "",
+    env_overrides: dict[str, str] | None = None,
+) -> AgentExecResult:
+    """Run a subprocess in its own process group, cleanly killing children on timeout or interrupt."""
+    env = dict(os.environ)
+    env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+    if env_overrides:
+        env.update(env_overrides)
+    started = time.monotonic()
     try:
         proc = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
-            text=True, encoding="utf-8", errors="replace", start_new_session=os.name == "posix",
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd,
+            env=env,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=os.name == "posix",
         )
     except FileNotFoundError as exc:
         raise AgentError(f"Agent CLI not found: {argv[0]!r}") from exc
     except OSError as exc:
         raise AgentError(f"Failed to start agent CLI {argv[0]!r}: {exc}") from exc
+
     try:
-        out, err = proc.communicate(prompt, timeout=timeout)
-    except subprocess.TimeoutExpired:
+        out, err = proc.communicate(stdin_text, timeout=timeout)
+        return AgentExecResult(
+            exit_code=proc.returncode,
+            stdout=out,
+            stderr=err,
+            timed_out=False,
+            duration_s=round(time.monotonic() - started, 3),
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial_out = _decode_partial(exc.stdout)
+        partial_err = _decode_partial(exc.stderr)
+        _terminate_process_group(proc)
         try:
-            if os.name == "posix":
-                os.killpg(proc.pid, signal.SIGKILL)  # agent CLIs may spawn helpers that hold the pipes open
-            else:
-                proc.kill()
-        except OSError:
-            proc.kill()
-        proc.communicate()
-        raise AgentError(f"Agent CLI {argv[0]!r} timed out after {timeout}s") from None
-    if proc.returncode != 0:
-        err_tail, out_tail = _tail(err), _tail(out)  # some CLIs (e.g. "Not logged in") report errors on stdout
+            rest_out, rest_err = proc.communicate(timeout=2.0)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            rest_out, rest_err = "", ""
+        return AgentExecResult(
+            exit_code=-1,
+            stdout=partial_out + (rest_out or ""),
+            stderr=partial_err + (rest_err or ""),
+            timed_out=True,
+            duration_s=round(time.monotonic() - started, 3),
+        )
+    except KeyboardInterrupt:
+        _terminate_process_group(proc)
+        raise
+
+
+def run_local_command(command: str, cwd: str, timeout: int) -> AgentExecResult:
+    """Execute a local verification/repro shell command inside `cwd` with process-group timeout cleanup."""
+    cleaned = command.strip()
+    if not cleaned:
+        raise AgentError("Local command must be non-empty")
+    argv = ["/bin/sh", "-c", cleaned] if os.name == "posix" else ["cmd", "/c", cleaned]
+    return run_process_captured(argv, cwd=cwd, timeout=timeout, stdin_text="")
+
+
+def run_coding_agent(
+    adapter: str,
+    argv: list[str],
+    prompt: str,
+    worktree_path: str,
+    timeout: int,
+) -> AgentExecResult:
+    """Run a controlled read-write coding agent inside an isolated worktree, returning structured results."""
+    if adapter == "custom" and any(PROMPT_FILE_TOKEN in tok for tok in argv):
+        require_tmp_outside(worktree_path, f"set TMPDIR to a directory outside the repo to use {PROMPT_FILE_TOKEN}")
+        try:
+            fd, path = tempfile.mkstemp(prefix="no-slop-pr-prompt-", suffix=".txt")
+        except OSError as exc:
+            raise AgentError(f"Cannot create prompt file: {exc}") from exc
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(prompt)
+            replaced = [tok.replace(PROMPT_FILE_TOKEN, path) for tok in argv]
+            return run_process_captured(replaced, cwd=worktree_path, timeout=timeout, stdin_text="")
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    return run_process_captured(argv, cwd=worktree_path, timeout=timeout, stdin_text=prompt)
+
+
+def run_agent(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+    res = run_process_captured(argv, cwd=cwd, timeout=timeout, stdin_text=prompt)
+    if res.timed_out:
+        raise AgentError(f"Agent CLI {argv[0]!r} timed out after {timeout}s")
+    if res.exit_code != 0:
+        err_tail, out_tail = _tail(res.stderr), _tail(res.stdout)  # some CLIs (e.g. "Not logged in") report errors on stdout
         parts = [*([f"stderr: {err_tail}"] if err_tail else []), *([f"stdout: {out_tail}"] if out_tail and len(err_tail) < 200 else [])]
-        raise AgentError(f"Agent CLI {argv[0]!r} exited with code {proc.returncode}: {' | '.join(parts) or '(no output)'}")
-    return out
+        raise AgentError(f"Agent CLI {argv[0]!r} exited with code {res.exit_code}: {' | '.join(parts) or '(no output)'}")
+    return res.stdout
 
 
 def run_agent_with_prompt_file(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:

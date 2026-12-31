@@ -192,32 +192,6 @@ It has zero circular imports, zero upward edges, zero function-body internal imp
 </picture>
 </div>
 
-## Controlled A/B Benchmark (`v0.4.0` vs `v0.4.1`)
-
-Real CLIs on a synthetic 18-module, 6,269-line Python repo. Both versions used the same coding CLI (Gemini) and independent reviewing CLI (Claude Opus).
-The bug: `parse_rate_limit_header` in the 448-line `src/app/parser.py` raises `ValueError` on RFC 7231 HTTP-date `Retry-After` headers.
-
-| Metric | `v0.4.0` | `v0.4.1` | Change |
-| --- | --- | --- | --- |
-| Outcome | `SHIP` on Round 2 | `SHIP` on Round 1 | |
-| Wall-clock time | `271.80s` | `185.55s` | `-31.7%` |
-| LLM calls | `6` (`4` coding + `2` reviewing) | `4` (`3` coding + `1` reviewing) | `-33.3%` |
-| Coding tokens, excluding cache reads | `188,321` | `132,935` | `-29.4%` |
-| Coding input tokens | `172,045` | `121,280` | |
-| Coding output tokens, including thinking | `16,276` | `11,655` | |
-| Coding `cache_read` tokens | `630,254` | `345,392` | `-45.2%` |
-| Reviewing tokens | `17,536` | `8,618` | `-50.9%` |
-| Reviewing cost (USD) | `$0.1533` | `$0.0707` | `-53.9%` |
-
-- **Where the savings came from**: `v0.4.1` used the `fast` L1 lane with no Angle B calls. Avoiding the second fix/review round removed two LLM calls, so totals fell more than the cost of most individual stages.
-- **What pre-hydration cost**: about 10.6KB of context moved upfront per stage. Total prompt bytes across stages rose from `17.7KB` to `45.5KB`.
-- **`repro` stage**: `-21.6%` time, `-18.8%` tokens, `-51.8%` `cache_read`.
-- **`fix` Round 1**: `-6.4%` tokens, `-25.7%` `cache_read`.
-- **`triage` stage**: `+4.4%` tokens, `-12.5%` output, measured before builtin stopword filtering was added.
-- **Sensitive-path routing (separate run)**: a change to `src/app/auth.py` (`+14/-11`, `+3` net prod lines) made `--review-lane auto` select `dual (L2)` because of the `auth` path. Angle A returned `SHIP`. Angle B returned `APPROVE` at `91/100` with `0` vetoes against a `90/100` threshold.
-
-These results cover one paired run on one bug in one synthetic repo. Other tasks, repos, and models will give different numbers.
-
 ## Why not X?
 
 | Tool | Role & where it runs | What it checks |

@@ -1,241 +1,319 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 720" width="920" height="720" role="img" aria-labelledby="title desc">
-  <title id="title">no-slop-pr v0.4.1 &#8212; What Maintainers Actually Wrote</title>
-  <desc id="desc">A hand-drawn whiteboard wall of six cards covering six distinct repositories, with zero duplicates, across TypeScript, Go, Rust and JavaScript. Four amber cards are human maintainer, repo owner or zero-edit approval records: orca, playwright and puppeteer, dsh-purge, and layerfs. Two green cards are official team reviews: claude-mem and multica. A summary strip below reads 82 merged external code PRs, 9 repos (660.5k stars), 89.1% merge rate, 81 in 4 days, median 53 to 75 minutes end-to-end.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 780" width="920" height="780" role="img" aria-labelledby="wall-title wall-desc">
+  <title id="wall-title">no-slop-pr v0.4.1 &#8212; What Maintainers Actually Wrote</title>
+  <desc id="wall-desc">Six tilted matte sticky notes pinned and taped on a hand-drawn whiteboard, covering 6 distinct repos across TypeScript, Go, Rust, and JavaScript: orca, playwright &amp; puppeteer, claude-mem, multica, dsh-purge, and layerfs. Four notes carry human maintainer reviews or records and two carry official team reviews. A proof strip below lists 82 merged external code PRs across 9 repos.</desc>
+  <style>
+    .hand{font-family:Virgil,'Bradley Hand','Segoe Print','Chalkboard SE','Comic Sans MS',cursive,sans-serif}
+    .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace}
+    .sans{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+    .bg{fill:#FFFDF9}
+    .dot{fill:#DFDBD2}
+    .frame{stroke:#C8C2B8}
+    .ink{fill:#1C1917}
+    .muted{fill:#57534E}
+    .line{stroke:#1C1917}
+    .soft{stroke:#78716C}
+    .sh{fill:#E7E2D8}
+    .wedge{fill:#78716C}
+    .n1{fill:#FEF9C3}
+    .n2{fill:#FFEDD5}
+    .n3{fill:#DCFCE7}
+    .n4{fill:#E0F2FE}
+    .n5{fill:#FEF3C7}
+    .n6{fill:#ECFCCB}
+    .f1{fill:#FDE68A}
+    .f4{fill:#BAE6FD}
+    .f5{fill:#FCD34D}
+    .h1{stroke:#FDE047}
+    .h2{stroke:#FDBA74}
+    .h3{stroke:#86EFAC}
+    .h4{stroke:#7DD3FC}
+    .h5{stroke:#FDE047}
+    .h6{stroke:#BEF264}
+    .ap{fill:#FFFBEB;stroke:#B45309}
+    .at{fill:#92400E}
+    .as{stroke:#D97706}
+    .gp{fill:#F0FDF4;stroke:#15803D}
+    .gt{fill:#166534}
+    .gs{stroke:#15803D}
+    .tape{fill:#EAE2CE;stroke:#B8B09E}
+    .crease{stroke:#B8B09E}
+    .pinsh{fill:#57534E}
+    .needle{stroke:#8A8580}
+    .pinline{stroke:#1C1917}
+    .red{fill:#DC2626}
+    .redhi{fill:#FCA5A5}
+    .grn{fill:#15803D}
+    .grnhi{fill:#86EFAC}
+    .amb{fill:#D97706}
+    .ambhi{fill:#FDE68A}
+  </style>
   <defs>
-    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#DFDBD2"/></pattern>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle class="dot" cx="10" cy="10" r="1"/>
+    </pattern>
+    <path id="p1" d="M1 1.5 Q102 -1.2 204 0.6 Q306 2 407 0.8 Q409 76 408 152 L384 176 Q194 177.6 1 175.2 Q-1.4 88 1 1.5 Z"/>
+    <path id="p2" d="M0.8 0.6 Q104 2.2 206 0.4 Q310 -1.4 407.4 1.2 Q406.4 90 408.2 175.4 Q300 177.4 202 175.6 Q98 174.2 0.4 176 Q2 86 0.8 0.6 Z"/>
+    <path id="p3" d="M1.2 1 Q100 -1 202 1.2 Q304 2 407 0.2 Q409.4 84 407 175.2 Q310 174.4 208 176.4 Q100 177.6 0.6 175.4 Q-1.2 92 1.2 1 Z"/>
+    <path id="p4" d="M0.4 0.8 Q98 2.4 200 0.6 Q308 -1.2 408 1 Q406.6 74 408 152 L384 176 Q200 174.4 0.8 176 Q2 90 0.4 0.8 Z"/>
+    <path id="p5" d="M1 0.4 Q110 -1.4 210 1 Q302 2.2 407.4 0.6 Q409.2 78 408 152 L384 176 Q188 178 0.6 175 Q-1 84 1 0.4 Z"/>
+    <path id="p6" d="M0.6 1.2 Q96 -0.8 198 0.4 Q312 2.2 407.6 0.8 Q409 92 407.2 176 Q306 174.4 206 175.8 Q104 177.8 1 175.6 Q-1.4 80 0.6 1.2 Z"/>
+    <path id="wedge" d="M383.4 176 Q381.4 162 383.6 151.6 Q396 149.4 408 151.4 Z"/>
+    <path id="fold" d="M384 176 Q386.6 165 387 155 Q398 154.4 408 152 Q396.6 164.6 384 176 Z"/>
+    <path id="rule" d="M18 48.4 Q120 46.9 214 48.3 Q310 49.4 390 47.8"/>
+    <path id="arrow" d="M22 156.6 Q21.8 162.6 31 161.2 M27.4 158 L31.4 161.2 L27.8 164.6"/>
+    <path id="tapeshape" d="M-36 -10 Q0 -11 36.5 -9.6 L33.8 -6.4 L37 -3.4 L34 0 L37.2 3.2 L34.2 6.6 L36.6 10 Q0 9.2 -36.4 10.2 L-33.8 6.8 L-37 3.6 L-34 0.2 L-37.2 -3 L-34.4 -6.4 Z"/>
+    <path id="tapecrease" d="M-28 -5.4 Q-6 -6.6 18 -5.2 M-14 5 Q8 3.8 27 5.2"/>
+    <g id="human">
+      <circle cx="12" cy="5.2" r="2.1"/>
+      <path d="M7.9 12.4 Q8.1 8.4 12 8.3 Q15.9 8.4 16.1 12.4 Z"/>
+    </g>
+    <path id="boxcheck" d="M8.2 4 Q12 3.5 15.4 4 Q15.9 8 15.5 12 Q12 12.5 8.3 12.1 Q7.8 8 8.2 4 Z M9.9 8.1 L11.5 10 L14.2 5.9"/>
   </defs>
 
-  <!-- Canvas -->
-  <rect width="920" height="720" fill="#FFFDF9"/>
-  <rect width="920" height="720" fill="url(#dots)"/>
-  <path d="M10 9 Q240 7 460 8.6 T911 9 Q913 360 911.4 711 Q690 713 460 711.4 T9 711 Q7 360 10 9 Z" fill="none" stroke="#C8C2B8" stroke-width="1.5" stroke-linejoin="round"/>
+  <rect class="bg" width="920" height="780"/>
+  <rect width="920" height="780" fill="url(#dots)"/>
+  <path class="frame" d="M6 7 Q230 4.6 460 6 Q700 7.6 914 5.6 Q915.6 200 914 390 Q912.8 590 914.6 775 Q690 776.8 460 775.4 Q220 774 6 776 Q4.6 580 6.2 390 Q7.4 190 6 7 Z" fill="none" stroke-width="1.4" stroke-linejoin="round"/>
 
   <!-- Header -->
-  <text x="24" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700" fill="#1C1917">no-slop-pr v0.4.1</text>
-  <g font-family="Virgil, Segoe Print, Chalkboard SE, Bradley Hand, Comic Sans MS, cursive, sans-serif">
-    <text x="194" y="34" font-size="17" fill="#78716C">&#8212;</text>
-    <text x="218" y="34" font-size="19" font-weight="700" fill="#1C1917">What Maintainers Actually Wrote</text>
-    <text x="24" y="60" font-size="12" fill="#57534E">6 distinct repos (TS &#183; Go &#183; Rust &#183; JS) &#8212; verbatim reviews &amp; zero-edit merge records (2026)</text>
-  </g>
-  <path d="M219 43.5 q10 -4 20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0" fill="none" stroke="#B45309" stroke-width="1.8" stroke-linecap="round"/>
-
-  <!-- Legend -->
-  <g transform="translate(732 16)">
-    <path d="M9 0.4 Q84 -0.6 159 0.2 Q168.4 0.8 168 9.6 Q167.8 18.8 158.6 19 Q84 19.7 9.4 18.8 Q-0.3 18.6 0 9.4 Q0.2 0.6 9 0.4 Z" fill="#FEF3C7" stroke="#B45309" stroke-width="1.1"/>
-    <circle cx="11.5" cy="7" r="2.1" fill="#B45309"/>
-    <path d="M8 14 Q11.5 7.6 15 14 Z" fill="#B45309"/>
-    <text x="20" y="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#B45309">Human Maintainer (4)</text>
-  </g>
-  <g transform="translate(732 40)">
-    <path d="M9 0.4 Q84 -0.6 159 0.2 Q168.4 0.8 168 9.6 Q167.8 18.8 158.6 19 Q84 19.7 9.4 18.8 Q-0.3 18.6 0 9.4 Q0.2 0.6 9 0.4 Z" fill="#DCFCE7" stroke="#15803D" stroke-width="1.1"/>
-    <path d="M8 6 L15 5.8 L15.2 13 L8.2 13.2 Z M9.7 9.6 L11.2 11.2 L13.6 7.8" fill="none" stroke="#15803D" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="20" y="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#15803D">Official Team Review (2)</text>
+  <g>
+    <text class="mono ink" x="30" y="36" font-size="16" font-weight="700">no-slop-pr v0.4.1</text>
+    <text class="mono muted" x="202" y="36" font-size="16">&#8212;</text>
+    <text class="hand ink" x="222" y="36" font-size="20" font-weight="700" textLength="306" lengthAdjust="spacingAndGlyphs">What Maintainers Actually Wrote</text>
+    <path class="as" d="M222 42.6 Q234.75 40 247.5 42.6 T273 42.6 T298.5 42.6 T324 42.6 T349.5 42.6 T375 42.6 T400.5 42.6 T426 42.6 T451.5 42.6 T477 42.6 T502.5 42.6 T528 42.6" fill="none" stroke-width="2" stroke-linecap="round"/>
+    <text class="mono muted" x="30" y="59" font-size="11">6 distinct repos (TS &#183; Go &#183; Rust &#183; JS) &#8212; verbatim reviews &amp; zero-edit merge records (2026)</text>
+    <path class="as" d="M556 20.4 L558.6 26.6 L565.2 27 L560.2 31.4 L562 37.8 L556.2 34.4 L550.4 38 L552 31.4 L546.8 27.2 L553.6 26.6 Z" fill="none" stroke-width="1.3" stroke-linejoin="round"/>
+    <g transform="translate(732 17)">
+      <path class="ap" d="M8 0.5 Q79 -0.6 150 0.4 Q157.7 0.6 158 8.5 Q157.6 16.6 150 16.7 Q79 17.6 8 16.8 Q0.3 16.4 0 8.5 Q0.4 0.4 8 0.5 Z" stroke-width="1.1"/>
+      <use href="#human" class="at" transform="translate(0 0.4)"/>
+      <text class="mono at" x="22" y="11.8" font-size="9" font-weight="700">Human Maintainer (4)</text>
+    </g>
+    <g transform="translate(732 39)">
+      <path class="gp" d="M8 0.4 Q79 1.2 150 0.5 Q157.7 0.4 158 8.5 Q157.7 16.7 150 16.6 Q79 16 8 16.7 Q0.4 16.6 0 8.5 Q0.3 0.6 8 0.4 Z" stroke-width="1.1"/>
+      <use href="#boxcheck" class="gs" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 0.4)"/>
+      <text class="mono gt" x="22" y="11.8" font-size="9" font-weight="700">Official Team Review (2)</text>
+    </g>
   </g>
 
-  <!-- Card 1: orca -->
-  <g transform="translate(20 78)">
-    <path d="M2 1 Q110 -1.5 214 0.8 T427 0 Q429.5 82 427.5 165 Q320 167.5 212 165.4 T1 166.5 Q-1.5 84 2 1 Z" fill="#FFFFFF" stroke="#1C1917" stroke-width="1.6" stroke-linejoin="round"/>
-    <path d="M-2 2.5 Q210 -1 430 1.6 M426 -2 Q428 84 428.6 168 M430 164 Q214 168.5 -2 165 M0.5 169 Q2.5 82 0 -2" fill="none" stroke="#1C1917" stroke-width="0.85" stroke-linecap="round"/>
-    <path transform="translate(214 0) rotate(-3)" d="M-28 -6 L28 -6.4 L26.6 -3 L28.4 0 L26.8 3.2 L28 6 L-28 6.3 L-26.6 3 L-28.3 0 L-26.8 -3.2 Z" fill="#F5EED2" stroke="#C8C2B8" stroke-width="0.9" stroke-linejoin="round"/>
-    <g transform="translate(278 12)">
-      <path d="M9 0.4 Q67 -0.6 125 0.2 Q134.4 0.8 134 9.6 Q133.8 18.8 124.6 19 Q67 19.7 9.4 18.8 Q-0.3 18.6 0 9.4 Q0.2 0.6 9 0.4 Z" fill="#FEF3C7" stroke="#B45309" stroke-width="1.1"/>
-      <circle cx="11.5" cy="7" r="2.1" fill="#B45309"/>
-      <path d="M8 14 Q11.5 7.6 15 14 Z" fill="#B45309"/>
-      <text x="20" y="12.6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#B45309">HUMAN CORE MAINTAINER</text>
-    </g>
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-      <text x="22" y="27" font-size="15" font-weight="700" fill="#1C1917">orca<tspan dx="9" font-size="13" font-weight="400" fill="#78716C">#94186</tspan></text>
-      <text x="22" y="45" font-size="10.5" fill="#57534E">Multi-agent workbench &#183; TS &#183; 227.7k&#9733; &#183; 2 files, +183/-18</text>
-    </g>
-    <path d="M22 54 Q120 52.6 214 54.2 T406 53.6" fill="none" stroke="#C8C2B8" stroke-width="0.9" stroke-linecap="round"/>
-    <path d="M26 63 Q20 66 20.5 72 Q21 76 24.4 75.6 Q27.6 75 27 71.6 Q26.4 69 23.8 69.4 Q24 66.4 27 64.6 Z M35 63 Q29 66 29.5 72 Q30 76 33.4 75.6 Q36.6 75 36 71.6 Q35.4 69 32.8 69.4 Q33 66.4 36 64.6 Z" fill="#DFDBD2"/>
-    <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-      <text font-size="12.5" fill="#1C1917">
-        <tspan x="42" y="73">&#8220;Accepted as is. It needs a click in the short time</tspan>
-        <tspan x="42" y="91">between a focused duplicate closing and the move</tspan>
-        <tspan x="42" y="109">settling, and the PR's Risk section names it. One</tspan>
-        <tspan x="42" y="127">more click undoes it.&#8221;</tspan>
-      </text>
-      <text x="42" y="154" font-size="11" font-style="italic" fill="#78716C">Risk section overruled defensive bot feedback</text>
-    </g>
-    <path d="M25 145 Q24.6 151 28 151 L35 150.8 M32 148 L35.4 150.8 L32.2 153.6" fill="none" stroke="#B45309" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Margin doodles -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.2" opacity="0.7">
+    <path class="soft" d="M450 188 Q461 172 473 181" stroke-dasharray="3 3.4"/>
+    <path class="soft" d="M469 177 L473.6 181.4 L467.8 183.4"/>
+    <path class="soft" d="M473 384 Q461 399 450 389" stroke-dasharray="3 3.4"/>
+    <path class="soft" d="M454.6 387.6 L449.6 388.6 L451.6 393.6"/>
+    <path class="gs" d="M455 602 Q457.6 604 459 607.4 Q462 600.4 467.4 596.4"/>
   </g>
 
-  <!-- Card 2: playwright and puppeteer (factual record) -->
-  <g transform="translate(472 78)">
-    <path d="M1 2 Q108 0.2 216 -0.6 T427.6 1.2 Q426 84 428 165.6 Q318 164 210 166.4 T0.6 165 Q2.4 82 1 2 Z" fill="#FEFCE8" stroke="#1C1917" stroke-width="1.6" stroke-linejoin="round"/>
-    <path d="M-2 0 Q214 3 430 -0.4 M428.4 -2 Q426.6 82 427.4 168.4 M430 166.6 Q212 163.8 -2 167 M-0.4 168.6 Q-1.6 84 1.6 -2" fill="none" stroke="#1C1917" stroke-width="0.85" stroke-linecap="round"/>
-    <g transform="translate(214 0)">
-      <path d="M0 2 L-2.4 9.4" fill="none" stroke="#1C1917" stroke-width="1.4" stroke-linecap="round"/>
-      <path d="M-6 -4 Q-5.8 -9.6 0.2 -9.8 Q6.2 -9.4 6 -3.8 Q5.8 1.9 -0.2 2 Q-6 1.7 -6 -4 Z" fill="#B45309" stroke="#1C1917" stroke-width="1.1" stroke-linejoin="round"/>
-      <path d="M-3 -4.6 Q-2.6 -7.2 0 -7.4" fill="none" stroke="#FEF3C7" stroke-width="1.4" stroke-linecap="round"/>
+  <!-- Note 1: orca -->
+  <g transform="translate(30 82) rotate(-1.8 204 88)">
+    <use href="#p1" class="sh" transform="translate(5 6)"/>
+    <use href="#p1" class="n1 line" stroke-width="1.5" stroke-linejoin="round"/>
+    <path class="line" d="M-2 2.6 Q200 -1.4 410 2 M406.2 -1.6 Q407 80 409.4 150 M386 174.6 Q200 178.8 -1.6 174 M2.6 177.4 Q-0.6 90 2.2 -1.8" fill="none" stroke-width="0.6" stroke-linecap="round"/>
+    <use href="#wedge" class="wedge" fill-opacity="0.3"/>
+    <use href="#fold" class="f1 line" stroke-width="1.3" stroke-linejoin="round"/>
+    <use href="#rule" class="line" fill="none" stroke-width="0.8" stroke-opacity="0.18"/>
+    <text class="mono ink" x="20" y="25" font-size="14" font-weight="700">orca <tspan class="muted" font-size="12" font-weight="400">#94186</tspan></text>
+    <g transform="translate(268 12)">
+      <path class="ap" d="M8 0.5 Q62 -0.6 117 0.4 Q124.7 0.6 125 8 Q124.6 15.6 117 15.7 Q62 16.6 8 15.8 Q0.3 15.4 0 8 Q0.4 0.4 8 0.5 Z" stroke-width="1"/>
+      <use href="#human" class="at"/>
+      <text class="mono at" x="19" y="10.8" font-size="7.8" font-weight="700">HUMAN CORE MAINTAINER</text>
     </g>
-    <g transform="translate(258 12)">
-      <path d="M9 0.4 Q77 -0.6 145 0.2 Q154.4 0.8 154 9.6 Q153.8 18.8 144.6 19 Q77 19.7 9.4 18.8 Q-0.3 18.6 0 9.4 Q0.2 0.6 9 0.4 Z" fill="#FEF3C7" stroke="#B45309" stroke-width="1.1"/>
-      <circle cx="11.5" cy="7" r="2.1" fill="#B45309"/>
-      <path d="M8 14 Q11.5 7.6 15 14 Z" fill="#B45309"/>
-      <text x="20" y="12.6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#B45309">HUMAN ZERO-EDIT APPROVALS</text>
+    <text class="mono muted" x="20" y="40" font-size="9.8">Multi-agent workbench &#183; TS &#183; 227.7k&#9733; &#183; 2 files, +183/-18</text>
+    <path class="h1" d="M25 70.6 Q46 68.8 66 70.2 Q88 71.4 107 69.6" fill="none" stroke-width="14.5" stroke-linecap="round"/>
+    <text class="hand ink" font-size="14">
+      <tspan x="20" y="75">&#8220;Accepted as is. It needs a click in the short time</tspan>
+      <tspan x="20" y="94">between a focused duplicate closing and the move</tspan>
+      <tspan x="20" y="113">settling, and the PR's Risk section names it.</tspan>
+      <tspan x="20" y="132">One more click undoes it.&#8221;</tspan>
+    </text>
+    <use href="#arrow" class="soft" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="sans muted" x="38" y="164" font-size="10.3" font-style="italic">Risk section overruled defensive bot feedback</text>
+    <g transform="translate(204 -2) rotate(-3.5)">
+      <use href="#tapeshape" class="tape" fill-opacity="0.94" stroke-width="1.2" stroke-linejoin="round"/>
+      <use href="#tapecrease" class="crease" fill="none" stroke-width="0.7" stroke-linecap="round"/>
     </g>
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-      <text x="22" y="27" font-size="15" font-weight="700" fill="#1C1917">playwright &amp; puppeteer</text>
-      <text x="22" y="45" font-size="10.5" fill="#57534E">Browser automation &#183; TS &#183; 104k&#9733; &amp; 96k&#9733;</text>
-    </g>
-    <path d="M22 54 Q120 52.6 214 54.2 T406 53.6" fill="none" stroke="#C8C2B8" stroke-width="0.9" stroke-linecap="round"/>
-    <g fill="none" stroke="#B45309" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M23.6 66 L27.2 70 Q30 64.2 34.4 61"/>
-      <path d="M23.6 93.5 L27.2 97.5 Q30 91.7 34.4 88.5"/>
-      <path d="M23.6 121 L27.2 125 Q30 119.2 34.4 116"/>
-    </g>
-    <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-      <text font-size="11.4" fill="#1C1917">
-        <tspan x="42" y="69.5" font-weight="700" fill="#1C1917">playwright (104k&#9733;):</tspan>
-        <tspan x="42" y="82">7/7 merged with zero follow-up code edits.</tspan>
-      </text>
-      <text font-size="11.4" fill="#1C1917">
-        <tspan x="42" y="97" font-weight="700" fill="#1C1917">puppeteer (96k&#9733;):</tspan>
-        <tspan x="42" y="109.5">dual human APPROVED, zero comments (+17/-0 prod).</tspan>
-      </text>
-      <text font-size="11.4" fill="#1C1917">
-        <tspan x="42" y="124.5" font-weight="700" fill="#1C1917">openidea (18.3k&#9733;):</tspan>
-        <tspan x="42" y="137">12/12 merged on first pass.</tspan>
-      </text>
-      <text x="42" y="154" font-size="11" font-style="italic" fill="#78716C">Zero-edit merge track record across 3 TS repos</text>
-    </g>
-    <path d="M25 145 Q24.6 151 28 151 L35 150.8 M32 148 L35.4 150.8 L32.2 153.6" fill="none" stroke="#B45309" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 
-  <!-- Card 3: claude-mem -->
-  <g transform="translate(20 262)">
-    <path d="M1 2 Q108 0.2 216 -0.6 T427.6 1.2 Q426 84 428 165.6 Q318 164 210 166.4 T0.6 165 Q2.4 82 1 2 Z" fill="#F0FDF4" stroke="#1C1917" stroke-width="1.6" stroke-linejoin="round"/>
-    <path d="M-2 0 Q214 3 430 -0.4 M428.4 -2 Q426.6 82 427.4 168.4 M430 166.6 Q212 163.8 -2 167 M-0.4 168.6 Q-1.6 84 1.6 -2" fill="none" stroke="#1C1917" stroke-width="0.85" stroke-linecap="round"/>
-    <path transform="translate(11 4) rotate(-40)" d="M-20 -6 L20 -6.4 L18.7 -3 L20.4 0 L18.8 3.2 L20 6 L-20 6.3 L-18.6 3 L-20.3 0 L-18.8 -3.2 Z" fill="#F5EED2" stroke="#C8C2B8" stroke-width="0.9" stroke-linejoin="round"/>
-    <g transform="translate(278 12)">
-      <path d="M9 0.4 Q67 -0.6 125 0.2 Q134.4 0.8 134 9.6 Q133.8 18.8 124.6 19 Q67 19.7 9.4 18.8 Q-0.3 18.6 0 9.4 Q0.2 0.6 9 0.4 Z" fill="#DCFCE7" stroke="#15803D" stroke-width="1.1"/>
-      <path d="M8 6 L15 5.8 L15.2 13 L8.2 13.2 Z M9.7 9.6 L11.2 11.2 L13.6 7.8" fill="none" stroke="#15803D" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="20" y="12.6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#15803D">OFFICIAL MERGE REVIEW</text>
+  <!-- Note 2: playwright &amp; puppeteer -->
+  <g transform="translate(482 88) rotate(1.6 204 88)">
+    <use href="#p2" class="sh" transform="translate(5 6)"/>
+    <use href="#p2" class="n2 line" stroke-width="1.5" stroke-linejoin="round"/>
+    <path class="line" d="M-1.6 -0.8 Q210 3 409.6 -0.6 M409 -1.4 Q405.8 90 406.6 177.6 M409.8 174.2 Q206 178.4 -2 174.8 M2.2 177.6 Q-0.8 88 2.4 -1.6" fill="none" stroke-width="0.6" stroke-linecap="round"/>
+    <use href="#rule" class="line" fill="none" stroke-width="0.8" stroke-opacity="0.18"/>
+    <text class="mono ink" x="20" y="25" font-size="14" font-weight="700">playwright &amp; puppeteer</text>
+    <g transform="translate(249 12)">
+      <path class="ap" d="M8 0.4 Q72 1.2 136 0.5 Q143.7 0.4 144 8 Q143.7 15.7 136 15.6 Q72 15 8 15.7 Q0.4 15.6 0 8 Q0.3 0.6 8 0.4 Z" stroke-width="1"/>
+      <use href="#human" class="at"/>
+      <text class="mono at" x="19" y="10.8" font-size="7.8" font-weight="700">HUMAN ZERO-EDIT APPROVALS</text>
     </g>
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-      <text x="22" y="27" font-size="15" font-weight="700" fill="#1C1917">claude-mem<tspan dx="9" font-size="13" font-weight="400" fill="#78716C">#8429</tspan></text>
-      <text x="22" y="45" font-size="10.5" fill="#57534E">Cross-agent memory &#183; TS &#183; 124.7k&#9733; &#183; 3 files, +87/-10</text>
+    <text class="mono muted" x="20" y="40" font-size="9.8">Browser automation &#183; TS &#183; 104k&#9733; &amp; 96k&#9733;</text>
+    <path class="h2" d="M183 63.8 Q198 62.2 214 63.4 Q230 64.6 244 62.8" fill="none" stroke-width="14" stroke-linecap="round"/>
+    <path class="h2" d="M165 101 Q196 102.8 228 101.2 Q262 99.8 291 101.6" fill="none" stroke-width="14" stroke-linecap="round"/>
+    <g class="as" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M19.6 63.4 Q22.4 65.2 23.8 68.6 Q27 61 32.6 56.8"/>
+      <path d="M19.8 101 Q22.2 103.4 23.6 106.8 Q26.6 99.6 32.8 95"/>
+      <path d="M19.4 139.4 Q22.6 141.2 24 144.8 Q26.8 137.4 32.4 132.8"/>
     </g>
-    <path d="M22 54 Q120 52.6 214 54.2 T406 53.6" fill="none" stroke="#C8C2B8" stroke-width="0.9" stroke-linecap="round"/>
-    <path transform="translate(0 10)" d="M26 63 Q20 66 20.5 72 Q21 76 24.4 75.6 Q27.6 75 27 71.6 Q26.4 69 23.8 69.4 Q24 66.4 27 64.6 Z M35 63 Q29 66 29.5 72 Q30 76 33.4 75.6 Q36.6 75 36 71.6 Q35.4 69 32.8 69.4 Q33 66.4 36 64.6 Z" fill="#DFDBD2"/>
-    <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-      <text font-size="12.5" fill="#1C1917">
-        <tspan x="42" y="83">&#8220;The list of near-misses that must stay</tspan>
-        <tspan x="42" y="102">unchanged, and the 1 MiB hostile input, make</tspan>
-        <tspan x="42" y="121">this one easy to trust.&#8221;</tspan>
-      </text>
-      <text x="42" y="154" font-size="11" font-style="italic" fill="#78716C">Negative controls + hostile-input boundary check</text>
+    <text class="hand ink" font-size="13.5">
+      <tspan x="38" y="68">playwright (104k&#9733;):</tspan>
+      <tspan x="178" y="68">7/7 merged with zero</tspan>
+      <tspan x="38" y="86">follow-up code edits.</tspan>
+    </text>
+    <text class="hand ink" font-size="13.5">
+      <tspan x="38" y="106">puppeteer (96k&#9733;):</tspan>
+      <tspan x="160" y="106">dual human APPROVED,</tspan>
+      <tspan x="38" y="124">zero comments (+17/-0 prod).</tspan>
+    </text>
+    <text class="hand ink" font-size="13.5">
+      <tspan x="38" y="144">openidea (18.3k&#9733;):</tspan>
+      <tspan x="168" y="144">12/12 merged on first pass.</tspan>
+    </text>
+    <use href="#arrow" class="soft" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="sans muted" x="38" y="164" font-size="10.3" font-style="italic">Zero-edit merge track record across 3 TS repos</text>
+    <g transform="translate(204 -1)">
+      <ellipse class="pinsh" cx="8" cy="8" rx="6.6" ry="2.5" transform="rotate(24 8 8)" fill-opacity="0.38"/>
+      <path class="needle" d="M1.4 6 L3.6 12" fill="none" stroke-width="1.6" stroke-linecap="round"/>
+      <circle class="red pinline" r="7.5" stroke-width="1.3"/>
+      <path class="pinline" d="M4.6 -2.6 Q5.6 2.8 0.6 4.8 Q-2.4 5.4 -4.2 3.2" fill="none" stroke-width="0.9" stroke-opacity="0.45" stroke-linecap="round"/>
+      <path class="redhi" d="M-5 -0.8 Q-4.8 -5 -0.4 -5.4 Q-2.8 -3.6 -5 -0.8 Z"/>
     </g>
-    <path d="M25 145 Q24.6 151 28 151 L35 150.8 M32 148 L35.4 150.8 L32.2 153.6" fill="none" stroke="#15803D" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 
-  <!-- Card 4: multica -->
-  <g transform="translate(472 262)">
-    <path d="M2 1 Q110 -1.5 214 0.8 T427 0 Q429.5 82 427.5 165 Q320 167.5 212 165.4 T1 166.5 Q-1.5 84 2 1 Z" fill="#FFFFFF" stroke="#1C1917" stroke-width="1.6" stroke-linejoin="round"/>
-    <path d="M-2 2.5 Q210 -1 430 1.6 M426 -2 Q428 84 428.6 168 M430 164 Q214 168.5 -2 165 M0.5 169 Q2.5 82 0 -2" fill="none" stroke="#1C1917" stroke-width="0.85" stroke-linecap="round"/>
-    <path transform="translate(417 4) rotate(40)" d="M-20 -6 L20 -6.4 L18.7 -3 L20.4 0 L18.8 3.2 L20 6 L-20 6.3 L-18.6 3 L-20.3 0 L-18.8 -3.2 Z" fill="#F5EED2" stroke="#C8C2B8" stroke-width="0.9" stroke-linejoin="round"/>
-    <g transform="translate(282 12)">
-      <path d="M9 0.4 Q65 -0.6 121 0.2 Q130.4 0.8 130 9.6 Q129.8 18.8 120.6 19 Q65 19.7 9.4 18.8 Q-0.3 18.6 0 9.4 Q0.2 0.6 9 0.4 Z" fill="#DCFCE7" stroke="#15803D" stroke-width="1.1"/>
-      <path d="M8 6 L15 5.8 L15.2 13 L8.2 13.2 Z M9.7 9.6 L11.2 11.2 L13.6 7.8" fill="none" stroke="#15803D" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="20" y="12.6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#15803D">OFFICIAL TEAM REVIEW</text>
+  <!-- Note 3: claude-mem -->
+  <g transform="translate(30 298) rotate(1.4 204 88)">
+    <use href="#p3" class="sh" transform="translate(5 6)"/>
+    <use href="#p3" class="n3 line" stroke-width="1.5" stroke-linejoin="round"/>
+    <path class="line" d="M-1.8 2.2 Q190 -1.6 410 1.8 M406 -1.8 Q408 88 408.8 177.4 M409.6 176.8 Q200 174 -1.8 176.8 M-0.6 177.6 Q2.4 90 -0.4 -1.4" fill="none" stroke-width="0.6" stroke-linecap="round"/>
+    <use href="#rule" class="line" fill="none" stroke-width="0.8" stroke-opacity="0.18"/>
+    <text class="mono ink" x="20" y="25" font-size="14" font-weight="700">claude-mem <tspan class="muted" font-size="12" font-weight="400">#8429</tspan></text>
+    <g transform="translate(268 12)">
+      <path class="gp" d="M8 0.5 Q62 -0.6 117 0.4 Q124.7 0.6 125 8 Q124.6 15.6 117 15.7 Q62 16.6 8 15.8 Q0.3 15.4 0 8 Q0.4 0.4 8 0.5 Z" stroke-width="1"/>
+      <use href="#boxcheck" class="gs" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text class="mono gt" x="19" y="10.8" font-size="7.8" font-weight="700">OFFICIAL MERGE REVIEW</text>
     </g>
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-      <text x="22" y="27" font-size="15" font-weight="700" fill="#1C1917">multica<tspan dx="9" font-size="13" font-weight="400" fill="#78716C">#14208</tspan></text>
-      <text x="22" y="45" font-size="10.5" fill="#57534E">Multi-agent board &#183; Go &#183; 62.6k&#9733; &#183; 4 files, +90/-2</text>
+    <text class="mono muted" x="20" y="40" font-size="9.8">Cross-agent memory &#183; TS &#183; 124.7k&#9733; &#183; 3 files, +87/-10</text>
+    <path class="h3" d="M25 127.6 Q44 129.2 62 127.8 Q82 126.6 100 128.4" fill="none" stroke-width="14.5" stroke-linecap="round"/>
+    <text class="hand ink" font-size="14">
+      <tspan x="20" y="75">&#8220;The list of near-misses that must</tspan>
+      <tspan x="20" y="94">stay unchanged, and the 1 MiB hostile</tspan>
+      <tspan x="20" y="113">input, make this one</tspan>
+      <tspan x="20" y="132">easy to trust.&#8221;</tspan>
+    </text>
+    <use href="#arrow" class="soft" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="sans muted" x="38" y="164" font-size="10.3" font-style="italic">Negative controls + hostile-input boundary check</text>
+    <g transform="translate(204 -1)">
+      <ellipse class="pinsh" cx="8" cy="8" rx="6.6" ry="2.5" transform="rotate(24 8 8)" fill-opacity="0.38"/>
+      <path class="needle" d="M1.4 6 L3.6 12" fill="none" stroke-width="1.6" stroke-linecap="round"/>
+      <circle class="grn pinline" r="7.5" stroke-width="1.3"/>
+      <path class="pinline" d="M4.6 -2.6 Q5.6 2.8 0.6 4.8 Q-2.4 5.4 -4.2 3.2" fill="none" stroke-width="0.9" stroke-opacity="0.45" stroke-linecap="round"/>
+      <path class="grnhi" d="M-5 -0.8 Q-4.8 -5 -0.4 -5.4 Q-2.8 -3.6 -5 -0.8 Z"/>
     </g>
-    <path d="M22 54 Q120 52.6 214 54.2 T406 53.6" fill="none" stroke="#C8C2B8" stroke-width="0.9" stroke-linecap="round"/>
-    <path d="M26 63 Q20 66 20.5 72 Q21 76 24.4 75.6 Q27.6 75 27 71.6 Q26.4 69 23.8 69.4 Q24 66.4 27 64.6 Z M35 63 Q29 66 29.5 72 Q30 76 33.4 75.6 Q36.6 75 36 71.6 Q35.4 69 32.8 69.4 Q33 66.4 36 64.6 Z" fill="#DFDBD2"/>
-    <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-      <text font-size="12.5" fill="#1C1917">
-        <tspan x="42" y="73">&#8220;Adding the session ID to the status message both</tspan>
-        <tspan x="42" y="89">backends already send keeps the change small,</tspan>
-        <tspan x="42" y="105">and the open-stream tests show the ID arrives</tspan>
-        <tspan x="42" y="121">while the run is still in progress. We're merging</tspan>
-        <tspan x="42" y="137">this now.&#8221;</tspan>
-      </text>
-      <text x="42" y="154" font-size="11" font-style="italic" fill="#78716C">Small diff + open-stream proof -&gt; immediate merge</text>
-    </g>
-    <path d="M25 145 Q24.6 151 28 151 L35 150.8 M32 148 L35.4 150.8 L32.2 153.6" fill="none" stroke="#15803D" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 
-  <!-- Card 5: dsh-purge -->
-  <g transform="translate(20 446)">
-    <path d="M2 1 Q110 -1.5 214 0.8 T427 0 Q429.5 82 427.5 165 Q320 167.5 212 165.4 T1 166.5 Q-1.5 84 2 1 Z" fill="#FEFCE8" stroke="#1C1917" stroke-width="1.6" stroke-linejoin="round"/>
-    <path d="M-2 2.5 Q210 -1 430 1.6 M426 -2 Q428 84 428.6 168 M430 164 Q214 168.5 -2 165 M0.5 169 Q2.5 82 0 -2" fill="none" stroke="#1C1917" stroke-width="0.85" stroke-linecap="round"/>
-    <g transform="translate(214 0)">
-      <path d="M0 2 L-2.4 9.4" fill="none" stroke="#1C1917" stroke-width="1.4" stroke-linecap="round"/>
-      <path d="M-6 -4 Q-5.8 -9.6 0.2 -9.8 Q6.2 -9.4 6 -3.8 Q5.8 1.9 -0.2 2 Q-6 1.7 -6 -4 Z" fill="#B45309" stroke="#1C1917" stroke-width="1.1" stroke-linejoin="round"/>
-      <path d="M-3 -4.6 Q-2.6 -7.2 0 -7.4" fill="none" stroke="#FEF3C7" stroke-width="1.4" stroke-linecap="round"/>
+  <!-- Note 4: multica -->
+  <g transform="translate(482 290) rotate(-1.7 204 88)">
+    <use href="#p4" class="sh" transform="translate(5 6)"/>
+    <use href="#p4" class="n4 line" stroke-width="1.5" stroke-linejoin="round"/>
+    <path class="line" d="M-1.8 -0.6 Q204 3 409.8 -0.8 M409.4 -1.6 Q405.8 76 407 150.6 M386.4 177 Q196 173.4 -1.8 177.2 M-0.8 177.8 Q3 92 -1 -1.6" fill="none" stroke-width="0.6" stroke-linecap="round"/>
+    <use href="#wedge" class="wedge" fill-opacity="0.3"/>
+    <use href="#fold" class="f4 line" stroke-width="1.3" stroke-linejoin="round"/>
+    <use href="#rule" class="line" fill="none" stroke-width="0.8" stroke-opacity="0.18"/>
+    <text class="mono ink" x="20" y="25" font-size="14" font-weight="700">multica <tspan class="muted" font-size="12" font-weight="400">#14208</tspan></text>
+    <g transform="translate(226 12)">
+      <path class="gp" d="M8 0.4 Q60 1.2 112 0.5 Q119.7 0.4 120 8 Q119.7 15.7 112 15.6 Q60 15 8 15.7 Q0.4 15.6 0 8 Q0.3 0.6 8 0.4 Z" stroke-width="1"/>
+      <use href="#boxcheck" class="gs" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text class="mono gt" x="19" y="10.8" font-size="7.8" font-weight="700">OFFICIAL TEAM REVIEW</text>
     </g>
-    <g transform="translate(302 12)">
-      <path d="M9 0.4 Q55 -0.6 101 0.2 Q110.4 0.8 110 9.6 Q109.8 18.8 100.6 19 Q55 19.7 9.4 18.8 Q-0.3 18.6 0 9.4 Q0.2 0.6 9 0.4 Z" fill="#FEF3C7" stroke="#B45309" stroke-width="1.1"/>
-      <circle cx="11.5" cy="7" r="2.1" fill="#B45309"/>
-      <path d="M8 14 Q11.5 7.6 15 14 Z" fill="#B45309"/>
-      <text x="20" y="12.6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#B45309">HUMAN REPO OWNER</text>
+    <text class="mono muted" x="20" y="40" font-size="9.8">Multi-agent board &#183; Go &#183; 62.6k&#9733; &#183; 4 files, +90/-2</text>
+    <path class="h4" d="M25 137.8 Q58 136 92 137.6 Q128 139 161 137" fill="none" stroke-width="14.5" stroke-linecap="round"/>
+    <text class="hand ink" font-size="13.5">
+      <tspan x="20" y="69">&#8220;Adding the session ID to the status message both</tspan>
+      <tspan x="20" y="87">backends already send keeps the change small, and</tspan>
+      <tspan x="20" y="105">the open-stream tests show the ID arrives while</tspan>
+      <tspan x="20" y="123">the run is still in progress.</tspan>
+      <tspan x="20" y="142">We're merging this now.&#8221;</tspan>
+    </text>
+    <use href="#arrow" class="soft" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="sans muted" x="38" y="164" font-size="10.3" font-style="italic">Small diff + open-stream proof -&gt; immediate merge</text>
+    <g transform="translate(393 15.5) rotate(28)">
+      <use href="#tapeshape" class="tape" fill-opacity="0.94" stroke-width="1.2" stroke-linejoin="round"/>
+      <use href="#tapecrease" class="crease" fill="none" stroke-width="0.7" stroke-linecap="round"/>
     </g>
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-      <text x="22" y="27" font-size="15" font-weight="700" fill="#1C1917">dsh-purge<tspan dx="9" font-size="13" font-weight="400" fill="#78716C">#680</tspan></text>
-      <text x="22" y="45" font-size="10.5" fill="#57534E">Agent harness &#183; JS &#183; 23.6k&#9733; &#183; 2 files, +116/-5</text>
-    </g>
-    <path d="M22 54 Q120 52.6 214 54.2 T406 53.6" fill="none" stroke="#C8C2B8" stroke-width="0.9" stroke-linecap="round"/>
-    <path d="M26 63 Q20 66 20.5 72 Q21 76 24.4 75.6 Q27.6 75 27 71.6 Q26.4 69 23.8 69.4 Q24 66.4 27 64.6 Z M35 63 Q29 66 29.5 72 Q30 76 33.4 75.6 Q36.6 75 36 71.6 Q35.4 69 32.8 69.4 Q33 66.4 36 64.6 Z" fill="#DFDBD2"/>
-    <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-      <text font-size="12.5" fill="#1C1917">
-        <tspan x="42" y="73">&#8220;Thanks for the contribution. Preserved your</tspan>
-        <tspan x="42" y="89">original commit covering name conflicts,</tspan>
-        <tspan x="42" y="105">interrupted migrations, concurrent writes, and</tspan>
-        <tspan x="42" y="121">import-failure backups. Isolation tests passed</tspan>
-        <tspan x="42" y="137">on both ends.&#8221; <tspan font-size="11.5" fill="#57534E">(translated from ZH)</tspan></tspan>
-      </text>
-      <text x="42" y="154" font-size="11" font-style="italic" fill="#78716C">Original commit preserved for edge-case coverage</text>
-    </g>
-    <path d="M25 145 Q24.6 151 28 151 L35 150.8 M32 148 L35.4 150.8 L32.2 153.6" fill="none" stroke="#B45309" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 
-  <!-- Card 6: layerfs -->
-  <g transform="translate(472 446)">
-    <path d="M1 2 Q108 0.2 216 -0.6 T427.6 1.2 Q426 84 428 165.6 Q318 164 210 166.4 T0.6 165 Q2.4 82 1 2 Z" fill="#FFFFFF" stroke="#1C1917" stroke-width="1.6" stroke-linejoin="round"/>
-    <path d="M-2 0 Q214 3 430 -0.4 M428.4 -2 Q426.6 82 427.4 168.4 M430 166.6 Q212 163.8 -2 167 M-0.4 168.6 Q-1.6 84 1.6 -2" fill="none" stroke="#1C1917" stroke-width="0.85" stroke-linecap="round"/>
-    <path transform="translate(417 4) rotate(40)" d="M-20 -6 L20 -6.4 L18.7 -3 L20.4 0 L18.8 3.2 L20 6 L-20 6.3 L-18.6 3 L-20.3 0 L-18.8 -3.2 Z" fill="#F5EED2" stroke="#C8C2B8" stroke-width="0.9" stroke-linejoin="round"/>
-    <g transform="translate(302 12)">
-      <path d="M9 0.4 Q55 -0.6 101 0.2 Q110.4 0.8 110 9.6 Q109.8 18.8 100.6 19 Q55 19.7 9.4 18.8 Q-0.3 18.6 0 9.4 Q0.2 0.6 9 0.4 Z" fill="#FEF3C7" stroke="#B45309" stroke-width="1.1"/>
-      <circle cx="11.5" cy="7" r="2.1" fill="#B45309"/>
-      <path d="M8 14 Q11.5 7.6 15 14 Z" fill="#B45309"/>
-      <text x="20" y="12.6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#B45309">HUMAN MAINTAINER</text>
+  <!-- Note 5: dsh-purge -->
+  <g transform="translate(30 506) rotate(-1.3 204 88)">
+    <use href="#p5" class="sh" transform="translate(5 6)"/>
+    <use href="#p5" class="n5 line" stroke-width="1.5" stroke-linejoin="round"/>
+    <path class="line" d="M-1.8 1.8 Q220 -1.8 409.8 2 M406 -1.6 Q407.4 78 409.4 150.4 M386.2 174.4 Q190 176 -2 176.6 M2.4 177 Q0.8 90 -0.6 -1.6" fill="none" stroke-width="0.6" stroke-linecap="round"/>
+    <use href="#wedge" class="wedge" fill-opacity="0.3"/>
+    <use href="#fold" class="f5 line" stroke-width="1.3" stroke-linejoin="round"/>
+    <use href="#rule" class="line" fill="none" stroke-width="0.8" stroke-opacity="0.18"/>
+    <text class="mono ink" x="20" y="25" font-size="14" font-weight="700">dsh-purge <tspan class="muted" font-size="12" font-weight="400">#680</tspan></text>
+    <g transform="translate(292 12)">
+      <path class="ap" d="M8 0.5 Q50 -0.6 93 0.4 Q100.7 0.6 101 8 Q100.6 15.6 93 15.7 Q50 16.6 8 15.8 Q0.3 15.4 0 8 Q0.4 0.4 8 0.5 Z" stroke-width="1"/>
+      <use href="#human" class="at"/>
+      <text class="mono at" x="19" y="10.8" font-size="7.8" font-weight="700">HUMAN REPO OWNER</text>
     </g>
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-      <text x="22" y="27" font-size="15" font-weight="700" fill="#1C1917">layerfs<tspan dx="9" font-size="13" font-weight="400" fill="#78716C">#1744</tspan></text>
-      <text x="22" y="45" font-size="10.5" fill="#57534E">Sandbox filesystem &#183; Rust &#183; 3.7k&#9733; &#183; 3 files, +354/-11</text>
+    <text class="mono muted" x="20" y="40" font-size="9.8">Agent harness &#183; JS &#183; 23.6k&#9733; &#183; 2 files, +116/-5</text>
+    <path class="h5" d="M25 82.2 Q70 84 112 82.4 Q158 81 201 83" fill="none" stroke-width="14.5" stroke-linecap="round"/>
+    <text class="hand ink" font-size="13.5">
+      <tspan x="20" y="69">&#8220;Thanks for the contribution.</tspan>
+      <tspan x="20" y="87">Preserved your original commit covering name</tspan>
+      <tspan x="20" y="105">conflicts, interrupted migrations, concurrent writes,</tspan>
+      <tspan x="20" y="123">and import-failure backups. Isolation tests passed</tspan>
+      <tspan x="20" y="141">on both ends.&#8221;</tspan>
+      <tspan class="sans muted" font-size="10.3">(translated from ZH)</tspan>
+    </text>
+    <use href="#arrow" class="soft" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="sans muted" x="38" y="164" font-size="10.3" font-style="italic">Original commit preserved for edge-case coverage</text>
+    <g transform="translate(204 -1)">
+      <ellipse class="pinsh" cx="8" cy="8" rx="6.6" ry="2.5" transform="rotate(24 8 8)" fill-opacity="0.38"/>
+      <path class="needle" d="M1.4 6 L3.6 12" fill="none" stroke-width="1.6" stroke-linecap="round"/>
+      <circle class="amb pinline" r="7.5" stroke-width="1.3"/>
+      <path class="pinline" d="M4.6 -2.6 Q5.6 2.8 0.6 4.8 Q-2.4 5.4 -4.2 3.2" fill="none" stroke-width="0.9" stroke-opacity="0.45" stroke-linecap="round"/>
+      <path class="ambhi" d="M-5 -0.8 Q-4.8 -5 -0.4 -5.4 Q-2.8 -3.6 -5 -0.8 Z"/>
     </g>
-    <path d="M22 54 Q120 52.6 214 54.2 T406 53.6" fill="none" stroke="#C8C2B8" stroke-width="0.9" stroke-linecap="round"/>
-    <path d="M26 63 Q20 66 20.5 72 Q21 76 24.4 75.6 Q27.6 75 27 71.6 Q26.4 69 23.8 69.4 Q24 66.4 27 64.6 Z M35 63 Q29 66 29.5 72 Q30 76 33.4 75.6 Q36.6 75 36 71.6 Q35.4 69 32.8 69.4 Q33 66.4 36 64.6 Z" fill="#DFDBD2"/>
-    <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-      <text font-size="12.5" fill="#1C1917">
-        <tspan x="42" y="73">&#8220;Thank you for the fix and the end-to-end</tspan>
-        <tspan x="42" y="91">pagination tests. I resolved the comment conflict</tspan>
-        <tspan x="42" y="109">in view.rs and updated the test sandbox record</tspan>
-        <tspan x="42" y="127">to match current main.&#8221;</tspan>
-      </text>
-      <text x="42" y="154" font-size="11" font-style="italic" fill="#78716C">Maintainer rebased personally for solid E2E tests</text>
+  </g>
+
+  <!-- Note 6: layerfs -->
+  <g transform="translate(482 511) rotate(1.9 204 88)">
+    <use href="#p6" class="sh" transform="translate(5 6)"/>
+    <use href="#p6" class="n6 line" stroke-width="1.5" stroke-linejoin="round"/>
+    <path class="line" d="M-1.6 -0.4 Q200 2.8 409.8 -0.6 M409.2 -1.4 Q406 90 409 177.8 M409.6 174.4 Q210 178 -1.8 174.2 M2.6 177.4 Q0.4 86 2 -1.6" fill="none" stroke-width="0.6" stroke-linecap="round"/>
+    <use href="#rule" class="line" fill="none" stroke-width="0.8" stroke-opacity="0.18"/>
+    <text class="mono ink" x="20" y="25" font-size="14" font-weight="700">layerfs <tspan class="muted" font-size="12" font-weight="400">#1744</tspan></text>
+    <g transform="translate(292 12)">
+      <path class="ap" d="M8 0.4 Q50 1.2 93 0.5 Q100.7 0.4 101 8 Q100.7 15.7 93 15.6 Q50 15 8 15.7 Q0.4 15.6 0 8 Q0.3 0.6 8 0.4 Z" stroke-width="1"/>
+      <use href="#human" class="at"/>
+      <text class="mono at" x="19" y="10.8" font-size="7.8" font-weight="700">HUMAN MAINTAINER</text>
     </g>
-    <path d="M25 145 Q24.6 151 28 151 L35 150.8 M32 148 L35.4 150.8 L32.2 153.6" fill="none" stroke="#B45309" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="mono muted" x="20" y="40" font-size="9.8">Sandbox filesystem &#183; Rust &#183; 3.7k&#9733; &#183; 3 files, +354/-11</text>
+    <path class="h6" d="M25 89.8 Q66 88 108 89.4 Q150 90.8 191 88.8" fill="none" stroke-width="14.5" stroke-linecap="round"/>
+    <text class="hand ink" font-size="14">
+      <tspan x="20" y="75">&#8220;Thank you for the fix and the</tspan>
+      <tspan x="20" y="94">end-to-end pagination tests. I resolved the</tspan>
+      <tspan x="20" y="113">comment conflict in view.rs and updated the test</tspan>
+      <tspan x="20" y="132">sandbox record to match current main.&#8221;</tspan>
+    </text>
+    <use href="#arrow" class="soft" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="sans muted" x="38" y="164" font-size="10.3" font-style="italic">Maintainer rebased personally for solid E2E tests</text>
+    <g transform="translate(2 4) rotate(-26)">
+      <use href="#tapeshape" class="tape" fill-opacity="0.94" stroke-width="1.2" stroke-linejoin="round"/>
+      <use href="#tapecrease" class="crease" fill="none" stroke-width="0.7" stroke-linecap="round"/>
+    </g>
   </g>
 
   <!-- Proof strip -->
-  <g transform="translate(20 628)">
-    <path d="M1 1 Q220 -1.2 440 0.8 T879 0.2 Q881 24 879.4 47.6 Q660 49.4 440 47.6 T0.6 48.2 Q-1.2 24 1 1 Z" fill="#DCFCE7" stroke="#15803D" stroke-width="1.6" stroke-linejoin="round"/>
-    <path d="M4.6 4.4 Q440 2.8 875.4 4.2 Q876.6 24 875.2 43.8 Q440 45.4 4.4 44 Q3.2 24 4.6 4.4 Z" fill="none" stroke="#15803D" stroke-width="0.9" stroke-linejoin="round"/>
-    <path d="M27.4 12.8 Q38.8 12.6 39.2 24 Q39 35.4 27.6 35.6 Q16.4 35.2 16.2 24.2 Q16.6 13 27.4 12.8 Z" fill="#FFFFFF" stroke="#15803D" stroke-width="1.5"/>
-    <path d="M21.8 24.6 L26 29.2 Q29.4 22.6 34 18.6" fill="none" stroke="#15803D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-      <text x="50" y="20.5" font-size="10.6" font-weight="700" fill="#1C1917">82 merged external code PRs &#183; 9 repos (660.5k&#9733;) &#183; 89.1% merge rate &#183; 81 in 4 days (87.8h) &#183; median 53&#8211;75m end-to-end</text>
-      <text x="50" y="36.5" font-size="9.8" fill="#57534E">Zero duplicate repos above &#183; TypeScript, Go, Rust &amp; JavaScript &#183; 4 human reviews / records, 2 official team reviews</text>
-    </g>
+  <g>
+    <path class="gp" d="M27 705 Q240 703.2 460 704.6 Q690 706 893 704.4 Q895 726 893.4 747.2 Q680 748.8 458 747.4 Q230 746 26.6 747.8 Q25 726 27 705 Z" stroke-width="1.6" stroke-linejoin="round"/>
+    <path class="gs" d="M30 708 Q300 706.4 560 707.8 Q730 708.8 890 707.4 Q891.4 726 890.2 744.4 Q640 745.8 400 744.4 Q210 743.4 29.8 744.8 Q28.6 726 30 708 Z" fill="none" stroke-width="0.7" stroke-linejoin="round"/>
+    <path class="gs" d="M52 714 Q64.4 714.4 64 726.4 Q63.4 738.2 51.6 738 Q39.8 737.4 40 725.6 Q40.6 714.2 53.4 714.2" fill="none" stroke-width="1.6" stroke-linecap="round"/>
+    <path class="gs" d="M46.2 726.4 Q49 728.4 50.4 731.6 Q53.4 724.6 58.4 720.8" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="mono gt" x="78" y="723" font-size="11" font-weight="700">82 merged external code PRs &#183; 9 repos (660.5k&#9733;) &#183; 89.1% merge rate &#183; 81 in 4 days (87.8h) &#183; median 53&#8211;75m end-to-end</text>
+    <text class="sans muted" x="78" y="738" font-size="10.3">Zero duplicate repos above &#183; TypeScript, Go, Rust &amp; JavaScript &#183; 4 human reviews / records, 2 official team reviews</text>
   </g>
 
-  <!-- Attribution -->
-  <path d="M22 687.5 Q240 686.1 460 687.7 T898 687.1" fill="none" stroke="#C8C2B8" stroke-width="1" stroke-linecap="round"/>
-  <text x="460" y="702.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="9.8" fill="#78716C">Verbatim review comments &amp; merge records from external PRs that informed this workflow. Company prefixes &amp; personal handles omitted; no endorsement implied.</text>
+  <!-- Disclaimer -->
+  <path class="frame" d="M230 756.4 Q345 755 460 756.2 Q580 757.2 690 755.6" fill="none" stroke-width="1" stroke-linecap="round"/>
+  <text class="sans muted" x="460" y="770" font-size="9.5" text-anchor="middle">Verbatim review comments &amp; merge records from external PRs that informed this workflow. Company prefixes &amp; personal handles omitted; no endorsement implied.</text>
 </svg>

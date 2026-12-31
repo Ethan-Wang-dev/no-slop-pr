@@ -1,6 +1,6 @@
 ---
 name: no-slop-pr
-description: End-to-end workflow for shipping minimal, verified, zero-slop pull requests. Use when contributing a bug fix to an upstream open-source repository, fixing a local bug with deterministic fail-to-pass verification, or proactively self-auditing your own repository to uncover real bugs (races, silent failures, state leaks, edge-case crashes). Covers both standalone CLI gates (`triage`, `check`, `review`, `verify`, `init`) and the v0.4.1 Blueprint closed-loop runner (`no-slop-pr run`, with L1/L2 review auto-routing, Angle B audit, zero-token pre-hydration, and resumable budget stops).
+description: End-to-end workflow for shipping minimal, verified, zero-slop pull requests. Use when contributing a bug fix to an upstream open-source repository, fixing a local bug with deterministic fail-to-pass verification, or proactively self-auditing your own repository to uncover real bugs (races, silent failures, state leaks, edge-case crashes). Covers both standalone CLI gates (`triage`, `check`, `review`, `verify`, `init`) and the v0.5.0 Blueprint closed-loop runner (`no-slop-pr run`, with L1/L2 review auto-routing, Angle B audit, zero-token pre-hydration, resumable budget stops, declarative `ai_policy`, advisory default budgets, and opt-in `--verify-repro`).
 ---
 
 # no-slop-pr: End-to-End Zero-Slop PR Workflow
@@ -116,20 +116,24 @@ Read [references/author-antipatterns.md](references/author-antipatterns.md) and 
 5. Add deterministic tests in the **single owning test file**:
    - Prove Red before fix and Green after fix; confirm reverting any new branch fails an assertion.
    - Zero `sleep` waits; never weaken, skip, or delete existing assertions.
-6. Commit cleanly with zero secrets, local home paths, or AI attribution trailers.
+6. Commit cleanly with zero secrets or local home paths, and respect the repository's `ai_policy:` (never advise deleting or stripping existing AI trailers).
 
 ### Stage 3: Zero-Token Hard Floor (`no-slop-pr check`)
 
-For `oss-pr`, set the diff budget with `check --tier L1|L2`. L1 (default) allows `<= 35` net and `<= 65` added production lines; L2 allows `<= 70` net and `<= 110` added. Stricter repo caps still apply.
+For `oss-pr`, set the diff budget with `check --tier L1|L2`. L1 (default) allows `<= 35` net and `<= 65` added production lines; L2 allows `<= 70` net and `<= 110` added. Stricter repo caps still apply. Default line caps are advisory (`budget.enforce: warn`); explicit caps or `budget.enforce: block` still fail the check unless the user approves `check --budget-exempt "<reason>"` (line caps only; never bypasses secret, path, trailer, doc, binary, or zero-prod errors).
 
 Run the deterministic floor first so no agent tokens are spent on a diff that fails objective checks:
 
 ```sh
 no-slop-pr check --base origin/main
-# Include PR draft scanning when you have a draft description:
-no-slop-pr check --base origin/main --draft pr-body.md
+# Include PR body / AI disclosure verification when you have a draft description:
+no-slop-pr check --base origin/main --ai-used yes --pr-body-file pr-body.md
+# Opt-in reverse test reproduction check (when the user approves running PR branch code):
+no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "pytest -q"
 ```
 
+- **Respect `ai_policy:`**: read `ai_policy:` in `.no-slop-pr.yml` and any base-ref files flagged by `AI_POLICY_POINTER`. If `contribution: forbidden`, stop and tell the user. If `FORBIDDEN_AI_TRAILER` appears, report the policy conflict and let the user decide — never suggest removing, deleting, or stripping AI trailers. If `description: human_written`, provide a factual checklist and leave the prose description to the user. Report `AI_DISCLOSURE_FOUND` only as `"disclosure found in <location>"` (never claim policy satisfaction beyond that).
+- **Reverse test reproduction (`--verify-repro`)**: `VERIFIED` means changed tests pass on head and fail on merge-base; `NOT_SENSITIVE` (exits `1` with `--kind fix`) means tests pass either way and should be strengthened; `INCONCLUSIVE` reports the reason (do not treat as proof); `SKIPPED` means no test or prod files changed (do not add a token test just to change the result). **Not a sandbox**: detached worktrees share `.git` and execute PR branch code — get user approval first (and prefer an isolated container/VM for untrusted PRs).
 - Fix every reported error in code, tests, commit messages, or draft text, then re-run `check`.
 - Never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to silence gate failures.
 
@@ -140,8 +144,9 @@ Read [references/review-and-pr-rubric.md](references/review-and-pr-rubric.md) fo
 ```sh
 no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
 # Optional context flags:
-#   --pr-body pr-body.md
+#   --pr-body-file pr-body.md --ai-used yes
 #   --issue-url https://github.com/<owner>/<repo>/issues/<n> --issue-author <github-login>
+#   --kind fix --verify-repro --allow-untrusted-exec   # only with explicit user approval; NOT a sandbox
 ```
 
 - `SHIP` + verify pass (exit `0`): Ready for human sign-off and push.
@@ -155,8 +160,8 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model-id>
 | --- | --- | --- | --- | --- |
 | `no-slop-pr run` | Full local Blueprint Bug-to-PR pipeline | `completed` (or `--dry-run`) | `dropped`, `failed`, or `escalated` (`130` on SIGINT) | Usage, config, git, intake, pipeline, or agent error |
 | `no-slop-pr triage` | Before branching / coding | `GO` (guards pass) | `ISSUE_FIRST`, `DROP`, or policy block | Missing idea, bad flags, timeout, malformed JSON, mutation, config/git error |
-| `no-slop-pr check` | After committing fix + tests | `PASS` | Gate `FAIL` | Usage, config, or git error |
-| `no-slop-pr review` | After `check` passes, before `git push` | `SHIP` + verify pass | `FIX_FIRST`, `DROP`, or verify/check fail | Missing `--author-model`, missing CLI, timeout, malformed JSON, mutation, error |
+| `no-slop-pr check` | After committing fix + tests | `PASS` | Gate `FAIL` (`130`/`143`/`129` on `SIGINT`/`SIGTERM`/`SIGHUP` with `--verify-repro`) | Usage, config, or git error |
+| `no-slop-pr review` | After `check` passes, before `git push` | `SHIP` + verify pass | `FIX_FIRST`, `DROP`, or verify/check fail (`130`/`143`/`129` on signals with `--verify-repro`) | Missing `--author-model`, missing CLI, timeout, malformed JSON, mutation, error |
 | `no-slop-pr verify` | Validating external review receipts | `PASS` | Gate `FAIL` | Usage, config, or git error |
 | `no-slop-pr init` | Setting up `.no-slop-pr.yml`, hook, skill, or agent block | Success | Refused overwrite without `--force` | Usage, config, or git error |
 

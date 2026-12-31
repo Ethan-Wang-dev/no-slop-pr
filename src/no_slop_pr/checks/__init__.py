@@ -8,6 +8,7 @@ from no_slop_pr.checks.diff import (
     DiffLine,
     FileDiff,
     classify_file,
+    is_generated,
     is_ignored,
     parse_unified_diff,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "LOCKFILES",
     "classify_file",
     "err",
+    "is_generated",
     "is_ignored",
     "parse_unified_diff",
     "run_check",

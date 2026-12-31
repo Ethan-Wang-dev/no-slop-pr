@@ -13,6 +13,21 @@ def _format_finding(prefix: str, f: Finding) -> str:
     return f"  {prefix} [{f.code}] {loc}{f.message}"
 
 
+def _format_budget(budget: dict[str, Any] | None) -> str | None:
+    if budget is None:
+        return None
+    segments: list[str] = []
+    gen = budget["generated"]
+    if gen["files"] > 0:
+        segments.append(f"generated={gen['files']} file(s) (+{gen['added']}/-{gen['deleted']}, net {gen['net']:+d}, of which prod/test)")
+    if budget["pure_renames"] > 0:
+        segments.append(f"pure_renames={budget['pure_renames']}")
+    if budget["exempt_reason"]:
+        state = "applied" if budget["exempt_applied"] else "not needed"
+        segments.append(f"exempt: {budget['exempt_reason']} ({state})")
+    return f"budget: {' | '.join(segments)}" if segments else None
+
+
 def format_result_human(command: str, res: CheckResult | VerifyResult) -> str:
     status = "PASS" if res.passed else f"FAIL ({len(res.errors)} error(s))"
     if isinstance(res, VerifyResult):
@@ -28,10 +43,17 @@ def format_result_human(command: str, res: CheckResult | VerifyResult) -> str:
             f"test={len(metrics.test_files)} file(s) (+{metrics.test_added}/-{metrics.test_deleted}, net {metrics.test_net:+d}) | "
             f"doc={len(metrics.doc_files)} file(s)"
         )
+    budget_line = _format_budget(res.budget)
+    if budget_line is not None:
+        lines.append(budget_line)
+    if res.repro_verify is not None and not any(f.code.startswith("REPRO_") for f in res.findings):
+        lines.append(f"CHK-REPRO-REVERSE: {res.repro_verify['status']} ({res.repro_verify['reason']})")
     if res.errors:
         lines.extend(["ERRORS:", *(_format_finding("-", f) for f in res.errors)])
     if res.warnings:
         lines.extend(["WARNINGS:", *(_format_finding("!", f) for f in res.warnings)])
+    if res.notices:
+        lines.extend(["NOTICES:", *(_format_finding("i", f) for f in res.notices)])
     return "\n".join(lines)
 
 
@@ -64,6 +86,7 @@ def format_triage_human(
 ) -> str:
     errors = [f for f in findings if f.severity == "error"]
     warnings = [f for f in findings if f.severity == "warning"]
+    notices = [f for f in findings if f.severity == "notice"]
     status = "GO (BLOCKED BY POLICY)" if triage["verdict"] == "GO" and errors else triage["verdict"]
     lines = [
         f"no-slop-pr triage: {status} (mode={mode}, adapter={adapter}, reviewer_model={triage['reviewer_model']}, tier={triage['complexity_tier']})",
@@ -79,6 +102,8 @@ def format_triage_human(
         lines.extend(["ERRORS:", *(f"  - [{f.code}] {f.message}" for f in errors)])
     if warnings:
         lines.extend(["WARNINGS:", *(f"  ! [{f.code}] {f.message}" for f in warnings)])
+    if notices:
+        lines.extend(["NOTICES:", *(f"  i [{f.code}] {f.message}" for f in notices)])
     lines.append(f"note: {TRUST_NOTE}")
     return "\n".join(lines)
 

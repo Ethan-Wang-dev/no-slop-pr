@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Any, Callable, Sequence
 
-from no_slop_pr.git_ops import diff_worktree_snapshots, is_inside_repo, worktree_snapshot
+from no_slop_pr.git_ops import GIT_ENV_STRIP, diff_worktree_snapshots, is_inside_repo, worktree_snapshot
 from no_slop_pr.models import TRUST_NOTE, AgentError
 from no_slop_pr.prompts import GEMINI_INSTRUCTION
 from no_slop_pr.verify import extract_model_family
@@ -31,6 +31,7 @@ SENSITIVE_ENV_VARS: frozenset[str] = frozenset({
     "NPM_TOKEN",
     "PYPI_API_TOKEN",
 })
+GIT_HOOK_ENV_VARS: frozenset[str] = GIT_ENV_STRIP
 
 _FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _ISSUE_URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", re.ASCII)
@@ -204,52 +205,48 @@ def _decode_partial(data: str | bytes | None) -> str:
     return data
 
 
+def _signal_process_group(pgid: int, signum: int) -> bool:
+    """Signal a process group; return False once it no longer exists."""
+    try:
+        os.killpg(pgid, signum)
+    except OSError:
+        return False
+    return True
+
+
+def _wait_process_group_gone(proc: subprocess.Popen[str], timeout_s: float) -> bool:
+    """Poll until the child's process group is empty or the timeout elapses."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        proc.poll()
+        if not _signal_process_group(proc.pid, 0):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+
+
 def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 0.3) -> None:
-    """Terminate an agent or shell subprocess and its entire process group (SIGTERM -> grace -> SIGKILL)."""
-    if os.name == "posix":
-        pgid = proc.pid
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=grace_s)
-        except subprocess.TimeoutExpired:
-            pass
-        # Always SIGKILL the full process group even if the leader exited during grace_s,
-        # so SIGTERM-ignoring child/grandchild processes are guaranteed killed.
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except OSError:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-        try:
-            proc.wait(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            pass
-        # Drain surviving process-group members briefly so kernel SIGKILL teardown and
-        # orphan reaping (e.g. PID 1 on Linux) finish before returning to the caller.
-        deadline = time.monotonic() + 1.0
-        while time.monotonic() < deadline:
-            try:
-                os.killpg(pgid, 0)
-            except OSError:
-                break
-            time.sleep(0.01)
-    else:
-        try:
-            proc.terminate()
-            proc.wait(timeout=grace_s)
-            return
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        try:
+    """Stop the child's process group, including members that outlive the leader."""
+    if os.name != "posix":
+        if proc.poll() is None:
             proc.kill()
-            proc.wait(timeout=2.0)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        return
+    gone = False
+    try:
+        _signal_process_group(proc.pid, signal.SIGTERM)
+        gone = _wait_process_group_gone(proc, grace_s)
+    finally:
+        if not gone:
+            _signal_process_group(proc.pid, signal.SIGKILL)
+            _wait_process_group_gone(proc, 1.0)
+
+
+def _reap_surviving_process_group(proc: subprocess.Popen[str], grace_s: float = 0.15) -> None:
+    """Stop background processes left behind by a child that already exited."""
+    if os.name != "posix" or not _signal_process_group(proc.pid, 0):
+        return
+    _terminate_process_group(proc, grace_s=grace_s)
 
 
 def run_process_captured(
@@ -260,13 +257,13 @@ def run_process_captured(
     stdin_text: str = "",
     env_overrides: dict[str, str] | None = None,
     strip_sensitive_env: bool = False,
+    reap_group: bool = False,
 ) -> AgentExecResult:
     """Run a subprocess in its own process group, cleanly killing children on timeout or interrupt."""
     env = dict(os.environ)
     if strip_sensitive_env:
-        for key in list(env):
-            if key.upper() in SENSITIVE_ENV_VARS:
-                env.pop(key, None)
+        blocked = SENSITIVE_ENV_VARS | GIT_HOOK_ENV_VARS
+        env = {key: value for key, value in env.items() if key.upper() not in blocked}
     env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     if env_overrides:
         env.update(env_overrides)
@@ -291,6 +288,8 @@ def run_process_captured(
 
     try:
         out, err = proc.communicate(stdin_text, timeout=timeout)
+        if reap_group:
+            _reap_surviving_process_group(proc)
         return AgentExecResult(
             exit_code=proc.returncode,
             stdout=out,
@@ -323,8 +322,18 @@ def run_process_captured(
             timed_out=True,
             duration_s=round(time.monotonic() - started, 3),
         )
-    except KeyboardInterrupt:
+    except BaseException:
         _terminate_process_group(proc)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=0.5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         raise
 
 
@@ -334,6 +343,8 @@ def run_local_command(
     timeout: int,
     *,
     strip_sensitive_env: bool = False,
+    reap_group: bool = False,
+    env_overrides: dict[str, str] | None = None,
 ) -> AgentExecResult:
     """Execute a local verification/repro shell command inside `cwd` with process-group timeout cleanup."""
     cleaned = command.strip()
@@ -346,6 +357,8 @@ def run_local_command(
         timeout=timeout,
         stdin_text="",
         strip_sensitive_env=strip_sensitive_env,
+        reap_group=reap_group,
+        env_overrides=env_overrides,
     )
 
 

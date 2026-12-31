@@ -83,6 +83,7 @@ class TestFileClassification(unittest.TestCase):
 class TestSecurityAndTampering(unittest.TestCase):
     def test_b1_pr_cannot_weaken_rules_via_config_in_pr_branch(self) -> None:
         with TempGitRepo() as repo:
+            repo.write(".no-slop-pr.yml", "profile: oss-pr\nbudget:\n  enforce: block\n")
             repo.write("src/app.py", "def add(a, b): return a + b\n")
             repo.write("tests/test_app.py", "def test_add():\n    assert 1 + 1 == 2\n")
             repo.commit("chore: base")
@@ -520,7 +521,7 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             repo.write("src/w.py", f"P = '{SYNTH_LOCAL_MAC}'\nT = '{SYNTH_GH_TOKEN}'\n")
             repo.commit(f"fix: leaks\n\n{SYNTH_AI_TRAILER}")
             draft = repo.write_external("pr.md", f"{SYNTH_LOCAL_LINUX}\n{SYNTH_LOCAL_WIN}\n{SYNTH_SK_TOKEN}\n{SYNTH_AWS_KEY}\nNEBULA_KEY\n{SYNTH_GEN_FOOTER}\n")
-            cfg = build_config(parse_minimal_yaml("profile: oss-pr\nchecks:\n  extra_blocked_patterns: ['NEBULA_KEY']\n"))
+            cfg = build_config(parse_minimal_yaml("profile: oss-pr\nchecks:\n  extra_blocked_patterns: ['NEBULA_KEY']\nai_policy:\n  trailer: deny\n"))
             res = run_check(repo.root, cfg, draft_paths=[draft])
             self.assertTrue({"LOCAL_PATH_LEAK", "SECRET_LEAK", "FORBIDDEN_AI_TRAILER", "BLOCKED_PATTERN_MATCH"}.issubset(_err_codes(res)))
 
@@ -539,10 +540,11 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             draft = repo.write_external("legal-pr-template.md", "\n".join(legal_clauses) + "\n")
             res = run_check(repo.root, profile_defaults("oss-pr"), draft_paths=[draft])
             self.assertTrue(res.passed, res.findings)
+            self.assertEqual(res.warnings, [])
 
         true_positives = [
             "Co-Authored-" + "By: Claude <noreply@anthropic.com>",
-            "  - Co-authored-" + "by: Cline <cline@example.com>",
+            "  - Co-authored-" + "by: Cline AI <cline@example.com>",
             "Co-Authored-" + "By: Roo Code <roo@example.com>",
             "Co-Authored-" + "By: OpenHands <openhands@all-hands.dev>",
             "Co-Authored-" + "By: SWE-agent <swe@example.com>",
@@ -550,7 +552,7 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             "Co-Authored-" + "By: DeepSeek <ds@example.com>",
             "Co-Authored-" + "By: GPT-5 <gpt@openai.com>",
             "Co-Authored-" + "By: Windsurf <ws@example.com>",
-            "Co-Authored-" + "By: Devin <devin@example.com>",
+            "Co-Authored-" + "By: Devin <devin@cognition.ai>",
             "Generated " + "with Claude Code",
             "🤖 Generated " + "with [Claude Code](https://claude.com/claude-code)",
             "Generated " + "with Roo Code",
@@ -567,7 +569,7 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             for idx, line in enumerate(true_positives):
                 with self.subTest(case=idx, line=line):
                     draft = repo.write_external(f"tp-{idx}.md", f"Summary\n\n{line}\n")
-                    res = run_check(repo.root, profile_defaults("oss-pr"), draft_paths=[draft])
+                    res = run_check(repo.root, build_config({"ai_policy": {"trailer": "deny"}}), draft_paths=[draft])
                     self.assertIn("FORBIDDEN_AI_TRAILER", _err_codes(res), f"Missed: {line!r}")
 
     def test_aliased_and_bare_python_sleeps(self) -> None:

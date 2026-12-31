@@ -79,6 +79,10 @@ def warn(findings: list[Finding], code: str, message: str, file: str | None = No
     findings.append(Finding(code, "warning", message, file, line))
 
 
+def notice(findings: list[Finding], code: str, message: str, file: str | None = None, line: int | None = None) -> None:
+    findings.append(Finding(code, "notice", message, file, line))
+
+
 @dataclass
 class DiffMetrics:
     prod_files: list[str] = field(default_factory=list)
@@ -105,12 +109,51 @@ class DiffMetrics:
         return {**{k: len(v) if isinstance(v, list) else v for k, v in raw.items()}, "prod_net": self.prod_net, "test_net": self.test_net}
 
 
+@dataclass(frozen=True)
+class LineStat:
+    files: int = 0
+    added: int = 0
+    deleted: int = 0
+    net: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "files": self.files,
+            "added": self.added,
+            "deleted": self.deleted,
+            "net": self.net,
+        }
+
+
+@dataclass(frozen=True)
+class BudgetReport:
+    prod: LineStat
+    test: LineStat
+    generated: LineStat
+    pure_renames: int = 0
+    exempt_reason: str | None = None
+    exempt_applied: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "prod": self.prod.to_dict(),
+            "test": self.test.to_dict(),
+            "generated": self.generated.to_dict(),
+            "pure_renames": self.pure_renames,
+            "exempt_reason": self.exempt_reason,
+            "exempt_applied": self.exempt_applied,
+        }
+
+
 @dataclass
 class GateResult:
     profile: str
     branch: str
     head_sha: str
     findings: list[Finding] = field(default_factory=list)
+    budget: dict[str, Any] | None = field(default=None, kw_only=True)
+    ai_policy: dict[str, Any] | None = field(default=None, kw_only=True)
+    repro_verify: dict[str, Any] | None = field(default=None, kw_only=True)
 
     @property
     def errors(self) -> list[Finding]:
@@ -119,6 +162,10 @@ class GateResult:
     @property
     def warnings(self) -> list[Finding]:
         return [f for f in self.findings if f.severity == "warning"]
+
+    @property
+    def notices(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity == "notice"]
 
     @property
     def passed(self) -> bool:
@@ -133,6 +180,11 @@ class GateResult:
             "error_count": len(self.errors),
             "warning_count": len(self.warnings),
             "findings": [f.to_dict() for f in self.findings],
+            "notice_count": len(self.notices),
+            "notices": [f.to_dict() for f in self.notices],
+            "budget": self.budget,
+            "ai_policy": self.ai_policy,
+            "repro_verify": self.repro_verify,
         }
 
 

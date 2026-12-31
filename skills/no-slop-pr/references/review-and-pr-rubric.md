@@ -48,7 +48,7 @@ Adopt the lens of a busy core maintainer reviewing dozens of external PRs a day 
 1. **30-second sniff test**: cite any padded, robotic, or repetitive sentences to cut.
 2. **Code taste & subtraction check**: check `git diff --stat` first — is this lean enough to merge on sight (`<= ~35` net prod, `<= ~90` net test, zero drive-by doc churn)? Flag awkward signatures, bundled contract changes, speculative complexity, or redundant test cases.
 3. **Truthfulness & Issue-PR consistency**: verify every checkbox and claim against actual evidence (especially "manually tested locally", OS/platform claims, and symbol names).
-4. **Template compliance & Cold-Path check**: check `.github/pull_request_template.md` compliance and ask *"Curious, how did you notice it?"*.
+4. **Template completeness & Cold-Path check**: check `.github/pull_request_template.md` sections and ask *"Curious, how did you notice it?"*.
 - **Output**: Merge Confidence (`1–10`), verdict (`DROP`, `REQUEST CHANGES`, or `APPROVE`), concrete edits, and the 2 sharpest follow-up questions a real maintainer would ask.
 
 ---
@@ -82,7 +82,7 @@ Pass bar: **`0` vetoes + no `DROP` + `>= 85 / 100` + Angle A `SHIP` + Angle B `A
 | **2. Diff Discipline** | 20 | `<= 35` net prod & `<= 90` net test = 20 pts (`36–70` prod or `91–120` test = 14 pts; `> 70` prod or `> 120` test without pre-approval = trim/block); 0 unrelated file churn |
 | **3. Verification Hardness** | 25 | Patched build run live (+10) + zero-mock core harness (+5) + red-before-fix full-branch regression test (+5) + full repo changed-file gate green (+5) |
 | **4. Cross-Platform & Risk Honesty** | 15 | Cross-platform/remote/edge coverage (+5) + concrete risk & rollback (+5) + honest disclosure of tested vs. untested environments (+5) |
-| **5. Maintainer Readability** | 20 | Concise prose, 100% template compliance, zero AI-speak; scored by independent Angle B maintainer review (10-point score x 2) |
+| **5. Maintainer Readability** | 20 | Concise prose, 100% template alignment, zero AI-speak; scored by independent Angle B maintainer review (10-point score x 2) |
 
 ### Post-Submission Conflict (`DIRTY`) Rule
 Whenever an open PR becomes conflicting, inspect the conflicting upstream commit(s) **before** rebasing. If upstream already solved the underlying bug — especially in the opposite design direction — do not rebase into a rejection; close gracefully with a short note referencing the upstream commit/PR.

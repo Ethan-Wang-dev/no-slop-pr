@@ -52,6 +52,16 @@ class BudgetConfig:
     require_prod_files: bool = True
     warn_prod_net_lines: int | None = None
     warn_prod_files: int | None = None
+    enforce: str = "warn"
+    # Provenance only: set by build_config, never accepted from or rendered to YAML.
+    explicit_keys: tuple[str, ...] = field(default=(), compare=False, repr=False)
+
+
+def budget_blocks(b: BudgetConfig, key: str) -> bool:
+    """Return whether exceeding budget `key` is an error rather than a warning."""
+    if "enforce" in b.explicit_keys:
+        return b.enforce == "block"
+    return key in b.explicit_keys
 
 
 @dataclass(frozen=True)
@@ -86,6 +96,28 @@ class RunPolicy:
 
 
 @dataclass(frozen=True)
+class AiPolicyConfig:
+    contribution: str = "unspecified"
+    disclosure: str = "unspecified"
+    location: str = "either"
+    description: str = "unspecified"
+    marker: str = "AI Assistance Disclosure"
+    trailer: str = "notice"
+
+
+@dataclass(frozen=True)
+class ReproVerifyConfig:
+    test_globs: tuple[str, ...] = ("tests/**", "**/*_test.go", "**/*.test.ts")
+    support_globs: tuple[str, ...] = ("tests/fixtures/**",)
+    setup_cmd: str = ""
+    build_cmd: str = ""
+    test_cmd: str = ""
+    junit_path: str = ""
+    timeout_sec: int = 600
+    reruns: int = 1
+
+
+@dataclass(frozen=True)
 class Config:
     profile: str = "oss-pr"
     budget: BudgetConfig = field(default_factory=BudgetConfig)
@@ -93,6 +125,8 @@ class Config:
     verify: VerifyConfig = field(default_factory=VerifyConfig)
     run: RunPolicy = field(default_factory=RunPolicy)
     source_path: str | None = None
+    ai_policy: AiPolicyConfig = field(default_factory=AiPolicyConfig)
+    repro_verify: ReproVerifyConfig = field(default_factory=ReproVerifyConfig)
 
 
 _SECTION_TYPES: dict[str, type] = {
@@ -100,14 +134,42 @@ _SECTION_TYPES: dict[str, type] = {
     "checks": ChecksConfig,
     "verify": VerifyConfig,
     "run": RunPolicy,
+    "ai_policy": AiPolicyConfig,
+    "repro_verify": ReproVerifyConfig,
 }
+_INTERNAL_SECTION_KEYS: dict[str, frozenset[str]] = {"budget": frozenset({"explicit_keys"})}
+
+
+def _public_fields(cls: type, sec: str) -> list[Any]:
+    """Dataclass fields of a section that users may set (excludes internal provenance)."""
+    internal = _INTERNAL_SECTION_KEYS.get(sec, frozenset())
+    return [f for f in fields(cls) if f.name not in internal]
+
+
 _LEGACY_SECTION_KEYS: dict[str, frozenset[str]] = {"checks": frozenset({"block_secrets_and_paths"})}
 _SECTION_KEYS = {
-    sec: frozenset(f.name for f in fields(cls)) | _LEGACY_SECTION_KEYS.get(sec, frozenset())
+    sec: frozenset(f.name for f in _public_fields(cls, sec)) | _LEGACY_SECTION_KEYS.get(sec, frozenset())
     for sec, cls in _SECTION_TYPES.items()
 }
-_LIST_KEYS = frozenset({"extra_blocked_patterns", "ignore_paths", "protected_paths"})
-_OPTIONAL_STR_KEYS = frozenset({"run.setup_cmd", "run.coder_retry_model"})
+_LIST_KEYS = frozenset({"extra_blocked_patterns", "ignore_paths", "protected_paths", "test_globs", "support_globs"})
+_OPTIONAL_STR_KEYS = frozenset(
+    {
+        "run.setup_cmd",
+        "run.coder_retry_model",
+        "repro_verify.setup_cmd",
+        "repro_verify.build_cmd",
+        "repro_verify.test_cmd",
+        "repro_verify.junit_path",
+    }
+)
+_ENUM_KEYS: dict[str, tuple[str, ...]] = {
+    "budget.enforce": ("warn", "block"),
+    "ai_policy.contribution": ("unspecified", "allowed", "forbidden"),
+    "ai_policy.disclosure": ("unspecified", "if_used", "always"),
+    "ai_policy.location": ("either", "pr_body", "commit_trailer"),
+    "ai_policy.description": ("unspecified", "human_written"),
+    "ai_policy.trailer": ("notice", "allow", "deny"),
+}
 _TOP_KEYS = frozenset({"profile", *_SECTION_TYPES})
 
 
@@ -178,10 +240,10 @@ def render_config_yaml(profile: str = "oss-pr") -> str:
         "# Configuration for no-slop-pr (loaded from <base>:.no-slop-pr.yml)",
         f"profile: {cfg.profile} # oss-pr | internal-dev",
     ]
-    for sec in ("budget", "checks", "verify", "run"):
+    for sec in ("budget", "checks", "verify", "run", "ai_policy", "repro_verify"):
         lines.extend(["", f"{sec}:"])
         obj = getattr(cfg, sec)
-        for f in fields(obj):
+        for f in _public_fields(type(obj), sec):
             val = getattr(obj, f.name)
             if isinstance(val, tuple) and val:
                 lines.append(f"  {f.name}:")
@@ -342,8 +404,8 @@ def parse_minimal_yaml(text: str) -> dict[str, Any]:
                 raise ConfigError(f"Line {line_no}: inconsistent indentation (expected {sec_indent}, got {indent})")
             key, val_raw = _split_kv(stripped, line_no)
             if key not in _SECTION_KEYS[section]:
-                valid_keys = ", ".join(sorted(f.name for f in fields(_SECTION_TYPES[section])))
-                raise ConfigError(f"Line {line_no}: unknown key {key!r} in {section!r} (valid keys: {valid_keys})")
+                valid_keys = ", ".join(sorted(f.name for f in _public_fields(_SECTION_TYPES[section], section)))
+                raise ConfigError(f"Line {line_no}: unknown key '{section}.{key}' (valid keys: {valid_keys})")
             if key in data[section]:
                 raise ConfigError(f"Line {line_no}: duplicate key {key!r} in {section!r}")
             if not val_raw:
@@ -400,18 +462,27 @@ def build_config(raw: dict[str, Any], profile_override: str | None = None, sourc
     merged: dict[str, Any] = {}
     for sec, cls in _SECTION_TYPES.items():
         sec_raw, sec_base = dict(raw.get(sec) or {}), getattr(base, sec)
+        for key in sorted(_INTERNAL_SECTION_KEYS.get(sec, frozenset()).intersection(sec_raw)):
+            raise ConfigError(f"Config key '{sec}.{key}' is internal and cannot be set")
         if sec == "checks" and "block_secrets_and_paths" in sec_raw:
             legacy = _coerce_field("checks.block_secrets_and_paths", "bool", sec_raw.pop("block_secrets_and_paths"))
             sec_raw.setdefault("block_secrets", legacy)
             sec_raw.setdefault("block_local_paths", legacy)
-        merged[sec] = cls(
-            **{
-                f.name: _coerce_field(f"{sec}.{f.name}", str(f.type), sec_raw[f.name])
-                if f.name in sec_raw
-                else getattr(sec_base, f.name)
-                for f in fields(cls)
-            }
-        )
+        values = {
+            f.name: _coerce_field(f"{sec}.{f.name}", str(f.type), sec_raw[f.name])
+            if f.name in sec_raw
+            else getattr(sec_base, f.name)
+            for f in _public_fields(cls, sec)
+        }
+        if sec == "budget":
+            values["explicit_keys"] = tuple(sorted(sec_raw))
+        merged[sec] = cls(**values)
+
+    for name, allowed in _ENUM_KEYS.items():
+        sec, key = name.split(".")
+        val = getattr(merged[sec], key)
+        if val not in allowed:
+            raise ConfigError(f"Config key {name!r} must be one of {', '.join(allowed)}, got {val!r}")
 
     for pat in merged["checks"].extra_blocked_patterns:
         if not pat:
@@ -445,6 +516,32 @@ def build_config(raw: dict[str, Any], profile_override: str | None = None, sourc
             f"Config key 'run.coder_retry_model' must be a model id without whitespace or a leading '-', got {run_policy.coder_retry_model!r}"
         )
 
+    # Precedence: explicit ai_policy.trailer > explicit checks.block_ai_trailers > "notice".
+    # Rendered configs set both keys, so the explicit trailer winning is what makes them round-trip.
+    ai_policy: AiPolicyConfig = merged["ai_policy"]
+    trailer_explicit = "trailer" in (raw.get("ai_policy") or {})
+    if not trailer_explicit and "block_ai_trailers" in (raw.get("checks") or {}):
+        ai_policy = replace(ai_policy, trailer="deny" if merged["checks"].block_ai_trailers else "allow")
+    if ai_policy.trailer == "deny" and ai_policy.location == "commit_trailer":
+        if trailer_explicit:
+            raise ConfigError(
+                "Config key 'ai_policy.trailer' (deny) conflicts with 'ai_policy.location' (commit_trailer): "
+                "disclosure cannot be required in a trailer that is denied"
+            )
+        raise ConfigError(
+            "Config key 'checks.block_ai_trailers' (true) conflicts with 'ai_policy.location' (commit_trailer): "
+            "set 'ai_policy.trailer' to notice or allow, or change the location"
+        )
+
+    repro_verify: ReproVerifyConfig = merged["repro_verify"]
+    for key in ("test_globs", "support_globs"):
+        if any(not g.strip() for g in getattr(repro_verify, key)):
+            raise ConfigError(f"Config key 'repro_verify.{key}' cannot contain empty entries")
+    if repro_verify.timeout_sec <= 0:
+        raise ConfigError(
+            f"Config key 'repro_verify.timeout_sec' must be a positive integer, got {repro_verify.timeout_sec!r}"
+        )
+
     return Config(
         profile=selected,
         budget=merged["budget"],
@@ -452,6 +549,8 @@ def build_config(raw: dict[str, Any], profile_override: str | None = None, sourc
         verify=merged["verify"],
         run=run_policy,
         source_path=source_path,
+        ai_policy=ai_policy,
+        repro_verify=repro_verify,
     )
 
 

@@ -44,6 +44,30 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--json", action="store_true", help="Emit JSON output")
 
 
+def _add_repro_flags(p: argparse.ArgumentParser) -> None:
+    group = p.add_argument_group("reverse verification (CHK-REPRO-REVERSE)")
+    group.add_argument(
+        "--verify-repro",
+        action="store_true",
+        help="Run changed tests against merge-base and head in off-repo detached worktrees (executes configured commands)",
+    )
+    group.add_argument(
+        "--kind",
+        choices=("fix", "feature", "refactor", "other"),
+        default=None,
+        help="Change kind; with 'fix', REPRO_NOT_SENSITIVE exits 1 instead of warning",
+    )
+    group.add_argument("--repro-setup-cmd", default=None, help="Override repro_verify.setup_cmd")
+    group.add_argument("--repro-build-cmd", default=None, help="Override repro_verify.build_cmd")
+    group.add_argument("--repro-test-cmd", default=None, help="Override repro_verify.test_cmd")
+    group.add_argument("--repro-junit-path", default=None, help="Override repro_verify.junit_path")
+    group.add_argument(
+        "--repro-workdir",
+        default=None,
+        help="Directory for temporary repro worktrees (must not exist and must be outside the repo)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="no-slop-pr", description="End-to-end CLI and Agent Skill toolkit for zero-slop PRs.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -68,6 +92,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(cp)
     cp.add_argument("--head", default=None, help="Head git ref to inspect (default: HEAD)")
     cp.add_argument("--tier", choices=VALID_TIERS, default=None, help="Budget tier for oss-pr (L1: <=35 net prod lines, default; L2: <=70 net prod lines)")
+    cp.add_argument("--ai-used", choices=("yes", "no"), default=None, help="Declare whether AI tools were used for this change")
+    cp.add_argument("--pr-body-file", default=None, help="File containing the PR body, used to verify a required disclosure")
+    cp.add_argument(
+        "--budget-exempt",
+        default=None,
+        help="Single-line reason exempting blocking line budgets for this run (does not exempt secret, path, trailer, or structural errors)",
+    )
+    _add_repro_flags(cp)
 
     vp = sub.add_parser("verify", help="Verify an independent review receipt + live HEAD + checks")
     vp.add_argument("--receipt", default=None, help="Path to review receipt JSON (stored outside git)")
@@ -85,7 +117,8 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--model", default=None, help="Reviewer model passed to the agent CLI (ignored for custom)")
     rp.add_argument("--author-model", default=None, help="Model that wrote the change; auto picks a different-family reviewer (required for verify to pass unless waived)")
     rp.add_argument("--allow-unspecified-author", action="store_true", help="Waive the distinct reviewer-model check when --author-model is not given")
-    rp.add_argument("--pr-body", "--draft", dest="pr_body", default=None, help="PR description file passed to the reviewer as untrusted context (alias: --draft)")
+    rp.add_argument("--pr-body", "--pr-body-file", "--draft", dest="pr_body", default=None, help="PR description file passed to the reviewer as untrusted context (aliases: --pr-body-file, --draft)")
+    rp.add_argument("--ai-used", choices=("yes", "no"), default=None, help="Declare whether AI tools were used for this change")
     rp.add_argument("--issue-url", default=None, help="Linked GitHub issue (https://github.com/<owner>/<repo>/issues/<n>) passed as untrusted context and recorded in the receipt")
     rp.add_argument("--issue-author", default=None, help="GitHub login of the issue reporter (needs --issue-url); a third-party reporter lifts the niche-preconditions cap")
     rp.add_argument("--timeout", type=int, default=360, help="Agent CLI timeout in seconds (default: 360)")
@@ -96,6 +129,12 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--config", default=None, help="Explicit path to .no-slop-pr.yml")
     rp.add_argument("--no-config", action="store_true", help="Ignore base-branch .no-slop-pr.yml")
     rp.add_argument("--json", action="store_true", help="Emit JSON output")
+    _add_repro_flags(rp)
+    rp.add_argument(
+        "--allow-untrusted-exec",
+        action="store_true",
+        help="Required with --verify-repro in review: acknowledges PR branch code will be executed (not a sandbox)",
+    )
 
     ip = sub.add_parser("init", help="Write starter config, install pre-push hook or Agent Skill, or print agent instructions")
     ip.add_argument("--repo", default=".", help="Path inside git repository (default: .)")

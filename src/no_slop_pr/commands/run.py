@@ -20,6 +20,7 @@ from no_slop_pr.agent_runner import (
     resolve_coding_agent,
     run_readonly_agent_captured,
 )
+from no_slop_pr.checks.ai_policy import CONTRIBUTION_FORBIDDEN_MESSAGE
 from no_slop_pr.commands.review import (
     ReviewError,
     build_angle_b_prompt,
@@ -594,6 +595,17 @@ def make_default_stage_runners() -> StageRunners:
     )
 
 
+class _PolicyBlockedError(RuntimeError):
+    """Repository policy blocks this run before anything is written."""
+
+
+def _enforce_contribution_policy(cfg: Config) -> None:
+    if cfg.ai_policy.contribution == "forbidden":
+        raise _PolicyBlockedError(
+            f"AI_CONTRIBUTION_FORBIDDEN: {CONTRIBUTION_FORBIDDEN_MESSAGE}"
+        )
+
+
 def _validate_adapter_model_compat(role: str, agent: str, model: str | None) -> None:
     if agent not in ADAPTERS or not model:
         return
@@ -928,6 +940,9 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
             effective_hydrate_arg = saved_hydrate
         else:
             effective_hydrate_arg = None
+        # A saved null means "explicitly uncapped"; only an absent key inherits the config cap.
+        saved_max_tokens_present = "max_tokens" in saved_opts
+        saved_max_cost_present = "max_cost_usd" in saved_opts
         saved_max_tokens = saved_opts.get("max_tokens")
         effective_max_tokens_arg: int | None = (
             args.max_tokens
@@ -1149,6 +1164,8 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         effective_cleanup_on_drop = True if args.cleanup_on_drop is None else bool(args.cleanup_on_drop)
         effective_max_rounds_arg = args.max_rounds
         effective_hydrate_arg = 0 if args.no_hydrate else args.hydrate_max_bytes
+        saved_max_tokens_present = False
+        saved_max_cost_present = False
         effective_max_tokens_arg = args.max_tokens
         clear_max_cost_usd = bool(args.no_max_cost_usd)
         effective_max_cost_arg = None if clear_max_cost_usd else args.max_cost_usd
@@ -1172,6 +1189,7 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         profile_override=effective_profile_override,
         no_config=effective_no_config,
     )
+    _enforce_contribution_policy(cfg)
     effective_max_rounds = effective_max_rounds_arg if effective_max_rounds_arg is not None else cfg.run.max_rounds
     effective_issue_policy = effective_issue_policy_arg if effective_issue_policy_arg is not None else cfg.run.issue_policy
     effective_setup_cmd = (
@@ -1181,12 +1199,18 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         effective_hydrate_arg if effective_hydrate_arg is not None else cfg.run.hydrate_max_bytes
     )
     effective_max_tokens = (
-        effective_max_tokens_arg if effective_max_tokens_arg is not None else cfg.run.max_tokens
+        effective_max_tokens_arg
+        if (effective_max_tokens_arg is not None or saved_max_tokens_present)
+        else cfg.run.max_tokens
     )
     effective_max_cost_usd = (
         None
         if clear_max_cost_usd
-        else (effective_max_cost_arg if effective_max_cost_arg is not None else cfg.run.max_cost_usd)
+        else (
+            effective_max_cost_arg
+            if (effective_max_cost_arg is not None or saved_max_cost_present)
+            else cfg.run.max_cost_usd
+        )
     )
     effective_review_lane = (
         effective_review_lane_arg if effective_review_lane_arg is not None else cfg.run.review_lane
@@ -1426,6 +1450,9 @@ def run_pipeline_command(args: argparse.Namespace) -> int:
     state_dir_box: list[str] = []
     try:
         return _run_pipeline_cli(args, state_dir_box)
+    except _PolicyBlockedError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         sdir = state_dir_box[-1] if state_dir_box else None
         if sdir and os.path.isfile(os.path.join(sdir, STATE_FILENAME)):

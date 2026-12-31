@@ -6,7 +6,7 @@
 
 **仓库维护者阻拦 AI slop PR，我们专门创造 no AI slop PR。**
 
-零依赖的 **Code CLI + Agent Skill**（`v0.4.1`）：从筛选 Bug、复现、修复到审查，全部在 `git push` 之前跑完。
+零依赖的 **Code CLI + Agent Skill**（`v0.5.0`）：从筛选 Bug、复现、修复到审查，全部在 `git push` 之前跑完。
 
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -23,12 +23,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr v0.4.1 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、反作弊与受保护路径拦截）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
+  <img alt="no-slop-pr v0.5.0 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、声明式 ai_policy、默认告警预算、反作弊、受保护路径与可选 --verify-repro）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
 </picture>
 
-沉淀自 9 个开源仓（合计 660.5k★）的 [82 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
+规则沉淀自作者完整外部 PR 工作流：9 个开源仓（合计 660.5k★）的 [82 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
 
-<sub>上述规则背后的真实外部 PR 工作流实测：81/82 单落盘于 4 天内（87.8h，2026-12-28 至 12-31；另 1 单在 2026-10）· 合入率 89.1% · 单 PR 全流程中位 75.3 分钟（冷启动端到端，IQR 63–94，均值 85.4，N=10）/ 53.3 分钟（定向 Issue，IQR 33–67，N=21）· 维护者 open-to-merge 中位 67.1 分钟（最快 9.5 分钟，N=81）。</sub>
+<sub>以下统计归属提炼这些规则的作者完整外部 PR 工作流（并非仅安装 CLI 工具本体即可自动达到的结果）：81/82 单落盘于 4 天内（87.8h，2026-12-28 至 12-31；另 1 单在 2026-10）· 合入率 89.1% · 单 PR 全流程中位 75.3 分钟（冷启动端到端，IQR 63–94，均值 85.4，N=10）/ 53.3 分钟（定向 Issue，IQR 33–67，N=21）· 维护者 open-to-merge 中位 67.1 分钟（最快 9.5 分钟，N=81）。</sub>
 
 <sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a>，或安装内置 <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>。</sub>
 
@@ -138,8 +138,8 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 | --- | --- | --- | --- |
 | `run` | `completed`（已生成本地 `pr-draft.md`，绝不自动 push）或 `--dry-run` | `dropped`、`failed` 或 `escalated`（`SIGINT` 返回 `130`） | 参数、配置、git、输入解析、流水线或 Agent 错误 |
 | `triage` | `GO`（策略护栏全部通过） | `ISSUE_FIRST`、`DROP`，或触发策略矛盾拦截 | 缺少/空想法、非法 `--issue-url`、找不到 CLI、超时、JSON 格式错误、`--cmd`/`--model` 不合法、筛选期间改动了文件、配置/git/参数错误 |
-| `check` / `verify` | `PASS` | 闸门 `FAIL` | CLI 参数、配置或 git 错误 |
-| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过 | `--author-model` 缺失或为占位值（在调用任何 Agent 前检查）、找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
+| `check` / `verify` | `PASS` | 闸门 `FAIL`（`check --verify-repro` 收到 `SIGINT`/`SIGTERM`/`SIGHUP` 返回 `130`/`143`/`129`） | CLI 参数、配置或 git 错误 |
+| `review` | `SHIP` 且 verify/check 通过 | `FIX_FIRST`、`DROP`，或 verify/check 未通过（`--verify-repro` 收到 `SIGINT`/`SIGTERM`/`SIGHUP` 返回 `130`/`143`/`129`） | `--author-model` 缺失或为占位值（在调用任何 Agent 前检查）、找不到 CLI、超时、JSON 格式错误、`--cmd` 引号或 `--model` 不合法、回执位置不可用、审查期间文件被改动、配置/git/参数错误 |
 
 **信任边界：** `triage` 和 `review` 返回的 JSON 由模型 CLI 自行声明，没有密码学证明。把它们当成严格的判断过滤器，把 `check` 和 `run` 的硬护栏（SHA-256 复现文件锁、受保护路径拦截、基准分支配置锁）当成确定性的底线。
 
@@ -147,20 +147,21 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ## 为什么 AI 提的 PR 会被关掉
 
-在真实开源仓库里，AI 写的 PR 很少栽在语法上，通常死在四类判断失误上：
+现在用 AI 写代码几乎零成本，但维护者审代码依然很贵。近期一手实证数据说明，低信噪比 AI PR 正在迅速透支开源社区的信任：
 
-- **读源码拼出罕见条件链**：串联 3–4 个几乎没人撞到的开关或故障态，还要往业务里塞重写复杂度。
-- **把 1 行修复改肥**：既有监听器加一个条件就能解，AI 偏要新增字段、抽方法、耦合构造函数（有时连审稿模型也会反向建议这么改）。
-- **真入口到不了的“防御硬化”**：只盯着中层函数收紧校验，应用实际走不到，反而可能弄坏用户现有的软链或本地配置。
-- **低体感补洞与冗余测试**：修用户根本看不到的缺口，顺手改动共享语义契约，或堆一堆拖慢 CI 的重复用例。
+- **近半数 AI 修复 PR 被直接拒绝**：基于 [AIDev](https://arxiv.org/abs/2602.09185) 数据集（932,791 个 Agent PR / 116,211 仓；涵盖 Copilot、Devin、Cursor、Claude），修复类 PR 有 **46.41%** 被拒，主因是实现错误或不完整、CI/测试失败、生成残缺以及低优先级无需求改动（[arXiv:2606.13468](https://arxiv.org/abs/2606.13468)）。
+- **被标成 AI slop 的 PR 大多 3 天内速关且极少披露**：这类 PR 以纯堆砌代码为主、极少合入，提交者仅在 **14%** 的案例中事前披露用了 AI（[arXiv:2611.15159](https://arxiv.org/abs/2611.15159)）。
+- **普通外部贡献者合入率同步下滑**：对 **294 个开源仓、超 200 万条 PR/Issue** 的实证研究显示，AI PR 激增伴随着**一次性外部贡献者合入率较基线下降 18.18%**（[arXiv:2607.04003](https://arxiv.org/abs/2607.04003)）。
+- **头部项目已经立起硬防御墙**：从强制 AI 披露与人类逐行理解、低质 AI 单永久封禁（[Ghostty `AI_POLICY.md`](https://github.com/ghostty-org/ghostty/blob/main/AI_POLICY.md)），到每 10 分钟扫仓自动秒关未经预批的外部非文档 PR（[pydantic-ai `pr-guard.yml`](https://github.com/pydantic/pydantic-ai/blob/main/.github/workflows/pr-guard.yml)）。
 
-| 环节 / 角色 | 谁在扛代价 | `no-slop-pr` 改变了什么 |
+### 维护者最常拒收的 4 大死穴 × `no-slop-pr` 发前拦截
+
+| 常见死穴 | 维护者为什么秒关 | `no-slop-pr`（`v0.5.0`）本地实际怎么拦 |
 | --- | --- | --- |
-| **仓库维护者** | 花时间审乍看像样、实际只加复杂度的补丁，最后只能关单、收紧队列，甚至拒收外部 PR | 外部队列更干净；还能用 `--mode maintainer` 自查代码库，提前揪出竞态、静默失败与资源泄露 |
-| **外部贡献者** | 透支维护者信任，关单记录越积越多，以后真挖到好 Bug 也更难合入 | `review` 在提上 GitHub 前拦住冷门前提和过度设计；做法来自上述已合入 PR（2026-12-30 核验） |
-| **写代码前** | 前提站不住，写完才发现白做 | `triage` + Agent Skill 先毙掉拼凑、不可达或 `L3` 大改（返回 `DROP` 就是省时间） |
-| **PR 本身** | diff 过大、测试被弱化、密钥或路径泄露 | `check` 在 `git push` 前守住最小 diff、诚实测试和零泄露的零 Token 底线 |
-| **端到端闭环** | 各步靠人手动串联和核对 | `run` 串起输入清洗、筛选、隔离 worktree、SHA-256 复现先红锁、有界跨模型修复审查重试（默认 `<= 2` 轮）与本地 `pr-draft.md`，停在 `git push` 之前 |
+| **1. 假问题 / 没复现的脑补修补** | 读源码拼出罕见条件链，或在真入口到不了的中层做“防御硬化”，审稿人花 20 分钟才发现问题不成立。 | `triage` 写前跑 7 问止损门（入口调用链可达性、AND 条件链上限、`L1`/`L2`/`L3` 分级，不成立直接 `DROP`/`ISSUE_FIRST`）；`run` 执行 Issue 背书门控（`run.issue_policy`）与 SHA-256 复现先红锁；`check --verify-repro --kind fix` 逆向验证改动测试在无修复时确实失败（不敏感 `REPRO_NOT_SENSITIVE` 退出 `1`）。 |
+| **2. Diff 臃肿 / 过度设计** | 顺手重构、抽新类、堆几百行冗余测试和无关文档，审稿成本高于维护者自己重写。 | `check` 统计 `prod`/`test`/`generated`/`pure_renames` 行数预算（默认 `budget.enforce: warn` 告警，显式阈值或 `budget.enforce: block` 阻断；`oss-pr` 下拦截无关文档 `UNALLOWED_DOC_CHANGES`）；`review`（及 `run` 中 `L2` 独立 Angle B 维护者审计）发前拦截过度设计与膨胀 diff。 |
+| **3. 无视仓规 / AI 政策与隐私踩雷** | 不读 `CONTRIBUTING.md`/`AI_POLICY.md`、漏写必选 AI 披露、撞上禁用 trailer，或泄露密钥和本机路径。 | `check` / `review` 从基准分支 `<base>:.no-slop-pr.yml` 读取声明式 `ai_policy:`（`contribution`、`disclosure`、`location`、`description`、`trailer: notice\|allow\|deny`），输出基准分支政策指针 `AI_POLICY_POINTER`（`path:line`），用 `--pr-body-file` 核验披露（`AI_DISCLOSURE_FOUND` / `AI_DISCLOSURE_MISSING`），并拦截密钥、本机路径与擅改 `.no-slop-pr.yml`（`CONFIG_CHANGED_IN_DIFF`）。 |
+| **4. 重复撞车 / 弱化测试 / 未验半成品** | 不查已有 PR 就重复开单，删弱测试或跳过本地检查直接推送，把维护者当免费 CI。 | 内置 Agent Skill 的[外部 Issue 手册](skills/no-slop-pr/references/external-issue-playbook.md)在写代码前执行 Open/Closed PR 查重；`check` 阻断删弱/跳过测试（`WEAKENED_EXISTING_TEST`、`TEST_SKIP_OR_ONLY_ADDED`）与脆弱 `sleep`（`FLAKY_SLEEP_IN_TEST`）；`verify` 把审查回执严格绑定当前 `HEAD` SHA；`run` 始终停在本地 `pr-draft.md`，绝不自动 push。 |
 
 ## 开源维护者的真实评价
 
@@ -196,7 +197,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="no-slop-pr v0.4.1 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、6 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
+  <img alt="no-slop-pr v0.5.0 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage, repro_verify}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene, ai_policy}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、6 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
 </picture>
 </div>
 
@@ -217,6 +218,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 - 写代码的 Agent 可能在 `max_rounds` 轮内无法复现或修好复杂 Bug，此时 `run` 会保留 worktree 并生成 `escalation-summary.md` 交回人工。
 - 审代码的 Agent 可能放过 slop 或误伤正常改动。早期真实试用中，它因为缺少上下文，给维护者最终关闭未合入的真实 PR 打过 `SHIP`。所以提示词强制先拆出每条前提条件并核实调用方可达性，`run` 也始终停在 `git push` 之前。
 - 要求每个 diff 都改某个文档文件的仓库（例如测试登记 markdown），在 `oss-pr` 下会报 `UNALLOWED_DOC_CHANGES`。可以用 `checks.ignore_paths` 或 `budget.allow_doc_changes`。
+- **`--verify-repro` 不是沙箱。** 分离 worktree 会执行 PR 分支代码并与主仓库共享 `.git` 目录；请只对你愿意在本机运行的代码使用，或在隔离容器/虚拟机中运行。进程组清理仅支持 POSIX，无法捕获调用 `setsid()` 脱离进程组的子进程。
 
 ## 明确不做
 
@@ -230,6 +232,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ## 路线图
 
+- **`v0.5.0` 已发布**：声明式 `ai_policy:`（贡献准入、披露核验、人工描述模式及默认提示型 trailer）、默认告警的行数预算（保留显式阈值阻断与 `check --budget-exempt`）、可选 `--verify-repro` 反向测试复现验证（`review` 需显式 `--allow-untrusted-exec`）、`commands/run.py` 二次空参数续跑上限修复，以及 44 例确定性评测套件。升级注意事项见 [CHANGELOG.md](CHANGELOG.md)。
 - **`v0.4.1` 已发布**：零 token 上下文预取、`StageHandoff` 阶段交接、本地用量账本、可续跑的预算上限、L1/L2 审查分流与独立 Angle B 审查、第 2 轮起切换编码 Agent 或模型、`--setup-cmd` 初始化 worktree，以及若干检查与采集修正。
 - **`v0.4.0` 已发布**：`no-slop-pr run` 本地 Blueprint 端到端 Bug-to-PR 闭环流水线，以及扩展后的 6 文件内置 Agent Skill（`SKILL.md` + 5 份参考手册）。
 - **`v0.3.0` 已发布**：`no-slop-pr triage`（写前 7 问止损门 + `--mode contributor|maintainer`）、内置开源 Agent Skill（`skills/no-slop-pr/`），以及 `no-slop-pr init --skill` / `--agent`。
@@ -400,6 +403,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 - `--issue-author LOGIN`（需配合 `--issue-url`）填写提 Issue 的 GitHub 用户名。两者以 `existing_issue_url` 和 `existing_issue_author` 写入回执，`repo` 从 URL 推出，所以第三方提交的 Issue 可以解除冷路径前提上限。
 - `--model` 必须是非空、不含空白字符、不以 `-` 开头的模型 id。
 - `--out` 指定回执路径，落在工作树内或父目录不存在的路径，会在审查者运行前被拒绝。不传 `--out` 时，回执写到仓库外的临时文件；如果系统临时目录在仓库内，`review` 以 `2` 退出并要求传 `--out`。
+- **`v0.5.0` 新增**：`--ai-used yes|no`、`--pr-body-file`（`--pr-body`/`--draft` 别名）以及可选 `--verify-repro --allow-untrusted-exec [--kind fix|feature|refactor|other] [--repro-*]`。缺少 `--allow-untrusted-exec` 或 `--config` 指向仓库内部时，`review --verify-repro` 直接以 `2` 退出；原始测试输出绝不发送给审查者，也不写入回执或 JSON。
 
 **各审查者的调用方式。** 不可信内容永远不进 argv。
 
@@ -451,7 +455,19 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 </details>
 
-<details><summary><code>check</code>、<code>verify</code> 细则与 <code>v0.4.1</code> 检查/采集变更</summary>
+<details><summary><code>check</code>、<code>verify</code> 细则与 <code>v0.5.0</code> / <code>v0.4.1</code> 检查变更</summary>
+
+**`v0.5.0` 新增与行为变更**
+
+```bash
+no-slop-pr check --base origin/main --ai-used yes --pr-body-file pr.md
+no-slop-pr check --base origin/main --budget-exempt "重新生成 API 客户端"
+no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "pytest -q"
+```
+
+- **声明式 `ai_policy:`**：AI 尾注默认改为提醒（`ai_policy.trailer: notice` 发出 `AI_TRAILER_PRESENT` 警告；设 `ai_policy.trailer: deny` 恢复阻断）。支持 `contribution`、`disclosure`、`location`、`description`、`marker`、`trailer` 以及基准分支 `AI_POLICY_POINTER` 提示；`AI_DISCLOSURE_FOUND` 仅报告 `"disclosure found in <location>"`。
+- **默认告警型行数预算**：默认 `oss-pr` 四个行数上限现为警告（退出 `0`）并附 `BUDGET_ADVISORY_DEFAULT` 提示；配置文件里显式写出的上限按字段继续阻断，或设 `budget.enforce: block` 全面阻断。`check --budget-exempt "<理由>"` 将阻断型行数超限降为警告，但绝不绕过密钥、本机路径、尾注、文档、二进制或零生产文件错误（`verify` 不支持 `--budget-exempt`）。仅含纯重命名的生产 diff 不再触发 `ZERO_PROD_FILES`。
+- **可选反向测试复现验证（`--verify-repro`）**：在仓库外分离 worktree 上分别对头提交（`H`）和合并基线（`B1`）运行改动测试；配合 `--kind fix` 时 `REPRO_NOT_SENSITIVE` 退出 `1`（`verify` 不支持 `--verify-repro`）。
 
 **`v0.4.1` 检查/采集变更**
 
@@ -502,13 +518,14 @@ budget:
   require_prod_files: true    # internal-dev: false
   warn_prod_net_lines: null   # internal-dev: 400
   warn_prod_files: null       # internal-dev: 10
+  enforce: warn               # v0.5.0: warn（默认告警）| block（全面阻断）
 
 checks:
   block_weakened_tests: true
   block_flaky_sleep_in_tests: true
   block_secrets: true
   block_local_paths: true     # 单机私有仓库可设为 false
-  block_ai_trailers: true
+  block_ai_trailers: true     # 省略 ai_policy.trailer 时的旧版回退键
   extra_blocked_patterns: []
   ignore_paths: []            # 可选 glob/目录前缀排除
 
@@ -531,6 +548,24 @@ run:
     - .github/actions/
     - .no-slop-pr.yml
     - AGENTS.md
+
+ai_policy:                    # v0.5.0（提交前请先将 v0.4.1 钩子和 CI 升至 v0.5.0）
+  contribution: unspecified   # unspecified | allowed | forbidden
+  disclosure: unspecified     # unspecified | if_used | always
+  location: either            # either | pr_body | commit_trailer
+  description: unspecified    # unspecified | human_written
+  marker: "AI Assistance Disclosure"
+  trailer: notice             # notice | allow | deny
+
+repro_verify:                 # v0.5.0（仅从基准分支读取，传 --verify-repro 时生效）
+  test_globs: ["tests/**", "**/*_test.go", "**/*.test.ts"]
+  support_globs: ["tests/fixtures/**"]
+  setup_cmd: ""
+  build_cmd: ""
+  test_cmd: ""
+  junit_path: ""
+  timeout_sec: 600
+  reruns: 1
 ```
 
 **Agent Skill 与 `AGENTS.md` 接入**
@@ -576,10 +611,12 @@ jobs:
 
 | 套件（`eval/`） | 用例数 | 结果 |
 | --- | --- | --- |
-| 合成静态规则回归 | 11 | `11/11` 精确匹配错误码 |
-| 回执策略校验套件 | 6 | `6/6` 精确匹配错误码 |
+| 合成静态规则回归 | 13 | `13/13` 精确匹配 |
+| 回执策略校验套件 | 6 | `6/6` 精确匹配 |
 | 干净对照用例 | 9 | `9/9` 通过（`0` 误报） |
 | 明确已知漏检（预期 `PASS`） | 8 | `8/8` 已登记盲区 |
+| `v0.5.0` 证据与反向复现契约 | 8 | `8/8` 精确匹配 |
+| **合计** | **44** | **`44/44` 精确匹配** |
 
 **公开保留在 `eval/cases.py` 里的 8 个已知静态盲区：**
 

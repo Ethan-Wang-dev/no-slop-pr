@@ -51,7 +51,7 @@ Because a third-party issue rarely includes an accurate code-level root cause, *
 
 ## Wiring into `no-slop-pr run --issue` & `--issue-policy`
 
-When running the v0.4.1 Blueprint pipeline against a GitHub Issue (`run --issue` fetches the latest comments, supports `--review-lane auto|fast|dual`, strips sensitive env vars before `--setup-cmd` on `untrusted` runs, and stops cleanly on `--max-tokens` / `--max-cost-usd` with `BUDGET_EXCEEDED`):
+When running the v0.5.0 Blueprint pipeline against a GitHub Issue (`run --issue` fetches the latest comments, respects `ai_policy:`, supports `--review-lane auto|fast|dual`, strips sensitive env vars before `--setup-cmd` on `untrusted` runs, and stops cleanly on `--max-tokens` / `--max-cost-usd` with `BUDGET_EXCEEDED`):
 
 ```sh
 no-slop-pr run --issue https://github.com/<owner>/<repo>/issues/<n> \

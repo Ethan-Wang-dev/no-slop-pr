@@ -51,6 +51,7 @@ def _run_gate(args: argparse.Namespace) -> int:
             head_ref=args.head,
             ai_used=_parse_ai_used(args.ai_used),
             pr_body_path=args.pr_body_file,
+            budget_exempt=args.budget_exempt,
             **common,
         )
         if args.command == "check"

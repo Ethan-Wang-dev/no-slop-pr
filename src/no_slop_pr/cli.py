@@ -70,6 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--tier", choices=VALID_TIERS, default=None, help="Budget tier for oss-pr (L1: <=35 net prod lines, default; L2: <=70 net prod lines)")
     cp.add_argument("--ai-used", choices=("yes", "no"), default=None, help="Declare whether AI tools were used for this change")
     cp.add_argument("--pr-body-file", default=None, help="File containing the PR body, used to verify a required disclosure")
+    cp.add_argument(
+        "--budget-exempt",
+        default=None,
+        help="Single-line reason exempting blocking line budgets for this run (does not exempt secret, path, trailer, or structural errors)",
+    )
 
     vp = sub.add_parser("verify", help="Verify an independent review receipt + live HEAD + checks")
     vp.add_argument("--receipt", default=None, help="Path to review receipt JSON (stored outside git)")

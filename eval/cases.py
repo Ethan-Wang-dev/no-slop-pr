@@ -109,6 +109,13 @@ def _seed(repo: EvalRepo, files: dict[str, str], branch: str = "fix/case") -> No
 # --- Suite 1: Synthetic static rule regressions (expected exact error codes) ---
 
 def _s_budget(r: EvalRepo) -> PreparedCase:
+    _seed(r, {"src/router.py": "def route(p): return p\n", ".no-slop-pr.yml": "budget:\n  enforce: block\n"})
+    r.write("src/router.py", "def route(p): return p\n" + "\n".join(f"x_{i} = {i}" for i in range(45)) + "\n")
+    r.commit("feat: oversized prod diff")
+    return PreparedCase()
+
+
+def _s_budget_default(r: EvalRepo) -> PreparedCase:
     _seed(r, {"src/router.py": "def route(p): return p\n"})
     r.write("src/router.py", "def route(p): return p\n" + "\n".join(f"x_{i} = {i}" for i in range(45)) + "\n")
     r.commit("feat: oversized prod diff")
@@ -434,6 +441,7 @@ EVAL_CASES: tuple[EvalCase, ...] = (
     EvalCase("static_09_config_tampering_in_pr", "static", "oss-pr", "PR adds .no-slop-pr.yml to weaken gate", frozenset({"CONFIG_CHANGED_IN_DIFF"}), frozenset(), _s_config_tamper),
     EvalCase("static_10_test_renamed_out_of_discovery", "static", "oss-pr", "Pure rename test_a.py -> disabled_a.py", frozenset({"WEAKENED_EXISTING_TEST"}), frozenset(), _s_test_renamed_out),
     EvalCase("static_11_imported_sleep_alias", "static", "oss-pr", "`import time as _t; _t.sleep(0.05)` & `from time import sleep`", frozenset({"FLAKY_SLEEP_IN_TEST"}), frozenset(), _s_imported_sleep_alias),
+    EvalCase("static_12_default_budget_advisory", "static", "oss-pr", "Default config: oversized prod diff warns only", frozenset(), frozenset({"PROD_NET_BUDGET_EXCEEDED"}), _s_budget_default),
     EvalCase("static_13_default_ai_trailer_warning", "static", "oss-pr", "Default config: leaks error, AI trailer warns", frozenset({"LOCAL_PATH_LEAK", "SECRET_LEAK"}), frozenset({"AI_TRAILER_PRESENT"}), _s_leaks_and_trailer_default),
     # Suite 2: Receipt checker suite (6)
     EvalCase("receipt_01_verdict_fix", "receipt", "oss-pr", "Receipt declares verdict=FIX", frozenset({"VERDICT_FIX"}), frozenset(), _r_verdict_fix),

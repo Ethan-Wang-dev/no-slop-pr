@@ -12,9 +12,9 @@ from no_slop_pr.checks.ai_policy import (
     mask_disclosure_section,
     scan_draft_ai_footer,
 )
-from no_slop_pr.checks.diff import classify_file, is_ignored, parse_unified_diff, renamed_out_of_tests
+from no_slop_pr.checks.diff import classify_file, is_generated, is_ignored, parse_unified_diff, renamed_out_of_tests
 from no_slop_pr.checks.hygiene import check_flaky_sleeps, check_weakened_tests
-from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, AiPolicyConfig, Config, ConfigError
+from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, AiPolicyConfig, Config, ConfigError, budget_blocks
 from no_slop_pr.git_ops import (
     detect_base_ref,
     get_commit_messages,
@@ -24,7 +24,7 @@ from no_slop_pr.git_ops import (
     get_unified_diff,
     resolve_head_ref,
 )
-from no_slop_pr.models import CheckResult, DiffMetrics, Finding, err, warn
+from no_slop_pr.models import BudgetReport, CheckResult, DiffMetrics, Finding, LineStat, err, notice, warn
 
 _LOCAL_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9_])/Users/[A-Za-z0-9._-]+/"), "macOS local home path"),
@@ -115,24 +115,72 @@ def _scan_draft_attribution(
                 )
 
 
-def _check_budgets(metrics: DiffMetrics, config: Config, findings: list[Finding]) -> None:
+_BUDGET_EXEMPT_MAX_CHARS = 200
+_CONTROL_CHAR_TABLE: dict[int, str | None] = {
+    **{o: None for o in (*range(32), *range(127, 160))},
+    **{ord(ch): " " for ch in "\r\n\t"},
+}
+
+
+def normalize_budget_exempt(reason: str | None) -> str | None:
+    """Reduce an exemption reason to one printable line of at most 200 characters."""
+    if reason is None:
+        return None
+    normalized = " ".join(reason.translate(_CONTROL_CHAR_TABLE).split())
+    if not normalized:
+        raise ConfigError("--budget-exempt reason must not be empty")
+    return normalized[:_BUDGET_EXEMPT_MAX_CHARS].rstrip()
+
+
+def _check_budgets(
+    metrics: DiffMetrics,
+    config: Config,
+    findings: list[Finding],
+    *,
+    generated: LineStat | None = None,
+    pure_renames: int = 0,
+    has_pure_rename_prod: bool = False,
+    exempt_reason: str | None = None,
+) -> BudgetReport:
     b = config.budget
     if metrics.binary_files:
         err(findings, "BINARY_FILES_IN_DIFF", f"Unexpected binary file(s): {', '.join(metrics.binary_files[:5])}", metrics.binary_files[0])
-    if not metrics.prod_files:
+    if not metrics.prod_files and not has_pure_rename_prod:
         if b.require_prod_files:
             err(findings, "ZERO_PROD_FILES", "Diff touches 0 production files")
         elif not (b.allow_doc_changes and metrics.doc_files and not metrics.test_files and not metrics.binary_files):
             warn(findings, "ZERO_PROD_FILES", "Diff touches 0 production files")
 
-    for code, label, actual, limit in (
-        ("PROD_NET_BUDGET_EXCEEDED", "Production net lines", metrics.prod_net, b.max_prod_net_lines),
-        ("PROD_ADDED_BUDGET_EXCEEDED", "Production added lines", metrics.prod_added, b.max_prod_added_lines),
-        ("TEST_NET_BUDGET_EXCEEDED", "Test net lines", metrics.test_net, b.max_test_net_lines),
-        ("TEST_ADDED_BUDGET_EXCEEDED", "Test added lines", metrics.test_added, b.max_test_added_lines),
+    exempt_applied = False
+    advisory_default_triggered = False
+    for key, code, label, actual, limit in (
+        ("max_prod_net_lines", "PROD_NET_BUDGET_EXCEEDED", "Production net lines", metrics.prod_net, b.max_prod_net_lines),
+        ("max_prod_added_lines", "PROD_ADDED_BUDGET_EXCEEDED", "Production added lines", metrics.prod_added, b.max_prod_added_lines),
+        ("max_test_net_lines", "TEST_NET_BUDGET_EXCEEDED", "Test net lines", metrics.test_net, b.max_test_net_lines),
+        ("max_test_added_lines", "TEST_ADDED_BUDGET_EXCEEDED", "Test added lines", metrics.test_added, b.max_test_added_lines),
     ):
-        if limit is not None and actual > limit:
-            err(findings, code, f"{label} (+{actual}) exceed budget (max {limit})")
+        if limit is None or actual <= limit:
+            continue
+        exceeded = f"{label} (+{actual}) exceed budget (max {limit})"
+        if not budget_blocks(b, key):
+            warn(findings, code, f"{exceeded}; consider splitting into smaller slices")
+            if "enforce" not in b.explicit_keys:
+                advisory_default_triggered = True
+        elif exempt_reason is not None:
+            exempt_applied = True
+            warn(findings, code, f"{exceeded}; exempted via --budget-exempt; consider splitting into smaller slices")
+        else:
+            err(findings, code, exceeded)
+
+    if advisory_default_triggered:
+        notice(
+            findings,
+            "BUDGET_ADVISORY_DEFAULT",
+            "One or more default line budgets were exceeded (advisory only); "
+            "set budget.enforce: block in .no-slop-pr.yml to block on exceeded line budgets",
+        )
+    if exempt_applied and exempt_reason is not None:
+        notice(findings, "BUDGET_EXEMPTED", f"Blocking line budget(s) exempted: {exempt_reason}")
 
     if not b.allow_doc_changes and metrics.doc_files:
         err(findings, "UNALLOWED_DOC_CHANGES", f"Doc changes disabled in {config.profile!r}: {', '.join(metrics.doc_files[:5])}", metrics.doc_files[0])
@@ -148,6 +196,15 @@ def _check_budgets(metrics: DiffMetrics, config: Config, findings: list[Finding]
     if reasons:
         warn(findings, "SLICE_SUGGESTED", f"Large change ({', '.join(reasons)}); consider splitting into smaller slices")
 
+    return BudgetReport(
+        prod=LineStat(len(metrics.prod_files), metrics.prod_added, metrics.prod_deleted, metrics.prod_net),
+        test=LineStat(len(metrics.test_files), metrics.test_added, metrics.test_deleted, metrics.test_net),
+        generated=generated if generated is not None else LineStat(),
+        pure_renames=pure_renames,
+        exempt_reason=exempt_reason,
+        exempt_applied=exempt_applied,
+    )
+
 
 def run_check(
     repo_root: str,
@@ -162,8 +219,10 @@ def run_check(
     ai_used: bool | None = None,
     pr_body_path: str | None = None,
     disclosure_blocking: bool = True,
+    budget_exempt: str | None = None,
 ) -> CheckResult:
     """Run all objective `no-slop-pr check` rules against a git repository."""
+    exempt_reason = normalize_budget_exempt(budget_exempt)
     pr_body_text = _read_pr_body(pr_body_path, draft_paths)
     resolved_base = detect_base_ref(repo_root, base_ref)
     head_sha, branch = resolve_head_ref(repo_root, head_ref)
@@ -178,6 +237,8 @@ def run_check(
 
     numstats = get_numstat(repo_root, resolved_base, head_sha)
     deleted_binaries = get_deleted_paths(repo_root, resolved_base, head_sha) if any(st.is_binary for st in numstats) else set()
+    pure_renames = gen_files = gen_added = gen_deleted = 0
+    has_pure_rename_prod = False
     for st in numstats:
         if st.path == DEFAULT_CONFIG_FILENAME or st.old_path == DEFAULT_CONFIG_FILENAME:
             (warn if explicit_config else err)(
@@ -191,12 +252,20 @@ def run_check(
         if st.old_path is not None and config.checks.block_weakened_tests and renamed_out_of_tests(st.old_path, st.path):
             err(findings, "WEAKENED_EXISTING_TEST", f"Test file renamed out of test discovery: {st.old_path} -> {st.path}", st.path)
         if st.is_pure_rename:
+            pure_renames += 1
+            if classify_file(st.path) == "prod":
+                has_pure_rename_prod = True
             continue
         if st.is_binary:
             if st.path not in deleted_binaries:
                 metrics.binary_files.append(st.path)
             continue
         kind, added, deleted = classify_file(st.path), st.added or 0, st.deleted or 0
+        # Overlapping "of which" view: these lines still count toward prod/test below.
+        if kind in ("prod", "test") and is_generated(st.path):
+            gen_files += 1
+            gen_added += added
+            gen_deleted += deleted
         if kind == "prod":
             metrics.prod_files.append(st.path)
             metrics.prod_added, metrics.prod_deleted = metrics.prod_added + added, metrics.prod_deleted + deleted
@@ -207,7 +276,15 @@ def run_check(
             metrics.doc_files.append(st.path)
             metrics.doc_added, metrics.doc_deleted = metrics.doc_added + added, metrics.doc_deleted + deleted
 
-    _check_budgets(metrics, config, findings)
+    budget_report = _check_budgets(
+        metrics,
+        config,
+        findings,
+        generated=LineStat(gen_files, gen_added, gen_deleted, gen_added - gen_deleted),
+        pure_renames=pure_renames,
+        has_pure_rename_prod=has_pure_rename_prod,
+        exempt_reason=exempt_reason,
+    )
 
     extra = [(re.compile(p), p) for p in config.checks.extra_blocked_patterns]
     for fd in parse_unified_diff(get_unified_diff(repo_root, resolved_base, head_sha)):
@@ -260,5 +337,6 @@ def run_check(
         resolved_base,
         metrics,
         checked_drafts,
+        budget=budget_report.to_dict(),
         ai_policy=ai_res.summary,
     )

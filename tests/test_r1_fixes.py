@@ -205,10 +205,11 @@ sys.stdout.write(json.dumps({{
         self.assertEqual([c["kind"] for c in self._read_jsonl(rev_auto_log)], ["triage", "review", "angle_b"])
 
         # 2. --review-lane fast does NOT auto-promote size-based L2 above 35 lines
+        block_cfg = self.repo.write_external("block.yml", "profile: oss-pr\nbudget:\n  enforce: block\n")
         rev_fast, rev_fast_log = self._make_reviewer("b1-rev-fast", triage_tier="L1")
         sdir_fast = os.path.join(self.repo.external_dir, "s-b1-fast")
         code_f, out_f, err_f = self._run_cli(
-            "--brief", self.brief_path, "--profile", "oss-pr", "--skip-repro", "--review-lane", "fast",
+            "--brief", self.brief_path, "--config", block_cfg, "--skip-repro", "--review-lane", "fast",
             "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder_38), "--coder-model", "claude-opus-5",
             "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_fast), "--reviewer-model", "gemini-2.5-pro",
             "--state-dir", sdir_fast, "--json",
@@ -235,7 +236,7 @@ sys.stdout.write(json.dumps({{
         # 4. >70 net prod lines still blocked under L2 auto-promotion
         coder_73, _ = self._make_coder("b1-cod-73", added_lines=74)
         code_73, out_73, _ = self._run_cli(
-            "--brief", self.brief_path, "--profile", "oss-pr", "--skip-repro", "--review-lane", "auto",
+            "--brief", self.brief_path, "--config", block_cfg, "--skip-repro", "--review-lane", "auto",
             "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder_73), "--coder-model", "claude-opus-5",
             "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_strict), "--reviewer-model", "gemini-2.5-pro",
             "--state-dir", os.path.join(self.repo.external_dir, "s-b1-73"), "--json",

@@ -253,6 +253,8 @@ class TestCLI(unittest.TestCase):
                 cfg_text = fh.read()
             self.assertIn("\nrun:\n", cfg_text)
             self.assertIn('  setup_cmd: ""\n', cfg_text)
+            self.assertIn("  enforce: warn\n", cfg_text)
+            repo.write(".no-slop-pr.yml", cfg_text.replace("  enforce: warn\n", "  enforce: block\n", 1))
             repo.commit("chore: add starter config")
 
             repo.checkout_new("fix/l2-change")

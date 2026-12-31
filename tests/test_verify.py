@@ -10,7 +10,7 @@ import unittest
 
 from tests.helpers import FIXED_NOW, TempGitRepo, make_receipt
 
-from no_slop_pr.config import profile_defaults
+from no_slop_pr.config import build_config, profile_defaults
 from no_slop_pr.verify import _HEX_SHA_RE, is_placeholder_model, verify_receipt
 
 SYNTH_DRAFT_PATH = "/Users" + "/devuser/private/notes.md"
@@ -202,8 +202,11 @@ class TestVerifyReceipt(unittest.TestCase):
             draft = repo.write_external("draft.md", f"Path: {SYNTH_DRAFT_PATH}\n")
             rcpt = repo.write_receipt(make_receipt(sha))
 
-            res = verify_receipt(repo.root, rcpt, profile_defaults("oss-pr"), draft_paths=[draft], now_override=FIXED_NOW)
+            block_cfg = build_config({"profile": "oss-pr", "budget": {"enforce": "block"}})
+            res = verify_receipt(repo.root, rcpt, block_cfg, draft_paths=[draft], now_override=FIXED_NOW)
             self.assertTrue({"PROD_NET_BUDGET_EXCEEDED", "LOCAL_PATH_LEAK"}.issubset(_codes(res)))
+            self.assertIsNotNone(res.budget)
+            self.assertEqual(res.budget, res.check_result.budget)
 
             skipped = verify_receipt(repo.root, rcpt, profile_defaults("oss-pr"), skip_check=True, now_override=FIXED_NOW)
             self.assertTrue(skipped.passed, skipped.findings)

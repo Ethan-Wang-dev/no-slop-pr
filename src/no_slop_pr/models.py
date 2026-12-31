@@ -109,6 +109,42 @@ class DiffMetrics:
         return {**{k: len(v) if isinstance(v, list) else v for k, v in raw.items()}, "prod_net": self.prod_net, "test_net": self.test_net}
 
 
+@dataclass(frozen=True)
+class LineStat:
+    files: int = 0
+    added: int = 0
+    deleted: int = 0
+    net: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "files": self.files,
+            "added": self.added,
+            "deleted": self.deleted,
+            "net": self.net,
+        }
+
+
+@dataclass(frozen=True)
+class BudgetReport:
+    prod: LineStat
+    test: LineStat
+    generated: LineStat
+    pure_renames: int = 0
+    exempt_reason: str | None = None
+    exempt_applied: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "prod": self.prod.to_dict(),
+            "test": self.test.to_dict(),
+            "generated": self.generated.to_dict(),
+            "pure_renames": self.pure_renames,
+            "exempt_reason": self.exempt_reason,
+            "exempt_applied": self.exempt_applied,
+        }
+
+
 @dataclass
 class GateResult:
     profile: str

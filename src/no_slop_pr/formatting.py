@@ -13,6 +13,21 @@ def _format_finding(prefix: str, f: Finding) -> str:
     return f"  {prefix} [{f.code}] {loc}{f.message}"
 
 
+def _format_budget(budget: dict[str, Any] | None) -> str | None:
+    if budget is None:
+        return None
+    segments: list[str] = []
+    gen = budget["generated"]
+    if gen["files"] > 0:
+        segments.append(f"generated={gen['files']} file(s) (+{gen['added']}/-{gen['deleted']}, net {gen['net']:+d}, of which prod/test)")
+    if budget["pure_renames"] > 0:
+        segments.append(f"pure_renames={budget['pure_renames']}")
+    if budget["exempt_reason"]:
+        state = "applied" if budget["exempt_applied"] else "not needed"
+        segments.append(f"exempt: {budget['exempt_reason']} ({state})")
+    return f"budget: {' | '.join(segments)}" if segments else None
+
+
 def format_result_human(command: str, res: CheckResult | VerifyResult) -> str:
     status = "PASS" if res.passed else f"FAIL ({len(res.errors)} error(s))"
     if isinstance(res, VerifyResult):
@@ -28,6 +43,9 @@ def format_result_human(command: str, res: CheckResult | VerifyResult) -> str:
             f"test={len(metrics.test_files)} file(s) (+{metrics.test_added}/-{metrics.test_deleted}, net {metrics.test_net:+d}) | "
             f"doc={len(metrics.doc_files)} file(s)"
         )
+    budget_line = _format_budget(res.budget)
+    if budget_line is not None:
+        lines.append(budget_line)
     if res.errors:
         lines.extend(["ERRORS:", *(_format_finding("-", f) for f in res.errors)])
     if res.warnings:

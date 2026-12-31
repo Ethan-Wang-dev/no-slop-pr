@@ -2550,9 +2550,10 @@ sys.stdout.write(json.dumps({"summary": "Focused L2 multi-site fix.", "files_cha
         self.assertEqual(st_l2["run_options"]["complexity_tier"], "L2")
 
         rev_l1, _ = self._make_dual_reviewer_stub("rev-l1", triage_overrides={"complexity_tier": "L1"})
+        block_cfg = self.repo.write_external("block.yml", "profile: oss-pr\nbudget:\n  enforce: block\n")
         sdir_l1 = self._state_dir("s-l1-fail")
         code_l1, out_l1, err_l1 = self._run_cli(
-            "--brief", self.brief_path, "--skip-repro", "--max-rounds", "1", "--review-lane", "fast",
+            "--brief", self.brief_path, "--config", block_cfg, "--skip-repro", "--max-rounds", "1", "--review-lane", "fast",
             "--coder-agent", "custom", "--coder-cmd", shlex.quote(big_fix_coder), "--coder-model", "claude-opus-5",
             "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_l1), "--reviewer-model", "gemini-2.5-pro",
             "--state-dir", sdir_l1, "--json",

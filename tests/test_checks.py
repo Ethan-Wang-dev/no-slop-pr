@@ -83,6 +83,7 @@ class TestFileClassification(unittest.TestCase):
 class TestSecurityAndTampering(unittest.TestCase):
     def test_b1_pr_cannot_weaken_rules_via_config_in_pr_branch(self) -> None:
         with TempGitRepo() as repo:
+            repo.write(".no-slop-pr.yml", "profile: oss-pr\nbudget:\n  enforce: block\n")
             repo.write("src/app.py", "def add(a, b): return a + b\n")
             repo.write("tests/test_app.py", "def test_add():\n    assert 1 + 1 == 2\n")
             repo.commit("chore: base")

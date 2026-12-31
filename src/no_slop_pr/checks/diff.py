@@ -22,6 +22,18 @@ _DOC_EXT_RE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 _DOC_DIR_RE = re.compile(r"(?:^|/)docs?/", re.IGNORECASE)
 _TEST_FILE_RE = re.compile(r"(?:^|/)__tests__/|(?:\.|_)(?:test|spec)\.[^/.]+$|_test\.[^/.]+$|(?:^|/)test_[^/]+\.py$", re.IGNORECASE)
 _TEST_DIR_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|testdata)/|^(?:testing|spec)/", re.IGNORECASE)
+_GENERATED_RE = re.compile(
+    r"(?:"
+    r"_pb2(?:_grpc)?\.py"
+    r"|\.pb\.(?:go|cc|h|ts|js)"
+    r"|\.(?:generated|gen)\.[^/]+"
+    r"|\.(?:g|freezed)\.dart"
+    r"|\.(?:designer|g)\.cs"
+    r"|\.min\.(?:js|css)"
+    r"|\.bundle\.js"
+    r")$",
+    re.IGNORECASE,
+)
 
 
 def classify_file(path: str) -> str:
@@ -41,6 +53,11 @@ def classify_file(path: str) -> str:
     if _DOC_EXT_RE.search(norm) or doc_dir_m:
         return "doc"
     return "prod"
+
+
+def is_generated(path: str) -> bool:
+    """Return True when the path alone marks a file as generated; content is never read."""
+    return _GENERATED_RE.search(path) is not None
 
 
 def is_ignored(path: str, ignore_paths: tuple[str, ...]) -> bool:

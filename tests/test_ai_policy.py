@@ -355,7 +355,8 @@ class CheckAndReviewCliTests(RepoCase):
         self.assertIn("AI_TRAILER_PRESENT", found["warnings"])
         self.assertTrue(data["ai_policy"]["has_ai_trailer"])
         human = self.cli(*CHECK_ARGS)
-        for output in (proc.stdout, proc.stderr, human.stdout, human.stderr):
+        messages = [item["message"] for item in data["findings"]] + [item["message"] for item in data["notices"]]
+        for output in (*messages, proc.stderr, human.stdout, human.stderr):
             self.assertIsNone(TRAILER_ADVICE.search(output))
 
     def test_val_011_deny_blocks(self) -> None:
@@ -421,10 +422,12 @@ class CheckAndReviewCliTests(RepoCase):
 
     def test_val_018_forbidden_contribution(self) -> None:
         self.build(config="ai_policy:\n  contribution: forbidden\n")
-        proc, _, found = self.check("--ai-used", "yes")
+        proc, data, found = self.check("--ai-used", "yes")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("AI_CONTRIBUTION_FORBIDDEN", found["errors"])
-        self.assertIsNone(TRAILER_ADVICE.search(proc.stdout + proc.stderr))
+        messages = [item["message"] for item in data["findings"]] + [item["message"] for item in data["notices"]]
+        for output in (*messages, proc.stderr):
+            self.assertIsNone(TRAILER_ADVICE.search(output))
 
     def test_val_022_contradiction(self) -> None:
         self.build(message=AI_MESSAGE)

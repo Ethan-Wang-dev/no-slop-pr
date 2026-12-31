@@ -16,7 +16,7 @@ from no_slop_pr.agent_runner import (
     select_json_object,
 )
 from no_slop_pr.checks import classify_file, run_check
-from no_slop_pr.config import Config, ConfigError, load_config
+from no_slop_pr.config import VALID_TIERS, Config, ConfigError, apply_tier_budget, load_config
 from no_slop_pr.git_ops import (
     GitError,
     commit_all_in_worktree,
@@ -94,6 +94,7 @@ class RunOptions:
     confirmed_issue: bool = False
     issue_policy: str | None = None
     repro_files: tuple[str, ...] = ()
+    setup_cmd: str | None = None
 
 
 @dataclass(frozen=True)
@@ -332,10 +333,12 @@ def _extract_coder_summary(stdout: str, fallback_title: str) -> str:
 
 _COMMIT_AI_ATTR_RE = re.compile(
     r"(?:Co-Authored-" r"By\s*:?.*(?:"
-    r"claude|gemini|anthropic|openai|chatgpt|gpt|copilot|cursor|windsurf|codex|antigravity|devin|aider|noreply@anthropic\.com"
+    r"claude|gemini|anthropic|openai|chatgpt|gpt|copilot|cursor|windsurf|codex|antigravity|"
+    r"devin|aider|cline|roo[\s_-]?code|openhands|swe[\s_-]?agent|qwen|deepseek|noreply@anthropic\.com"
     r").*|"
-    r"(?:Generated|Created|Written)\s+(?:with|by)\s+"
-    r"(?:Claude|Codex|Gemini|Copilot|GPT|Cursor|Aider|ChatGPT|Anthropic|OpenAI|Windsurf|Antigravity|Devin|AI)\b.*)",
+    r"(?:Generated|Created|Written|Authored)\s+(?:with|by)\s+"
+    r"(?:Claude|Codex|Gemini|Copilot|GPT|Cursor|Aider|ChatGPT|Anthropic|OpenAI|Windsurf|"
+    r"Antigravity|Devin|Cline|Roo[\s_-]?Code|OpenHands|SWE[\s_-]?agent|Qwen|DeepSeek|AI)\b.*)",
     re.IGNORECASE,
 )
 _COMMIT_LOCAL_PATH_RE = re.compile(
@@ -419,6 +422,28 @@ def _check_repro_prod_modifications(worktree: str, base_sha: str, changed_paths:
         if classify_file(rel) != "test" and file_exists_at_ref(worktree, base_sha, rel):
             touched_prod.append(rel)
     return sorted(set(touched_prod))
+
+
+def _resolve_run_tier(state: RunState) -> str | None:
+    opt_tier = state.run_options.get("complexity_tier")
+    if isinstance(opt_tier, str) and opt_tier in VALID_TIERS:
+        return opt_tier
+    triage_path = (state.triage_receipt_path or "").strip()
+    if triage_path and os.path.isfile(triage_path):
+        try:
+            with open(triage_path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            triage_obj = raw.get("triage") if isinstance(raw, dict) else None
+            tier = triage_obj.get("complexity_tier") if isinstance(triage_obj, dict) else None
+            if isinstance(tier, str) and tier in VALID_TIERS:
+                return tier
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _effective_check_config(cfg: Config, state: RunState) -> Config:
+    return apply_tier_budget(cfg, _resolve_run_tier(state))
 
 
 def _can_reuse_existing_worktree(state: RunState) -> bool:
@@ -662,8 +687,10 @@ def run_pipeline(
         no_config=options.no_config,
     )
     effective_test_cmd = options.test_cmd or state.brief.test_cmd
+    effective_setup_cmd = (options.setup_cmd if options.setup_cmd is not None else cfg.run.setup_cmd).strip()
     effective_issue_policy = options.issue_policy or cfg.run.issue_policy
     protected_paths = cfg.run.protected_paths
+    strip_env = state.brief.trust == "untrusted"
     rank = _PHASE_RANK.get(state.phase)
     if rank is None:
         raise PipelineError(f"Cannot execute pipeline from phase {state.phase!r}")
@@ -694,6 +721,10 @@ def run_pipeline(
                         state.worktree_path = None
                     save_state(state_dir, state)
                     return PipelineRunResult(state=state, state_dir=state_dir, exit_code=1)
+                triage_obj = triage_res.payload.get("triage") if isinstance(triage_res.payload, dict) else None
+                triage_tier = triage_obj.get("complexity_tier") if isinstance(triage_obj, dict) else None
+                if isinstance(triage_tier, str) and triage_tier in VALID_TIERS:
+                    state.run_options["complexity_tier"] = triage_tier
                 state.phase = "triaged"
                 save_state(state_dir, state)
 
@@ -704,9 +735,53 @@ def run_pipeline(
                 state.worktree_path = os.path.realpath(options.worktree_dir)
                 state.branch_name = options.branch_name
                 save_state(state_dir, state)
+            if not state.worktree_path:
+                raise PipelineError("Worktree path is missing after isolation")
+            if effective_setup_cmd:
+                try:
+                    setup_res = run_local_command(
+                        effective_setup_cmd,
+                        state.worktree_path,
+                        options.cmd_timeout,
+                        strip_sensitive_env=strip_env,
+                    )
+                except AgentError as exc:
+                    return _fail_run(state, state_dir, f"SETUP_CMD_ERROR: {exc}")
+                _write_log(state_dir, "setup-cmd.log", header=f"setup: {effective_setup_cmd}", res=setup_res)
+                if setup_res.timed_out:
+                    return _fail_run(state, state_dir, f"SETUP_CMD_TIMED_OUT ({options.cmd_timeout}s)")
+                if setup_res.exit_code != 0:
+                    return _fail_run(
+                        state,
+                        state_dir,
+                        f"SETUP_CMD_FAILED (exit {setup_res.exit_code}): {_tail_exec(setup_res)}",
+                    )
+                setup_branch_err = _verify_expected_branch(state.worktree_path, state.branch_name)
+                if setup_branch_err:
+                    return _fail_run(state, state_dir, setup_branch_err)
+                try:
+                    setup_changed = list_worktree_changed_paths(state.worktree_path, state.base_sha)
+                except GitError as exc:
+                    return _fail_run(state, state_dir, f"SETUP_CMD_GIT_ERROR: {exc}")
+                bad_setup_paths = check_untrusted_sensitive_paths(
+                    setup_changed,
+                    trust=state.brief.trust,
+                    protected_paths=protected_paths,
+                )
+                if bad_setup_paths:
+                    return _fail_run(
+                        state,
+                        state_dir,
+                        f"UNTRUSTED_SENSITIVE_PATH_MODIFIED: {', '.join(bad_setup_paths)}",
+                    )
             if options.verify_baseline and effective_test_cmd:
                 try:
-                    base_res = run_local_command(effective_test_cmd, state.worktree_path, options.cmd_timeout)
+                    base_res = run_local_command(
+                        effective_test_cmd,
+                        state.worktree_path,
+                        options.cmd_timeout,
+                        strip_sensitive_env=strip_env,
+                    )
                 except AgentError as exc:
                     return _fail_run(state, state_dir, f"BASELINE_TESTS_ERROR: {exc}")
                 _write_log(state_dir, "baseline-test.log", header=f"baseline: {effective_test_cmd}", res=base_res)
@@ -755,7 +830,12 @@ def run_pipeline(
                             "pass --repro-file <path> to lock the reproduction file(s) explicitly or --allow-repro-edit to opt out",
                         )
                 try:
-                    cmd_res = run_local_command(explicit_repro, worktree, options.cmd_timeout)
+                    cmd_res = run_local_command(
+                        explicit_repro,
+                        worktree,
+                        options.cmd_timeout,
+                        strip_sensitive_env=strip_env,
+                    )
                 except AgentError as exc:
                     return _fail_run(state, state_dir, f"REPRO_CMD_ERROR: {exc}")
                 _write_log(state_dir, "repro-red.log", header=f"repro-red: {explicit_repro}", res=cmd_res)
@@ -867,7 +947,12 @@ def run_pipeline(
                     return _fail_run(state, state_dir, f"REPRO_MODIFIED_PROD_CODE: {', '.join(prod_touched)}")
 
                 try:
-                    cmd_res = run_local_command(repro_cmd, worktree, options.cmd_timeout)
+                    cmd_res = run_local_command(
+                        repro_cmd,
+                        worktree,
+                        options.cmd_timeout,
+                        strip_sensitive_env=strip_env,
+                    )
                 except AgentError as exc:
                     return _fail_run(state, state_dir, f"REPRO_CMD_ERROR: {exc}")
                 _write_log(state_dir, "repro-red.log", header=f"repro-red: {repro_cmd}", res=cmd_res)
@@ -955,7 +1040,7 @@ def run_pipeline(
                 )
             check_res = run_check(
                 worktree,
-                cfg,
+                _effective_check_config(cfg, state),
                 base_ref=state.base_sha,
                 head_ref="HEAD",
                 explicit_config=bool(options.config_path),
@@ -1063,7 +1148,12 @@ def run_pipeline(
             # 4c. Deterministic Repro Green Check
             if not blocking and state.repro_command:
                 try:
-                    green_res = run_local_command(state.repro_command, worktree, options.cmd_timeout)
+                    green_res = run_local_command(
+                        state.repro_command,
+                        worktree,
+                        options.cmd_timeout,
+                        strip_sensitive_env=strip_env,
+                    )
                 except AgentError as exc:
                     blocking.append(f"REPRO_GREEN_ERROR: {exc}")
                 else:
@@ -1077,7 +1167,12 @@ def run_pipeline(
             # 4d. Deterministic Regression Test Check
             if not blocking and effective_test_cmd:
                 try:
-                    test_res = run_local_command(effective_test_cmd, worktree, options.cmd_timeout)
+                    test_res = run_local_command(
+                        effective_test_cmd,
+                        worktree,
+                        options.cmd_timeout,
+                        strip_sensitive_env=strip_env,
+                    )
                 except AgentError as exc:
                     blocking.append(f"TEST_CMD_ERROR: {exc}")
                 else:
@@ -1137,7 +1232,7 @@ def run_pipeline(
                     if not blocking:
                         check_res = run_check(
                             worktree,
-                            cfg,
+                            _effective_check_config(cfg, state),
                             base_ref=state.base_sha,
                             head_ref="HEAD",
                             explicit_config=bool(options.config_path),

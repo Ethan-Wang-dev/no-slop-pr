@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 import os
 import re
 from typing import Any, Iterator
@@ -11,6 +11,9 @@ from no_slop_pr.git_ops import read_file_at_ref
 
 DEFAULT_CONFIG_FILENAME = ".no-slop-pr.yml"
 VALID_PROFILES = ("oss-pr", "internal-dev")
+VALID_TIERS = ("L1", "L2")
+L2_MAX_PROD_NET_LINES = 70
+L2_MAX_PROD_ADDED_LINES = 110
 VALID_ISSUE_POLICIES = ("require-endorsement", "always-strict", "trust-issue")
 MIN_RUN_ROUNDS = 1
 MAX_RUN_ROUNDS = 5
@@ -72,6 +75,7 @@ class RunPolicy:
     issue_policy: str = "require-endorsement"
     max_rounds: int = 2
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS
+    setup_cmd: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,7 @@ _SECTION_KEYS = {
     for sec, cls in _SECTION_TYPES.items()
 }
 _LIST_KEYS = frozenset({"extra_blocked_patterns", "ignore_paths", "protected_paths"})
+_OPTIONAL_STR_KEYS = frozenset({"run.setup_cmd"})
 _TOP_KEYS = frozenset({"profile", *_SECTION_TYPES})
 
 
@@ -111,6 +116,42 @@ def profile_defaults(profile: str) -> Config:
     raise ConfigError(f"Unknown profile {profile!r}; expected one of: {', '.join(VALID_PROFILES)}")
 
 
+def apply_tier_budget(cfg: Config, tier: str | None) -> Config:
+    """Apply an optional `L1`/`L2` budget tier override for `oss-pr` without weakening stricter repo caps."""
+    if tier is None or tier == "L1":
+        return cfg
+    if tier not in VALID_TIERS:
+        raise ConfigError(f"Unknown tier {tier!r}; expected one of: {', '.join(VALID_TIERS)}")
+    if cfg.profile != "oss-pr":
+        return cfg
+    default_budget = BudgetConfig()
+    b = cfg.budget
+    net_limit = b.max_prod_net_lines
+    added_limit = b.max_prod_added_lines
+    if net_limit is not None and default_budget.max_prod_net_lines is not None and net_limit >= default_budget.max_prod_net_lines:
+        net_limit = max(net_limit, L2_MAX_PROD_NET_LINES)
+    if added_limit is not None and default_budget.max_prod_added_lines is not None and added_limit >= default_budget.max_prod_added_lines:
+        added_limit = max(added_limit, L2_MAX_PROD_ADDED_LINES)
+    return replace(
+        cfg,
+        budget=replace(b, max_prod_net_lines=net_limit, max_prod_added_lines=added_limit),
+    )
+
+
+def _fmt_yaml_str(val: str) -> str:
+    if not val:
+        return '""'
+    if (
+        val.strip() != val
+        or val.lower() in ("true", "false", "null", "~")
+        or any(ch in val for ch in ("#", ":", '"', "'", "[", "]", "{", "}", "\n", "\r", "\t"))
+        or val[0] in ("-", "?", "&", "*", "!", "|", ">", "%", "@", "`")
+    ):
+        escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+        return f'"{escaped}"'
+    return val
+
+
 def render_config_yaml(profile: str = "oss-pr") -> str:
     """Render a starter `.no-slop-pr.yml` directly from profile defaults."""
     cfg = profile_defaults(profile)
@@ -122,20 +163,24 @@ def render_config_yaml(profile: str = "oss-pr") -> str:
             return "true" if v else "false"
         if isinstance(v, float) and v.is_integer():
             return str(int(v))
+        if isinstance(v, str):
+            return _fmt_yaml_str(v)
         return "[]" if isinstance(v, tuple) else str(v)
 
     lines = [
         "# Configuration for no-slop-pr (loaded from <base>:.no-slop-pr.yml)",
         f"profile: {cfg.profile} # oss-pr | internal-dev",
     ]
-    for sec in ("budget", "checks", "verify"):
+    for sec in ("budget", "checks", "verify", "run"):
         lines.extend(["", f"{sec}:"])
         obj = getattr(cfg, sec)
-        lines.extend(
-            f"  {f.name}: {_fmt(getattr(obj, f.name))}"
-            for f in fields(obj)
-            if f.name != "ignore_paths"
-        )
+        for f in fields(obj):
+            val = getattr(obj, f.name)
+            if isinstance(val, tuple) and val:
+                lines.append(f"  {f.name}:")
+                lines.extend(f"    - {_fmt_yaml_str(item)}" for item in val)
+            else:
+                lines.append(f"  {f.name}: {_fmt(val)}")
     return "\n".join(lines) + "\n"
 
 
@@ -306,6 +351,12 @@ def parse_minimal_yaml(text: str) -> dict[str, Any]:
 
 def _coerce_field(name: str, type_str: str, val: Any) -> Any:
     if type_str == "str":
+        if name in _OPTIONAL_STR_KEYS:
+            if val is None:
+                return ""
+            if not isinstance(val, str):
+                raise ConfigError(f"Config key {name!r} must be a string, got {val!r}")
+            return val.strip()
         if not isinstance(val, str) or not val.strip():
             raise ConfigError(f"Config key {name!r} must be a non-empty string, got {val!r}")
         return val.strip()

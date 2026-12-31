@@ -82,6 +82,7 @@ def _planned_phases(
     has_repro_cmd: bool,
     has_test_cmd: bool,
     max_rounds: int,
+    has_setup_cmd: bool = False,
 ) -> list[str]:
     phases: list[str] = []
     order = {"init": 0, "triaged": 1, "isolated": 2, "reproduced": 3, "fixing": 4, "verified": 5}
@@ -93,7 +94,11 @@ def _planned_phases(
             else "1. triage (independent read-only kill-switch)"
         )
     if rank <= 1:
-        phases.append("2. isolate (create off-repo git worktree on feature branch)")
+        phases.append(
+            "2. isolate (create off-repo git worktree on feature branch + run setup-cmd)"
+            if has_setup_cmd
+            else "2. isolate (create off-repo git worktree on feature branch)"
+        )
     if rank <= 2:
         if skip_repro:
             phases.append("3. repro-first (skipped via --skip-repro)")
@@ -149,6 +154,7 @@ def build_dry_run_plan(state: RunState, options: RunOptions, cfg: Config) -> dic
         "triage_model": options.triage_model,
         "repro_cmd": effective_repro,
         "test_cmd": effective_test,
+        "setup_cmd": options.setup_cmd or None,
         "max_rounds": options.max_rounds,
         "timeout": options.timeout,
         "cmd_timeout": options.cmd_timeout,
@@ -162,6 +168,7 @@ def build_dry_run_plan(state: RunState, options: RunOptions, cfg: Config) -> dic
             has_repro_cmd=bool(effective_repro),
             has_test_cmd=bool(effective_test),
             max_rounds=options.max_rounds,
+            has_setup_cmd=bool(options.setup_cmd),
         ),
     }
 
@@ -540,6 +547,15 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         )
         effective_mode = args.mode if args.mode is not None else str(saved_opts.get("mode") or "contributor")
         effective_test_cmd = args.test_cmd if args.test_cmd is not None else saved_opts.get("test_cmd")
+        saved_setup_present = "setup_cmd" in saved_opts
+        saved_setup_cmd = _saved_opt_str(saved_opts, "setup_cmd")
+        if args.setup_cmd is not None:
+            effective_setup_cmd_arg: str | None = args.setup_cmd.strip()
+        elif saved_setup_present:
+            effective_setup_cmd_arg = (saved_setup_cmd or "").strip()
+        else:
+            effective_setup_cmd_arg = None
+        saved_complexity_tier = _saved_opt_str(saved_opts, "complexity_tier")
         effective_issue_policy_arg = args.issue_policy if args.issue_policy is not None else saved_opts.get("issue_policy")
         effective_confirmed_issue = (
             args.confirmed_issue if args.confirmed_issue is not None else bool(saved_opts.get("confirmed_issue", False))
@@ -656,6 +672,8 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         effective_profile_override = args.profile
         effective_mode = args.mode if args.mode is not None else "contributor"
         effective_test_cmd = args.test_cmd
+        effective_setup_cmd_arg = args.setup_cmd.strip() if args.setup_cmd is not None else None
+        saved_complexity_tier = None
         effective_issue_policy_arg = args.issue_policy
         effective_confirmed_issue = bool(args.confirmed_issue)
         effective_allow_repro_edit = bool(args.allow_repro_edit)
@@ -684,6 +702,9 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
     )
     effective_max_rounds = effective_max_rounds_arg if effective_max_rounds_arg is not None else cfg.run.max_rounds
     effective_issue_policy = effective_issue_policy_arg if effective_issue_policy_arg is not None else cfg.run.issue_policy
+    effective_setup_cmd = (
+        effective_setup_cmd_arg if effective_setup_cmd_arg is not None else cfg.run.setup_cmd.strip()
+    )
 
     state.run_options = {
         "config_path": effective_config_path,
@@ -700,6 +721,7 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         "triage_model": triage_model,
         "test_cmd": effective_test_cmd,
         "repro_cmd": effective_repro_cmd,
+        "setup_cmd": effective_setup_cmd,
         "profile": cfg.profile,
         "mode": effective_mode,
         "max_rounds": effective_max_rounds,
@@ -714,6 +736,8 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         "verify_baseline": effective_verify_baseline,
         "repro_files": list(effective_repro_files),
     }
+    if saved_complexity_tier is not None:
+        state.run_options["complexity_tier"] = saved_complexity_tier
 
     options = RunOptions(
         repo_root=state.repo_root,
@@ -749,6 +773,7 @@ def _prepare_run(args: argparse.Namespace) -> tuple[RunState, RunOptions, Config
         confirmed_issue=effective_confirmed_issue,
         issue_policy=effective_issue_policy,
         repro_files=effective_repro_files,
+        setup_cmd=effective_setup_cmd,
     )
 
     if not args.dry_run and state.phase != "verified":

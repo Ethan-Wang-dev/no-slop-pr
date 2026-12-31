@@ -13,7 +13,7 @@ from no_slop_pr.commands.init import DEFAULT_SKILL_DIR, run_init_command
 from no_slop_pr.commands.review import run_review_command
 from no_slop_pr.commands.run import run_pipeline_command
 from no_slop_pr.commands.triage import TRIAGE_MODES, run_triage_command
-from no_slop_pr.config import MAX_RUN_ROUNDS, MIN_RUN_ROUNDS, VALID_ISSUE_POLICIES, VALID_PROFILES
+from no_slop_pr.config import MAX_RUN_ROUNDS, MIN_RUN_ROUNDS, VALID_ISSUE_POLICIES, VALID_PROFILES, VALID_TIERS
 
 _DISPATCH: dict[str, Callable[[argparse.Namespace], int]] = {
     "triage": run_triage_command,
@@ -60,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     cp = sub.add_parser("check", help="Run objective diff, commit, and draft checks")
     _add_common_flags(cp)
     cp.add_argument("--head", default=None, help="Head git ref to inspect (default: HEAD)")
+    cp.add_argument("--tier", choices=VALID_TIERS, default=None, help="Budget tier for oss-pr (L1: <=35 net prod lines, default; L2: <=70 net prod lines)")
 
     vp = sub.add_parser("verify", help="Verify an independent review receipt + live HEAD + checks")
     vp.add_argument("--receipt", default=None, help="Path to review receipt JSON (stored outside git)")
@@ -122,6 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--repro-cmd", default=None, help="Explicit reproduction command (must fail on base before fix)")
     bp.add_argument("--repro-file", action="append", default=[], help="Repo-relative reproduction file to SHA-256 lock alongside --repro-cmd (repeatable)")
     bp.add_argument("--test-cmd", default=None, help="Regression test command run after fix (must pass)")
+    bp.add_argument("--setup-cmd", default=None, help="Optional worktree bootstrap command run right after creating the worktree (overrides run.setup_cmd; pass empty string to disable)")
     bp.add_argument("--max-rounds", type=int, default=None, help=f"Maximum bounded fix/review rounds ({MIN_RUN_ROUNDS}..{MAX_RUN_ROUNDS}; default: config or 2)")
     bp.add_argument("--timeout", type=int, default=360, help="Per-agent step timeout in seconds (default: 360)")
     bp.add_argument("--cmd-timeout", type=int, default=180, help="Per local shell command timeout in seconds (default: 180)")

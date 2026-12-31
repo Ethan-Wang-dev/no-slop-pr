@@ -241,6 +241,65 @@ class TestCLI(unittest.TestCase):
         with tempfile.TemporaryDirectory() as non_git:
             self.assertEqual(_run_cli(["check", "--repo", non_git])[0], 2)
 
+    def test_check_tier_l1_l2_and_init_run_section(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/app.py", "x = 0\n")
+            repo.commit("chore: base")
+
+            # init writes .no-slop-pr.yml including the `run:` section
+            code_init, _, err_init = _run_cli(["init", "--repo", repo.root])
+            self.assertEqual(code_init, 0, err_init)
+            with open(os.path.join(repo.root, ".no-slop-pr.yml"), encoding="utf-8") as fh:
+                cfg_text = fh.read()
+            self.assertIn("\nrun:\n", cfg_text)
+            self.assertIn('  setup_cmd: ""\n', cfg_text)
+            repo.commit("chore: add starter config")
+
+            repo.checkout_new("fix/l2-change")
+            repo.write("src/app.py", "x = 0\n" + "\n".join(f"v_{i} = {i}" for i in range(50)) + "\n")
+            repo.commit("fix: 50 net prod lines")
+
+            # Default (L1) and explicit --tier L1 reject 50 net prod lines
+            for extra in ([], ["--tier", "L1"]):
+                code_l1, out_l1, err_l1 = _run_cli(["check", "--repo", repo.root, "--profile", "oss-pr", *extra, "--json"])
+                self.assertEqual(code_l1, 1, err_l1)
+                codes = {f["code"] for f in json.loads(out_l1)["findings"] if f["severity"] == "error"}
+                self.assertIn("PROD_NET_BUDGET_EXCEEDED", codes)
+
+            # --tier L2 raises cap to 70 net / 110 added -> PASS
+            code_l2, out_l2, err_l2 = _run_cli(["check", "--repo", repo.root, "--profile", "oss-pr", "--tier", "L2", "--json"])
+            self.assertEqual(code_l2, 0, out_l2 + err_l2)
+            self.assertEqual(json.loads(out_l2)["verdict"], "PASS")
+
+            # Doc changes remain blocked under --tier L2
+            repo.write("README.md", "# Unrequested doc edit\n")
+            repo.commit("docs: unrequested")
+            code_doc, out_doc, _ = _run_cli(["check", "--repo", repo.root, "--profile", "oss-pr", "--tier", "L2", "--json"])
+            self.assertEqual(code_doc, 1)
+            doc_codes = {f["code"] for f in json.loads(out_doc)["findings"] if f["severity"] == "error"}
+            self.assertIn("UNALLOWED_DOC_CHANGES", doc_codes)
+
+            # Exceeding 70 net lines still fails under --tier L2
+            repo.git("reset", "--hard", "HEAD~1")
+            repo.write("src/app.py", "x = 0\n" + "\n".join(f"v_{i} = {i}" for i in range(75)) + "\n")
+            repo.commit("fix: 75 net prod lines")
+            code_over, out_over, _ = _run_cli(["check", "--repo", repo.root, "--profile", "oss-pr", "--tier", "L2", "--json"])
+            self.assertEqual(code_over, 1)
+            over_codes = {f["code"] for f in json.loads(out_over)["findings"] if f["severity"] == "error"}
+            self.assertIn("PROD_NET_BUDGET_EXCEEDED", over_codes)
+
+            # Stricter base-branch cap (max_prod_net_lines: 20) stays locked under --tier L2
+            repo.git("checkout", "main")
+            repo.write(".no-slop-pr.yml", "profile: oss-pr\nbudget:\n  max_prod_net_lines: 20\n")
+            repo.commit("chore: tighten prod cap to 20")
+            repo.checkout_new("fix/strict-l2")
+            repo.write("src/app.py", "x = 0\n" + "\n".join(f"v_{i} = {i}" for i in range(30)) + "\n")
+            repo.commit("fix: 30 net prod lines")
+            code_st, out_st, _ = _run_cli(["check", "--repo", repo.root, "--tier", "L2", "--json"])
+            self.assertEqual(code_st, 1)
+            st_codes = {f["code"] for f in json.loads(out_st)["findings"] if f["severity"] == "error"}
+            self.assertIn("PROD_NET_BUDGET_EXCEEDED", st_codes)
+
 
 if __name__ == "__main__":
     unittest.main()

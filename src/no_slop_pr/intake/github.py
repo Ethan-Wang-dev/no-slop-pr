@@ -163,12 +163,29 @@ def fetch_github_issue(
     comments_count = issue_data.get("comments", 0)
     rendered_comments: list[str] = []
     fetched_count = 0
-    if isinstance(comments_count, int) and comments_count > 0 and max_comments > 0:
-        comments_api = f"{issue_api}/comments?per_page={max_comments}"
-        raw_comments = fetch(comments_api, headers)
-        if not isinstance(raw_comments, list):
-            raise IntakeError(f"GitHub API returned unexpected comments payload for {canonical_url}")
-        for idx, item in enumerate(raw_comments[:max_comments], start=1):
+    if isinstance(comments_count, int) and not isinstance(comments_count, bool) and comments_count > 0 and max_comments > 0:
+        page_size = min(max_comments, 100)
+        last_page = max(1, (comments_count + page_size - 1) // page_size)
+        if last_page == 1:
+            comments_api = f"{issue_api}/comments?per_page={page_size}"
+            raw_comments = fetch(comments_api, headers)
+            if not isinstance(raw_comments, list):
+                raise IntakeError(f"GitHub API returned unexpected comments payload for {canonical_url}")
+            selected_comments = raw_comments[:max_comments]
+        else:
+            last_api = f"{issue_api}/comments?per_page={page_size}&page={last_page}"
+            raw_last = fetch(last_api, headers)
+            if not isinstance(raw_last, list):
+                raise IntakeError(f"GitHub API returned unexpected comments payload for {canonical_url}")
+            if len(raw_last) < max_comments:
+                prev_api = f"{issue_api}/comments?per_page={page_size}&page={last_page - 1}"
+                raw_prev = fetch(prev_api, headers)
+                if not isinstance(raw_prev, list):
+                    raise IntakeError(f"GitHub API returned unexpected comments payload for {canonical_url}")
+                selected_comments = (raw_prev + raw_last)[-max_comments:]
+            else:
+                selected_comments = raw_last[:max_comments]
+        for idx, item in enumerate(selected_comments, start=1):
             if not isinstance(item, dict):
                 continue
             raw_c_assoc = item.get("author_association")

@@ -378,6 +378,8 @@ class RunState:
             "triage_agent",
             "triage_cmd",
             "triage_model",
+            "setup_cmd",
+            "complexity_tier",
         ):
             if opt_str_key in raw_opts:
                 _opt_str(raw_opts, opt_str_key, "RunState.run_options")

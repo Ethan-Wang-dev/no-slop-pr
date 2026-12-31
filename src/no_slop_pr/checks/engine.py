@@ -29,20 +29,38 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "Slack token"),
     (re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"), "private key block"),
 )
+_AI_TOOLS_CORE = (
+    r"claude|anthropic|codex|openai|gemini|copilot|cursor|windsurf|antigravity|"
+    r"chatgpt|\bgpt(?:-[a-z0-9.]+|\d+)?\b|\bdevin\b|\baider\b|\bcline\b|"
+    r"\broo[\s_-]?code\b|\bopenhands\b|\bswe[\s_-]?agent\b|\bqwen\b|\bdeepseek\b"
+)
+_FOOTER_PREFIX = r"^\s*(?:(?:<!--|[-+*>_~`\[\(🤖])\s*)*"
 _AI_TRAILER_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"Co-Authored-" r"By:\s*.*(?:"
-            r"claude|gemini|anthropic|openai|chatgpt|copilot|cursor|windsurf|codex|antigravity|"
-            r"devin|aider|noreply@anthropic\.com)",
+            r"^\s*(?:[-*+>]\s+)?Co-Authored-" r"By:\s*.*(?:"
+            + _AI_TOOLS_CORE
+            + r"|noreply@anthropic\.com)",
             re.IGNORECASE,
         ),
         "AI Co-Authored trailer",
     ),
     (
         re.compile(
-            r"(?:Generated|Created|Written)\s+(?:with|by)\s+" r"(?:Claude|Gemini|ChatGPT|Codex|Copilot|AI)\b|"
-            r"(?:Generated|Created|Written)\s+with\s+" r"Cursor\b",
+            _FOOTER_PREFIX
+            + r"(?:This\s+(?:PR|pull\s+request|commit|patch)\s+was\s+)?"
+            + r"(?:Generated|Created|Written|Authored)\s+(?:with|by)\s+[*_~`\[\(]*(?:"
+            + _AI_TOOLS_CORE
+            + r"|\bAI\b)",
+            re.IGNORECASE,
+        ),
+        "AI attribution footer",
+    ),
+    (
+        re.compile(
+            r"^\s*(?:(?:<!--|[-+*>_~`\[\(])\s*)*🤖\s*.*(?:"
+            + _AI_TOOLS_CORE
+            + r"|\bAI\b)",
             re.IGNORECASE,
         ),
         "AI attribution footer",

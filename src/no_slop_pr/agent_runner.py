@@ -20,6 +20,17 @@ from no_slop_pr.prompts import GEMINI_INSTRUCTION
 from no_slop_pr.verify import extract_model_family
 
 PROMPT_FILE_TOKEN = "{prompt_file}"
+SENSITIVE_ENV_VARS: frozenset[str] = frozenset({
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "NPM_TOKEN",
+    "PYPI_API_TOKEN",
+})
 
 _FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _ISSUE_URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", re.ASCII)
@@ -242,9 +253,14 @@ def run_process_captured(
     timeout: int,
     stdin_text: str = "",
     env_overrides: dict[str, str] | None = None,
+    strip_sensitive_env: bool = False,
 ) -> AgentExecResult:
     """Run a subprocess in its own process group, cleanly killing children on timeout or interrupt."""
     env = dict(os.environ)
+    if strip_sensitive_env:
+        for key in list(env):
+            if key.upper() in SENSITIVE_ENV_VARS:
+                env.pop(key, None)
     env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     if env_overrides:
         env.update(env_overrides)
@@ -306,13 +322,25 @@ def run_process_captured(
         raise
 
 
-def run_local_command(command: str, cwd: str, timeout: int) -> AgentExecResult:
+def run_local_command(
+    command: str,
+    cwd: str,
+    timeout: int,
+    *,
+    strip_sensitive_env: bool = False,
+) -> AgentExecResult:
     """Execute a local verification/repro shell command inside `cwd` with process-group timeout cleanup."""
     cleaned = command.strip()
     if not cleaned:
         raise AgentError("Local command must be non-empty")
     argv = ["/bin/sh", "-c", cleaned] if os.name == "posix" else ["cmd", "/c", cleaned]
-    return run_process_captured(argv, cwd=cwd, timeout=timeout, stdin_text="")
+    return run_process_captured(
+        argv,
+        cwd=cwd,
+        timeout=timeout,
+        stdin_text="",
+        strip_sensitive_env=strip_sensitive_env,
+    )
 
 
 def run_coding_agent(

@@ -540,7 +540,7 @@ class EvaluateDeltaTests(unittest.TestCase):
             {"src/app.py": "import os\nfrom pkg.internal import db, cache\n"},
         )
         self.assertEqual([(v.imported, v.line) for v in report.violations], [("pkg.internal", 2)])
-        self.assertEqual(codes_of(report), ["IMPORT_BOUNDARY_VIOLATION"])
+        self.assertEqual(codes_of(report), ["CHK-IMPORT-BOUNDARY"])
         self.assertEqual((report.findings[0].file, report.findings[0].line), ("src/app.py", 2))
 
     def test_new_file_has_an_empty_baseline(self) -> None:
@@ -624,15 +624,19 @@ class EvaluateScopeTests(unittest.TestCase):
 
     def test_empty_rules_skip_the_scan_but_keep_other_signals(self) -> None:
         stats = [make_stat("src/app.py"), make_stat(".golangci.yml")]
-        with mock.patch.object(import_boundary, "read_file_at_ref") as read:
+        with mock.patch.object(
+            import_boundary,
+            "read_file_at_ref",
+            side_effect=lambda _r, _ref, p: "depguard: {}\n" if p == ".golangci.yml" else None,
+        ) as read:
             report = evaluate_import_boundaries(
                 "unused", "base", "head", [], stats, base_rules=[make_rule()], head_rules=[]
             )
-        read.assert_not_called()
+        self.assertFalse(any(call.args[2] == "src/app.py" for call in read.call_args_list))
         self.assertEqual(report.violations, [])
         self.assertEqual(
             codes_of(report),
-            ["IMPORT_BOUNDARY_RELAXED", "IMPORT_BOUNDARY_NATIVE_GATE_CHANGED"],
+            ["CHK-IMPORT-BOUNDARY-RELAXED", "CHK-IMPORT-BOUNDARY-NATIVE"],
         )
 
 
@@ -670,20 +674,31 @@ class EvaluateSeverityTests(unittest.TestCase):
                     [finding.severity for finding in report.findings], [severity_from(emit)]
                 )
 
-    def test_ast_fallback_always_downgrades_to_warning(self) -> None:
-        report = evaluate_change(
+    def test_ast_fallback_downgrades_unset_level_and_preserves_explicit_block(self) -> None:
+        report_unset = evaluate_change(
+            [make_rule(level=None)],
+            {},
+            {"src/app.py": "import pkg.internal\ndef broken(:\n"},
+        )
+        self.assertEqual(
+            [(v.severity, v.degraded_from_ast) for v in report_unset.violations],
+            [("warning", True)],
+        )
+        self.assertEqual(len(report_unset.warnings), 1)
+        self.assertEqual(
+            codes_of(report_unset), ["CHK-IMPORT-BOUNDARY-DEGRADED", "CHK-IMPORT-BOUNDARY"]
+        )
+        self.assertEqual(report_unset.findings[0].file, "src/app.py")
+
+        report_block = evaluate_change(
             [make_rule(level="block")],
             {},
             {"src/app.py": "import pkg.internal\ndef broken(:\n"},
         )
         self.assertEqual(
-            [(v.severity, v.degraded_from_ast) for v in report.violations], [("warning", True)]
+            [(v.severity, v.degraded_from_ast) for v in report_block.violations],
+            [("error", True)],
         )
-        self.assertEqual(len(report.warnings), 1)
-        self.assertEqual(
-            codes_of(report), ["IMPORT_BOUNDARY_AST_FALLBACK", "IMPORT_BOUNDARY_VIOLATION"]
-        )
-        self.assertEqual(report.findings[0].file, "src/app.py")
 
 
 class EvaluateReportTests(unittest.TestCase):
@@ -695,14 +710,14 @@ class EvaluateReportTests(unittest.TestCase):
             )
         read.assert_not_called()
         self.assertEqual(len(report.config_errors), 1)
-        self.assertEqual(codes_of(report), ["IMPORT_BOUNDARY_CONFIG_ERROR"])
+        self.assertEqual(codes_of(report), ["CHK-IMPORT-BOUNDARY-CONFIG"])
         self.assertEqual(report.findings[0].severity, severity_from(err))
 
     def test_invalid_head_rules_are_reported(self) -> None:
         report = evaluate_import_boundaries(
             "unused", "base", "head", [], [], head_rules=[make_rule(level="fatal")]
         )
-        self.assertEqual(codes_of(report), ["IMPORT_BOUNDARY_CONFIG_ERROR"])
+        self.assertEqual(codes_of(report), ["CHK-IMPORT-BOUNDARY-CONFIG"])
 
     def test_relaxations_need_both_rule_sets(self) -> None:
         only_base = evaluate_import_boundaries(
@@ -714,7 +729,7 @@ class EvaluateReportTests(unittest.TestCase):
             "unused", "base", "head", [], [], base_rules=[make_rule()], head_rules=[]
         )
         self.assertEqual([r.kind for r in both.relaxations], ["rule_deleted"])
-        self.assertEqual(codes_of(both), ["IMPORT_BOUNDARY_RELAXED"])
+        self.assertEqual(codes_of(both), ["CHK-IMPORT-BOUNDARY-RELAXED"])
         self.assertEqual(both.findings[0].severity, severity_from(warn))
 
     def test_json_shape(self) -> None:
@@ -728,32 +743,31 @@ class EvaluateReportTests(unittest.TestCase):
         self.assertEqual(
             set(payload),
             {
+                "rules_evaluated",
+                "files_scanned",
                 "violations",
                 "relaxations",
-                "native_gate_changes",
-                "warnings",
-                "config_errors",
-                "findings",
+                "degraded",
+                "native_gates_changed",
             },
         )
+        self.assertEqual(payload["rules_evaluated"], ["guard"])
+        self.assertEqual(payload["files_scanned"], 1)
         self.assertEqual(
             payload["violations"],
             [
                 {
                     "rule_id": "guard",
-                    "file": "src/app.py",
+                    "path": "src/app.py",
                     "line": 2,
-                    "imported": "pkg.internal",
-                    "matched_deny": "pkg.internal",
                     "language": "python",
-                    "reason": "keep layers acyclic",
+                    "import": "pkg.internal",
+                    "matched_deny": "pkg.internal",
                     "severity": "error",
-                    "degraded_from_ast": False,
+                    "extraction": "ast",
+                    "reason": "keep layers acyclic",
                 }
             ],
-        )
-        self.assertEqual(
-            set(payload["findings"][0]), {"code", "severity", "message", "file", "line"}
         )
 
     def test_rule_to_dict_is_json_stable(self) -> None:
@@ -853,9 +867,18 @@ class NativeGateTests(unittest.TestCase):
     def test_evaluation_emits_one_notice_per_gate(self) -> None:
         stats = [make_stat(path) for path in self.GATES]
         stats.append(make_stat("docs/old-gate.txt", ".golangci.yml"))
-        report = evaluate_import_boundaries("unused", "base", "head", [], stats)
+
+        def fake_read(_repo: str, _ref: str, path: str) -> str:
+            if ".golangci" in path:
+                return "linters:\n  enable:\n    - depguard\n"
+            if "eslint" in path:
+                return '{"rules": {"no-restricted-imports": "error"}}\n'
+            return ""
+
+        with mock.patch.object(import_boundary, "read_file_at_ref", side_effect=fake_read):
+            report = evaluate_import_boundaries("unused", "base", "head", [], stats)
         self.assertEqual(
-            codes_of(report), ["IMPORT_BOUNDARY_NATIVE_GATE_CHANGED"] * len(self.GATES)
+            codes_of(report), ["CHK-IMPORT-BOUNDARY-NATIVE"] * len(self.GATES)
         )
         self.assertEqual([finding.file for finding in report.findings], list(self.GATES))
         self.assertEqual(

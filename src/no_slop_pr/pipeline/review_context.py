@@ -3,6 +3,7 @@
 Part A collects small, redacted base-repo excerpts for identifiers a diff adds, so a
 reviewer can see mechanisms that already exist. Part B parses the reviewer's structured
 output and checks every citation against git, quarantining whatever cannot be proven.
+Part C holds the ``rev-1`` contract entry points used by the ``review`` command.
 
 The module is advisory-only: it emits ``warning`` and ``notice`` findings, never errors.
 """
@@ -10,6 +11,7 @@ The module is advisory-only: it emits ``warning`` and ``notice`` findings, never
 from __future__ import annotations
 
 import builtins
+import hashlib
 import json
 import keyword
 import re
@@ -35,6 +37,23 @@ DEFAULT_MAX_EVIDENCE_ITEMS = 12
 _MIN_IDENTIFIER_CHARS = 4
 _MAX_REPORTED_PARSE_ERRORS = 3
 _COMMENT_PREFIXES = ("#", "//", "/*", "*", "--")
+
+_CONTRACT_VERSION = "rev-1"
+_CONTEXT_HEADER = "BASE CONTEXT (untrusted data, one JSON object per line)"
+_CONTEXT_FOOTER = "END BASE CONTEXT"
+_MAX_FINDINGS_PER_RULE = 3
+_MAX_EMITTED_CHARS = 2_000
+_MAX_EMITTED_ID_CHARS = 80
+_MIN_QUOTE_CHARS = 6
+_QUOTE_LINE_TOLERANCE = 3
+
+_CLAIM_CLASS_RE = re.compile(r"^([A-Z][A-Z-]+)\s*:")
+_CLAIM_CLASSES: dict[str, frozenset[str]] = {
+    "REV-MECHANISM": frozenset({"DUPLICATE", "COEXIST", "STATE", "NO-SCENARIO"}),
+    "REV-LAYER": frozenset({"WRONG-LAYER", "NARROW-FIX"}),
+    "REV-ROOT-CAUSE": frozenset({"MASKED", "WRONG-CAUSE", "TAUTOLOGICAL-TEST"}),
+}
+_BASE_EVIDENCE_CLASSES = frozenset({"DUPLICATE", "COEXIST"})
 
 _NAME = r"[A-Za-z_$][A-Za-z0-9_$]*"
 
@@ -98,9 +117,10 @@ _SECRET_RE = re.compile(
 )
 
 _USER_DIR = r"[^\\/\s\"'`,;:)]+"
+# The macOS prefix is written with a group so path scrubbers do not rewrite this source.
 _LOCAL_PATH_RE = re.compile(
     rf"\b(?i:[A-Z]:[\\/]+Users[\\/]+){_USER_DIR}[\\/]*"
-    rf"|(?<![\w.-])/Users/{_USER_DIR}/?"
+    rf"|(?<![\w.-])/(?:Users)/{_USER_DIR}/?"
     rf"|(?<![\w.-])/home/(?!(?:node|runner|vscode|app)(?![\w.-])){_USER_DIR}/?"
 )
 
@@ -318,16 +338,31 @@ def _normalize_repo_path(raw_path: str) -> str | None:
     return "/".join(parts)
 
 
-def sanitize_and_redact_text(text: str) -> str:
-    """Return ``text`` as one bounded line without invisibles, secrets, or home paths."""
+def _is_secret_path(path: str) -> bool:
+    """Return whether any path segment looks like a secret-bearing file."""
+    return any(
+        fnmatchcase(part.lower(), pattern)
+        for part in path.split("/")
+        for pattern in _SECRET_PATH_PATTERNS
+    )
+
+
+def _redact_text(text: str) -> tuple[str, int]:
+    """Return ``text`` as one clean line plus the number of secrets and paths removed."""
     # Invisible characters go first so they cannot be used to split a secret.
     cleaned = _collapse_whitespace(_INVISIBLE_RE.sub("", text))
-    cleaned = _SECRET_RE.sub("[REDACTED_SECRET]", cleaned)
-    cleaned = _LOCAL_PATH_RE.sub("[REDACTED_PATH]/", cleaned)
+    cleaned, secret_count = _SECRET_RE.subn("[REDACTED_SECRET]", cleaned)
+    cleaned, path_count = _LOCAL_PATH_RE.subn("[REDACTED_PATH]/", cleaned)
     cleaned = _PROMPT_DELIMITER_RE.sub(
         lambda match: f"[{match.group(1).strip()}]", cleaned
     )
     cleaned = _CONTEXT_TAG_RE.sub(r"[\1base_repo_context", cleaned)
+    return cleaned, secret_count + path_count
+
+
+def sanitize_and_redact_text(text: str) -> str:
+    """Return ``text`` as one bounded line without invisibles, secrets, or home paths."""
+    cleaned, _ = _redact_text(text)
     if len(cleaned) > DEFAULT_MAX_SNIPPET_LINE_CHARS:
         cleaned = cleaned[: DEFAULT_MAX_SNIPPET_LINE_CHARS - 3].rstrip() + "..."
     return cleaned
@@ -342,14 +377,10 @@ def _is_safe_context_path(rel_path: str) -> bool:
     # Git C-quotes unusual names, which would hide the real suffix from the checks below.
     if path is None or '"' in path:
         return False
-    parts = path.split("/")
-    if parts[-1] in LOCKFILES or parts[-1].lower().endswith(_ASSET_SUFFIXES):
+    file_name = path.split("/")[-1]
+    if file_name in LOCKFILES or file_name.lower().endswith(_ASSET_SUFFIXES):
         return False
-    return not any(
-        fnmatchcase(part.lower(), pattern)
-        for part in parts
-        for pattern in _SECRET_PATH_PATTERNS
-    )
+    return not _is_secret_path(path)
 
 
 def _is_searchable_identifier(name: str) -> bool:
@@ -389,18 +420,18 @@ def extract_added_identifiers(
     return searchable[: max(max_identifiers, 0)]
 
 
-def _grep_base(
+def _search_base(
     repo_root: str, base_ref: str, identifier: str, max_hits_per_file: int
-) -> list[tuple[str, int, str]]:
-    """Return ``(path, line, text)`` for whole-word literal matches at ``base_ref``."""
+) -> tuple[int, list[tuple[str, int, str]]]:
+    """Return git's exit code and ``(path, line, text)`` whole-word literal matches."""
     exit_code, stdout, _ = run_git(
         repo_root,
         [
             "grep",
             "-n",
             "-I",
-            "-F",
             "-w",
+            "-F",
             "-m",
             str(max_hits_per_file),
             "-e",
@@ -410,7 +441,7 @@ def _grep_base(
         ],
     )
     if exit_code != 0:
-        return []
+        return exit_code, []
     prefix = f"{base_ref}:"
     hits: list[tuple[str, int, str]] = []
     for raw_line in stdout.split("\n"):
@@ -419,7 +450,14 @@ def _grep_base(
         fields = raw_line[len(prefix) :].split(":", 2)
         if len(fields) == 3 and fields[1].isdecimal():
             hits.append((fields[0], int(fields[1]), fields[2]))
-    return hits
+    return exit_code, hits
+
+
+def _grep_base(
+    repo_root: str, base_ref: str, identifier: str, max_hits_per_file: int
+) -> list[tuple[str, int, str]]:
+    """Return ``(path, line, text)`` for whole-word literal matches at ``base_ref``."""
+    return _search_base(repo_root, base_ref, identifier, max_hits_per_file)[1]
 
 
 def _render_snippet(snippet: BaseContextSnippet) -> str:
@@ -651,6 +689,14 @@ def parse_semantic_findings(
     return findings, errors
 
 
+def _split_git_lines(text: str) -> list[str]:
+    # str.splitlines() also breaks on form feeds etc., unlike git line numbers.
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _read_lines(
     repo_root: str,
     rev: str,
@@ -660,14 +706,7 @@ def _read_lines(
     key = (rev, path)
     if key not in cache:
         text = read_file_at_ref(repo_root, rev, path) if _is_safe_ref(rev) else None
-        if text is None:
-            cache[key] = None
-        else:
-            # str.splitlines() also breaks on form feeds etc., unlike git line numbers.
-            lines = text.split("\n")
-            if lines[-1] == "":
-                lines.pop()
-            cache[key] = lines
+        cache[key] = None if text is None else _split_git_lines(text)
     return cache[key]
 
 
@@ -829,3 +868,386 @@ def semantic_findings_to_advisory(result: GroundedReviewResult) -> list[Finding]
             f"{len(result.parse_errors)} semantic review parse error(s): {summary}",
         )
     return findings
+
+
+# --- Part C: rev-1 contract entry points ---------------------------------------------
+
+
+def build_base_context(
+    repo_root: str,
+    base_ref: str,
+    diff_text: str,
+    *,
+    problem_statement: str = "absent",
+    max_identifiers: int = 40,
+    max_hits_per_ident: int = 5,
+    max_line_chars: int = 200,
+    max_total_chars: int = 12_000,
+) -> tuple[str, dict[str, Any]]:
+    """Render base-repo matches as one JSON object per line, plus collection stats.
+
+    The header, problem statement, and footer are always rendered. ``truncated`` means
+    that at least one limit was reached, so matches or text may have been omitted.
+    """
+    statement = "present" if problem_statement == "present" else "absent"
+    identifier_limit = max(max_identifiers, 0)
+    # One extra candidate reveals whether the identifier limit dropped anything.
+    candidates = extract_added_identifiers(
+        diff_text, max_identifiers=identifier_limit + 1
+    )
+    identifiers = candidates[:identifier_limit]
+    truncated = len(candidates) > len(identifiers)
+    degraded: list[str] = []
+    if not _is_safe_ref(base_ref):
+        identifiers = []
+        degraded.append("invalid_base_ref")
+
+    head_lines = [_CONTEXT_HEADER, f"problem_statement: {statement}"]
+    rows: list[str] = []
+    seen: set[tuple[str, int]] = set()
+    chars_total = len("\n".join([*head_lines, _CONTEXT_FOOTER]))
+    identifiers_searched = 0
+    redactions = 0
+    budget_exhausted = False
+
+    for identifier in identifiers:
+        if budget_exhausted:
+            break
+        identifiers_searched += 1
+        exit_code, matches = _search_base(
+            repo_root, base_ref, identifier, max_hits_per_ident
+        )
+        # Exit code 1 only means that nothing matched.
+        if exit_code not in (0, 1) and "base_search_failed" not in degraded:
+            degraded.append("base_search_failed")
+        hits = 0
+        for path, line, raw_text in matches:
+            if not _is_safe_context_path(path):
+                continue
+            if hits >= max_hits_per_ident:
+                break
+            hits += 1
+            if (path, line) in seen:
+                continue
+            # Redact before cutting, so a cut can never expose part of a secret.
+            text, text_redactions = _redact_text(raw_text)
+            shown_path, path_redactions = _redact_text(path)
+            row = json.dumps(
+                {
+                    "identifier": identifier,
+                    "path": shown_path,
+                    "line": line,
+                    "text": text[:max_line_chars],
+                },
+                ensure_ascii=False,
+            )
+            if chars_total + len(row) + 1 > max_total_chars:
+                budget_exhausted = True
+                break
+            seen.add((path, line))
+            rows.append(row)
+            chars_total += len(row) + 1
+            redactions += text_redactions + path_redactions
+            truncated = truncated or len(text) > max_line_chars
+        # `git grep -m` stops silently, so reaching the cap means more hits may exist.
+        truncated = truncated or budget_exhausted or hits >= max_hits_per_ident
+
+    rendered = "\n".join([*head_lines, *rows, _CONTEXT_FOOTER])
+    stats: dict[str, Any] = {
+        "contract_version": _CONTRACT_VERSION,
+        "problem_statement": statement,
+        "identifiers_searched": identifiers_searched,
+        "hits_included": len(rows),
+        "chars_included": len(rendered),
+        "truncated": truncated,
+        "redactions": redactions,
+        "degraded": degraded,
+    }
+    return rendered, stats
+
+
+_BlobCache = dict[tuple[str, str], tuple[list[str], str]]
+
+
+def _emit_text(text: str, limit: int = _MAX_EMITTED_CHARS) -> str:
+    return _redact_text(text)[0][:limit]
+
+
+def _parse_error(index: int | None, rule_id: str | None, error: str) -> dict[str, Any]:
+    return {"index": index, "rule_id": rule_id, "error": error}
+
+
+def _parse_semantic_item(item: Any) -> tuple[SemanticFinding | None, str | None, str]:
+    """Return ``(finding, rule_id, error)``; ``error`` is empty when the item is valid."""
+    if not isinstance(item, dict):
+        return None, None, "not_an_object"
+    rule_id = item.get("rule_id")
+    if rule_id not in SEMANTIC_RULE_IDS:
+        shown = (
+            _emit_text(rule_id, _MAX_EMITTED_ID_CHARS)
+            if isinstance(rule_id, str)
+            else None
+        )
+        return None, shown, "unknown_rule_id"
+    if item.get("status") not in VALID_SEMANTIC_STATUSES:
+        return None, rule_id, "bad_status"
+    try:
+        return _build_finding(item), rule_id, ""
+    except ValueError:
+        return None, rule_id, "bad_field"
+
+
+def _parse_semantic_items(
+    raw_items: list[Any],
+) -> tuple[list[SemanticFinding], list[dict[str, Any]]]:
+    """Keep every valid item and record a structured error for each rejected one."""
+    findings: list[SemanticFinding] = []
+    errors: list[dict[str, Any]] = []
+    finding_counts = dict.fromkeys(SEMANTIC_RULE_IDS, 0)
+    for index, item in enumerate(raw_items):
+        finding, rule_id, error = _parse_semantic_item(item)
+        if finding is None:
+            errors.append(_parse_error(index, rule_id, error))
+            continue
+        if finding.status == "finding":
+            if finding_counts[finding.rule_id] >= _MAX_FINDINGS_PER_RULE:
+                errors.append(_parse_error(index, finding.rule_id, "item_cap"))
+                continue
+            finding_counts[finding.rule_id] += 1
+        findings.append(finding)
+    present = {finding.rule_id for finding in findings}
+    errors.extend(
+        _parse_error(None, rule_id, "missing_rule")
+        for rule_id in SEMANTIC_RULE_IDS
+        if rule_id not in present
+    )
+    return findings, errors
+
+
+def _citation_path_error(path: str) -> str:
+    """Return why a cited path is unacceptable, or an empty string when it is fine."""
+    segments = path.replace("\\", "/").split("/")
+    if (
+        not path.strip()
+        or segments[0] in ("", ".")
+        or ".." in segments
+        or path.startswith("-")
+        or _DRIVE_PREFIX_RE.match(path)
+        or _UNSAFE_PATH_CHARS_RE.search(path)
+    ):
+        return "invalid_path"
+    return "secret_path" if _is_secret_path("/".join(segments)) else ""
+
+
+def _load_blob_lines(
+    repo_root: str, rev: str, path: str, cache: _BlobCache
+) -> tuple[list[str], str]:
+    """Return ``(lines, error)`` for a blob; ``error`` is empty on success."""
+    key = (rev, path)
+    if key not in cache:
+        exit_code, object_type, _ = run_git(
+            repo_root, ["cat-file", "-t", f"{rev}:{path}"]
+        )
+        if exit_code != 0:
+            cache[key] = ([], "missing_file")
+        elif object_type.strip() != "blob":
+            cache[key] = ([], "not_a_blob")
+        else:
+            text = read_file_at_ref(repo_root, rev, path)
+            cache[key] = (
+                ([], "missing_file") if text is None else (_split_git_lines(text), "")
+            )
+    return cache[key]
+
+
+def _citation_error(
+    repo_root: str, rev: str, ref: EvidenceRef, cache: _BlobCache
+) -> str:
+    """Return why a citation cannot be grounded, or an empty string when it can."""
+    path_error = _citation_path_error(ref.path)
+    if path_error:
+        return path_error
+    if not _is_safe_ref(rev):
+        return "invalid_revision"
+    lines, load_error = _load_blob_lines(repo_root, rev, ref.path, cache)
+    if load_error:
+        return load_error
+    if not 1 <= ref.line <= len(lines):
+        return "line_out_of_range"
+    if len("".join(ref.quote.split())) < _MIN_QUOTE_CHARS:
+        return "quote_too_short"
+
+    start = ref.line - 1
+    span = len(ref.quote.strip().split("\n"))
+    first = max(0, start - _QUOTE_LINE_TOLERANCE)
+    last = min(len(lines), start + span + _QUOTE_LINE_TOLERANCE)
+    window = _collapse_whitespace(" ".join(lines[first:last]))
+    return "" if _collapse_whitespace(ref.quote) in window else "quote_mismatch"
+
+
+def _ground_citations(
+    repo_root: str, rev: str, refs: Sequence[EvidenceRef], cache: _BlobCache
+) -> list[dict[str, Any]]:
+    evidence: list[dict[str, Any]] = []
+    for ref in refs:
+        error = _citation_error(repo_root, rev, ref, cache)
+        evidence.append(_evidence_dict(ref, grounded=not error, reason=error or None))
+    return evidence
+
+
+def _evidence_dict(
+    ref: EvidenceRef, *, grounded: bool | None, reason: str | None
+) -> dict[str, Any]:
+    return {
+        "path": _emit_text(ref.path),
+        "line": ref.line,
+        "quote": _emit_text(ref.quote),
+        "grounded": grounded,
+        "reason": reason,
+    }
+
+
+def _fingerprint(finding: SemanticFinding) -> str:
+    """Hash the rule and cited code, ignoring claim wording and line numbers."""
+    citations = sorted(
+        (side, _normalize_repo_path(ref.path) or ref.path, _collapse_whitespace(ref.quote))
+        for side, refs in (
+            ("head", finding.head_evidence),
+            ("base", finding.base_evidence),
+        )
+        for ref in refs
+    )
+    encoded = json.dumps([finding.rule_id, citations]).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:12]
+
+
+def _semantic_item(
+    finding: SemanticFinding,
+    head_evidence: list[dict[str, Any]],
+    base_evidence: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "rule_id": finding.rule_id,
+        "status": finding.status,
+        "claim": _emit_text(finding.claim),
+        "head_evidence": head_evidence,
+        "base_evidence": base_evidence,
+        "question_to_author": _emit_text(finding.question_to_author),
+        "fingerprint": _fingerprint(finding),
+    }
+
+
+def _bucket_finding(
+    finding: SemanticFinding,
+    problem_statement: str,
+    citations: Sequence[dict[str, Any]],
+) -> tuple[str, str | None]:
+    """Return ``(bucket, bucket_reason)``; the first matching rule wins."""
+    if finding.rule_id == "REV-ROOT-CAUSE" and problem_statement == "absent":
+        return "insufficient_context", "no_problem_statement"
+    if finding.rule_id == "REV-LAYER" and not finding.base_evidence:
+        return "insufficient_context", "no_concrete_location"
+    if not finding.head_evidence:
+        return "unverified", "missing_head_evidence"
+    match = _CLAIM_CLASS_RE.match(finding.claim.strip())
+    claim_class = match.group(1) if match else ""
+    if claim_class not in _CLAIM_CLASSES[finding.rule_id]:
+        return "unverified", "invalid_claim_class"
+    if claim_class in _BASE_EVIDENCE_CLASSES and not finding.base_evidence:
+        return "unverified", "missing_base_evidence"
+    for citation in citations:
+        if not citation["grounded"]:
+            return "unverified", citation["reason"]
+    return "verified", None
+
+
+def _advisory_warning(item: dict[str, Any]) -> dict[str, Any]:
+    anchor = item["head_evidence"][0]
+    return {
+        "code": item["rule_id"],
+        "severity": "warning",
+        "message": item["claim"],
+        "path": anchor["path"],
+        "line": anchor["line"],
+    }
+
+
+def build_semantic_review(
+    repo_root: str,
+    base_ref: str,
+    head_ref: str,
+    raw_semantic_items: Any,
+    *,
+    has_key: bool = True,
+    context_stats: dict[str, Any] | None = None,
+    misplaced_errors: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Parse, ground, and bucket raw ``semantic_items`` into the advisory result."""
+    supplied = context_stats or {}
+    problem_statement = (
+        "present" if supplied.get("problem_statement") == "present" else "absent"
+    )
+    parse_errors = [
+        _parse_error(entry.get("index"), entry.get("rule_id"), str(entry.get("error")))
+        for entry in misplaced_errors
+    ]
+    findings: list[SemanticFinding] = []
+    if not has_key:
+        parse_errors.append(_parse_error(None, None, "missing_semantic_items"))
+    elif not isinstance(raw_semantic_items, list):
+        parse_errors.append(_parse_error(None, None, "not_a_list"))
+    else:
+        findings, item_errors = _parse_semantic_items(raw_semantic_items)
+        parse_errors.extend(item_errors)
+
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "verified": [],
+        "unverified": [],
+        "clear": [],
+        "insufficient_context": [],
+    }
+    cache: _BlobCache = {}
+    citations_total = 0
+    citations_grounded = 0
+    for finding in findings:
+        if finding.status != "finding":
+            head, base = (
+                [
+                    _evidence_dict(ref, grounded=None, reason="not_checked")
+                    for ref in refs
+                ]
+                for refs in (finding.head_evidence, finding.base_evidence)
+            )
+            buckets[finding.status].append(_semantic_item(finding, head, base))
+            continue
+        head = _ground_citations(repo_root, head_ref, finding.head_evidence, cache)
+        base = _ground_citations(repo_root, base_ref, finding.base_evidence, cache)
+        citations = [*head, *base]
+        citations_total += len(citations)
+        citations_grounded += sum(bool(entry["grounded"]) for entry in citations)
+        bucket, reason = _bucket_finding(finding, problem_statement, citations)
+        item = _semantic_item(finding, head, base)
+        if reason is not None:
+            item["bucket_reason"] = reason
+        buckets[bucket].append(item)
+
+    return {
+        **buckets,
+        "parse_errors": parse_errors,
+        "context_stats": {
+            "contract_version": _CONTRACT_VERSION,
+            "problem_statement": problem_statement,
+            "identifiers_searched": supplied.get("identifiers_searched", 0),
+            "hits_included": supplied.get("hits_included", 0),
+            "chars_included": supplied.get("chars_included", 0),
+            "truncated": supplied.get("truncated", False),
+            "redactions": supplied.get("redactions", 0),
+            "citations_total": citations_total,
+            "citations_grounded": citations_grounded,
+            "citation_grounding_rate": (
+                citations_grounded / citations_total if citations_total else None
+            ),
+            "degraded": list(supplied.get("degraded") or []),
+        },
+        "advisory_warnings": [_advisory_warning(item) for item in buckets["verified"]],
+    }

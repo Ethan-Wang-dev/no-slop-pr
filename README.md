@@ -6,7 +6,7 @@
 
 **Maintainers block AI slop PRs. We ship PRs with zero AI slop.**
 
-A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.5.0`) for shipping minimal, verified pull requests, step by step or in one local closed-loop run.
+A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.5.1`) for shipping minimal, verified pull requests, step by step or in one local closed-loop run.
 
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -215,6 +215,8 @@ It has zero circular imports, zero upward edges, zero function-body internal imp
 - **Reviewers can be wrong.** They can stamp `SHIP` on a weak patch or flag a fine change. In early live trials, the agent reviewer stamped `SHIP` on real PRs that maintainers closed without merging because it lacked context. Prompts now force step-by-step precondition extraction and caller reachability first, and `run` stops locally before `git push`.
 - **Mandatory doc files trip `oss-pr`.** Repos that require a doc file in every diff (e.g. a test registry markdown) fail with `UNALLOWED_DOC_CHANGES`. Use `checks.ignore_paths` or `budget.allow_doc_changes`.
 - **`--verify-repro` is not a sandbox.** Detached worktrees execute PR-branch code and share the repository's `.git` directory. Use it only with code you are willing to run locally, or inside an isolated container/VM. Process-group cleanup is POSIX-only and cannot reap a grandchild that calls `setsid()`.
+- **Import boundaries (`boundaries:`) are delta-only and finite.** No auto-inferred layers, dynamic `import()`, computed `require()`, path aliases, or transitive dependency resolution. JS/TS relative specifiers match as written, and a file renamed from outside `from` into `from` compares against `old_path`.
+- **Semantic review (`REV-*`) is advisory only.** Base-repo context searches exact identifiers from added lines, so a duplicate mechanism under a different name may be missed. Ungrounded claims are quarantined to `unverified` and never alter `verdict`, `passed`, or exit codes.
 
 ## Non-Goals
 
@@ -228,6 +230,7 @@ If your agent slips past a check, [open an issue](https://github.com/Ethan-Wang-
 
 ## Roadmap
 
+- **Shipped in `v0.5.1`**: optional delta-only import boundaries (`boundaries:` / `CHK-IMPORT-BOUNDARY` for Python AST, Go, JS/TS, Rust, with relaxation warnings and native-gate notices), three strictly advisory semantic review dimensions (`REV-MECHANISM`, `REV-LAYER`, `REV-ROOT-CAUSE`) with deterministic `git show` citation grounding and JSON-per-line base context, Skill pre-coding guidance sync, and 48-case eval suite. See [CHANGELOG.md](CHANGELOG.md).
 - **Shipped in `v0.5.0`**: declarative `ai_policy:` (contribution, disclosure, human-written description, and notice-by-default trailers), advisory default line budgets with per-key explicit blocking and `check --budget-exempt`, opt-in `--verify-repro` reverse test reproduction (with `--allow-untrusted-exec` guard in `review`), `commands/run.py` bare-resume cap fix, and 44-case eval suite. See [CHANGELOG.md](CHANGELOG.md) for upgrade notes.
 - **Shipped in `v0.4.1`**: pre-hydration without LLM calls, compact stage handoffs, a token/USD ledger with resumable budget stops, L1/L2 review routing, the Angle B audit, Round 2 coder escalation, `check --tier`, line-anchored AI trailer patterns, `tests/` fixture classification, latest-comment intake, and worktree setup commands.
 - **Shipped in `v0.4.0`**: the `no-slop-pr run` closed-loop pipeline (off-repo worktree, SHA-256 Red lock, bounded cross-model fix/review, verified `--resume`, Issue Endorsement Gate, prompt-injection sanitization, `run:` policy in `.no-slop-pr.yml`) and the expanded 6-file Agent Skill (`SKILL.md` + 5 reference playbooks).
@@ -433,6 +436,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 - `--model` must be a non-empty id without whitespace that does not start with `-`.
 - `--out` sets the receipt path. Paths inside the worktree, or with a missing parent directory, are refused before the reviewer runs. Without `--out`, the receipt goes to a temp file outside the repo; if the system temp dir is inside the repo, `review` exits `2` and asks for `--out`.
 - **New in `v0.5.0`**: `--ai-used yes|no`, `--pr-body-file` (alias of `--pr-body`/`--draft`), and opt-in `--verify-repro --allow-untrusted-exec [--kind fix|feature|refactor|other] [--repro-*]`. `review --verify-repro` exits `2` without `--allow-untrusted-exec` or if `--config` points inside the repository; raw test stdout/stderr is never sent to reviewers or written into receipts/JSON.
+- **New in `v0.5.1` (Advisory semantic review)**: `review` appends a cache-stable advisory section for `REV-MECHANISM`, `REV-LAYER`, and `REV-ROOT-CAUSE` alongside bounded, redacted JSON-per-line `BASE CONTEXT` from `git grep`. Post-processing grounds every citation with `git show <sha>:<path>` (±3 line tolerance, min 6 non-space chars), quarantines ungrounded claims to `unverified` (omitting their claims from human output), and attaches top-level `semantic_review` to `--json`. Semantic review is **strictly advisory**: `verdict`, `passed`, and exit codes are computed before it runs and are never changed.
 
 **How each reviewer is called.** Untrusted input never goes into argv.
 
@@ -498,6 +502,14 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 - **Split secret, local-path, and AI-trailer scans**: independent `block_secrets` and `block_local_paths` toggles (both default `true`; legacy `block_secrets_and_paths` supported), scanning diffs, commits, and `--draft` files for secret token prefixes (`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `sk-*`, `AKIA*`/`ASIA*`, `xox[baprs]-`, and PEM `PRIVATE KEY` headers), local home-directory paths on macOS, Linux, and Windows (allowing standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), AI `Co-Authored-By` / `Generated with` trailers (allowing `dependabot[bot]` and UI comments like `created by cursor drag`), plus `extra_blocked_patterns`.
 - **Historical range audits**: pass `--base <from> --head <to>` to audit past commits directly; dirty-worktree checks skip automatically when `--head` is not literal `HEAD`.
 
+**New in `v0.5.1` (Optional import boundaries)**
+
+- Configure `boundaries.<rule-id>:` in `<base>:.no-slop-pr.yml` (`from`, optional `exclude`, `deny`, required `reason`, optional `level: block|warn`). When absent or empty, the check does not run and `boundaries` is omitted from JSON.
+- **Delta-only**: compares `HEAD` imports minus `base` imports (`old_path` on renames). Python uses `ast` (with syntax-error fallback to text on both sides + `CHK-IMPORT-BOUNDARY-DEGRADED`); Go, JS/TS, and Rust use comment-aware text extraction. Whole-segment prefix matching uses `.` (Python), `/` (Go, JS/TS), and `::` (Rust).
+- **Default levels**: unset `level` blocks (`error`) for Python parsed by `ast`, and warns (`warning`) for Go, JS/TS, Rust, and AST-fallback files. Explicit `level: block` or `level: warn` overrides in both directions.
+- **Trusted config & relaxation warnings**: enforced rules load from `<base>:.no-slop-pr.yml` (or `--config`). Weakening a rule or making the HEAD config unparsable emits `CHK-IMPORT-BOUNDARY-RELAXED` (`warning`) without crashing; tightening rules never triggers a warning. When at least one boundary rule is active, modifying native gate configs (`.golangci.yml/.yaml` containing `depguard`, ESLint configs containing `no-restricted-imports`/`no-restricted-paths`, `DEPS.list`, `import-restrictions.yaml`, `layersChecker.ts`, `deps_test.go`) emits `CHK-IMPORT-BOUNDARY-NATIVE` (`notice`).
+- **Blind spots**: no auto-inferred layers, dynamic `import()`, computed `require()`, path aliases, or transitive dependency resolution.
+
 **New in `v0.5.0`**
 
 ```bash
@@ -539,7 +551,7 @@ no-slop-pr check --profile oss-pr --tier L2 --base origin/main
 
 **`.no-slop-pr.yml`**
 
-Loaded from `<base>:.no-slop-pr.yml`. Uses a minimal validated YAML subset (top-level keys, 2-level section maps, inline/block string lists, booleans, `null`, numbers, UTF-8 BOM, `#` comments) and fails fast on unknown keys, empty scalar values, or unsupported YAML syntax. See [.no-slop-pr.example.yml](.no-slop-pr.example.yml) for the full example. If your repo requires a doc file in every diff (e.g. a test registry markdown), add it to `checks.ignore_paths` or set `budget.allow_doc_changes: true`.
+Loaded from `<base>:.no-slop-pr.yml`. Uses a minimal validated YAML subset (top-level keys, 2-level section maps, plus 3-level `boundaries.<rule-id>`, inline/block string lists, booleans, `null`, numbers, UTF-8 BOM, `#` comments) and fails fast on unknown keys, deeper nesting, empty scalar values, or unsupported YAML syntax. See [.no-slop-pr.example.yml](.no-slop-pr.example.yml) for the full example. If your repo requires a doc file in every diff (e.g. a test registry markdown), add it to `checks.ignore_paths` or set `budget.allow_doc_changes: true`.
 
 ```yaml
 profile: oss-pr # oss-pr | internal-dev
@@ -601,6 +613,14 @@ repro_verify:                 # v0.5.0 (base ref only; active with --verify-repr
   junit_path: ""
   timeout_sec: 600
   reruns: 1
+
+# boundaries:                 # v0.5.1 (optional; upgrade v0.5.0 hooks/CI before committing)
+#   prod-no-testlib:
+#     from: ["src/**"]
+#     exclude: ["**/*_test.go"]
+#     deny: ["github.com/stretchr/testify"]
+#     reason: "Test library must not leak into production code"
+#     level: block            # optional: block | warn
 ```
 
 **Pre-push hook**
@@ -651,8 +671,8 @@ No 100% detection claim. The `eval/` fixtures are synthetic. They were written a
 | Receipt checker policy suite | 6 | `6/6` exact codes |
 | Clean control fixtures | 9 | `9/9` pass (`0` false positives) |
 | Explicit known misses (expected `PASS`) | 8 | `8/8` documented blind spots |
-| `v0.5.0` evidence & reverse-repro contracts | 8 | `8/8` exact matches |
-| **Total** | **44** | **`44/44` exact matches** |
+| `v0.5.x` evidence, repro & boundary contracts | 12 | `12/12` exact matches |
+| **Total** | **48** | **`48/48` exact matches** |
 
 **8 explicit known misses kept openly in `eval/cases.py`**
 

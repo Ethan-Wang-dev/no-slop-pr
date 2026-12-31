@@ -154,6 +154,7 @@ class GateResult:
     budget: dict[str, Any] | None = field(default=None, kw_only=True)
     ai_policy: dict[str, Any] | None = field(default=None, kw_only=True)
     repro_verify: dict[str, Any] | None = field(default=None, kw_only=True)
+    boundaries: dict[str, Any] | None = field(default=None, kw_only=True)
 
     @property
     def errors(self) -> list[Finding]:
@@ -172,7 +173,7 @@ class GateResult:
         return not self.errors
 
     def _base_dict(self) -> dict[str, Any]:
-        return {
+        d: dict[str, Any] = {
             "verdict": "PASS" if self.passed else "FAIL",
             "profile": self.profile,
             "branch": self.branch,
@@ -186,6 +187,10 @@ class GateResult:
             "ai_policy": self.ai_policy,
             "repro_verify": self.repro_verify,
         }
+        # Omitted, not null, so output is unchanged when no boundaries are configured.
+        if self.boundaries is not None:
+            d["boundaries"] = self.boundaries
+        return d
 
 
 @dataclass

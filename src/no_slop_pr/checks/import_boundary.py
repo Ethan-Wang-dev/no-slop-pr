@@ -29,14 +29,18 @@ from typing import Any
 from no_slop_pr.git_ops import FileStat, read_file_at_ref
 from no_slop_pr.models import Finding, err, notice, warn
 
-CODE_VIOLATION = "IMPORT_BOUNDARY_VIOLATION"
-CODE_CONFIG_ERROR = "IMPORT_BOUNDARY_CONFIG_ERROR"
-CODE_RELAXED = "IMPORT_BOUNDARY_RELAXED"
-CODE_NATIVE_GATE_CHANGED = "IMPORT_BOUNDARY_NATIVE_GATE_CHANGED"
-CODE_AST_FALLBACK = "IMPORT_BOUNDARY_AST_FALLBACK"
+CODE_VIOLATION = "CHK-IMPORT-BOUNDARY"
+CODE_RELAXED = "CHK-IMPORT-BOUNDARY-RELAXED"
+CODE_AST_FALLBACK = "CHK-IMPORT-BOUNDARY-DEGRADED"
+CODE_NATIVE_GATE_CHANGED = "CHK-IMPORT-BOUNDARY-NATIVE"
+CODE_CONFIG_ERROR = "CHK-IMPORT-BOUNDARY-CONFIG"
 
-# None blocks Python but only warns elsewhere, so it sits between the two.
-_LEVEL_STRICTNESS: dict[str | None, int] = {"block": 2, None: 1, "warn": 0}
+# Strength as (python, other languages): an unset level blocks only Python.
+_LEVEL_STRENGTH: dict[str | None, tuple[int, int]] = {
+    "block": (1, 1),
+    None: (1, 0),
+    "warn": (0, 0),
+}
 
 _RULE_KEYS = frozenset({"from", "from_globs", "deny", "reason", "exclude", "level"})
 
@@ -57,26 +61,29 @@ _LANGUAGE_BY_EXTENSION = {
 
 _SEPARATOR_BY_LANGUAGE = {"python": ".", "go": "/", "js_ts": "/", "rust": "::"}
 
+_GOLANGCI_KIND = "golangci_depguard"
+_ESLINT_KIND = "eslint_restricted_imports"
+
 _NATIVE_GATE_BY_BASENAME = {
-    ".golangci.yml": "golangci_depguard",
-    ".golangci.yaml": "golangci_depguard",
+    ".golangci.yml": _GOLANGCI_KIND,
+    ".golangci.yaml": _GOLANGCI_KIND,
     "DEPS.list": "deps_list",
     "import-restrictions.yaml": "k8s_import_restrictions",
     "import-restrictions.yml": "k8s_import_restrictions",
     "layersChecker.ts": "ts_layers_checker",
     "layersChecker.js": "ts_layers_checker",
     "deps_test.go": "go_deps_test",
-    ".eslintrc": "eslint_restricted_imports",
-    ".eslintrc.json": "eslint_restricted_imports",
-    ".eslintrc.js": "eslint_restricted_imports",
-    ".eslintrc.cjs": "eslint_restricted_imports",
-    ".eslintrc.yml": "eslint_restricted_imports",
-    ".eslintrc.yaml": "eslint_restricted_imports",
-    "eslint.config.js": "eslint_restricted_imports",
-    "eslint.config.mjs": "eslint_restricted_imports",
-    "eslint.config.cjs": "eslint_restricted_imports",
-    "eslint.config.ts": "eslint_restricted_imports",
 }
+_ESLINT_BASENAME_PREFIXES = (".eslintrc", "eslint.config.")
+
+# General-purpose linter configs only matter when they configure an import gate.
+_NATIVE_GATE_MARKERS = {
+    _GOLANGCI_KIND: ("depguard",),
+    _ESLINT_KIND: ("no-restricted-imports", "no-restricted-paths"),
+}
+
+# Public gate names that differ from the internal kind.
+_GATE_NAME_BY_KIND = {_GOLANGCI_KIND: "depguard"}
 
 
 # --------------------------------------------------------------------------
@@ -131,8 +138,22 @@ class BoundaryViolation:
     severity: str
     degraded_from_ast: bool = False
 
+    @property
+    def extraction(self) -> str:
+        return "ast" if self.language == "python" and not self.degraded_from_ast else "text"
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "rule_id": self.rule_id,
+            "path": self.file,
+            "line": self.line,
+            "language": self.language,
+            "import": self.imported,
+            "matched_deny": self.matched_deny,
+            "severity": self.severity,
+            "extraction": self.extraction,
+            "reason": self.reason,
+        }
 
 
 @dataclass(frozen=True)
@@ -140,9 +161,16 @@ class BoundaryRelaxation:
     rule_id: str
     kind: str
     detail: str
+    before: list[str] | None = None
+    after: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d: dict[str, Any] = {"rule_id": self.rule_id, "kind": self.kind, "detail": self.detail}
+        if self.before is not None:
+            d["before"] = list(self.before)
+        if self.after is not None:
+            d["after"] = list(self.after)
+        return d
 
 
 @dataclass(frozen=True)
@@ -151,11 +179,15 @@ class NativeGateChange:
     kind: str
     message: str
 
+    @property
+    def gate(self) -> str:
+        return _GATE_NAME_BY_KIND.get(self.kind, self.kind)
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {"path": self.path, "gate": self.gate}
 
 
-@dataclass(frozen=True)
+@dataclass
 class ImportBoundaryReport:
     violations: list[BoundaryViolation] = field(default_factory=list)
     relaxations: list[BoundaryRelaxation] = field(default_factory=list)
@@ -163,24 +195,18 @@ class ImportBoundaryReport:
     warnings: list[str] = field(default_factory=list)
     config_errors: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    rules_evaluated: list[str] = field(default_factory=list)
+    files_scanned: int = 0
+    degraded: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "rules_evaluated": list(self.rules_evaluated),
+            "files_scanned": self.files_scanned,
             "violations": [item.to_dict() for item in self.violations],
             "relaxations": [item.to_dict() for item in self.relaxations],
-            "native_gate_changes": [item.to_dict() for item in self.native_gate_changes],
-            "warnings": list(self.warnings),
-            "config_errors": list(self.config_errors),
-            "findings": [
-                {
-                    "code": finding.code,
-                    "severity": finding.severity,
-                    "message": finding.message,
-                    "file": finding.file,
-                    "line": finding.line,
-                }
-                for finding in self.findings
-            ],
+            "degraded": [dict(item) for item in self.degraded],
+            "native_gates_changed": [item.to_dict() for item in self.native_gate_changes],
         }
 
 
@@ -227,6 +253,20 @@ def matches_any_glob(path: str, globs: Sequence[str]) -> bool:
     return any(glob_to_regex(glob).match(normalized) for glob in globs)
 
 
+def glob_covers(a: str, b: str) -> bool:
+    """Return whether glob ``a`` provably matches everything glob ``b`` matches.
+
+    This is deliberately conservative: only equality, ``**`` and ``D/**`` count.
+    """
+    outer, inner = _normalize_path(a), _normalize_path(b)
+    if outer == inner or outer == "**":
+        return True
+    if not outer.endswith("/**"):
+        return False
+    directory = outer.removesuffix("/**")
+    return inner == directory or inner.startswith(directory + "/")
+
+
 def detect_language(path: str) -> str:
     extension = posixpath.splitext(_normalize_path(path))[1].lower()
     return _LANGUAGE_BY_EXTENSION.get(extension, "unknown")
@@ -257,7 +297,7 @@ def validate_rule(rule: BoundaryRule) -> list[str]:
             errors.append(f"{label}: {name} must contain at least one entry")
         if any(_is_blank(entry) for entry in entries):
             errors.append(f"{label}: {name} must not contain empty entries")
-    if rule.level not in _LEVEL_STRICTNESS:
+    if rule.level not in _LEVEL_STRENGTH:
         errors.append(f"{label}: level must be 'block', 'warn' or omitted, got {rule.level!r}")
     return errors
 
@@ -386,7 +426,7 @@ def _extract_python(path: str, content: str) -> tuple[list[ImportSpec], str | No
     except (SyntaxError, ValueError, RecursionError) as exc:
         warning = (
             f"{path}: Python AST parse failed ({type(exc).__name__}: {exc}); "
-            "used text fallback, violations are downgraded to warnings"
+            "used text fallback, so rules without an explicit level only warn"
         )
         return _extract_python_fallback(path, content), warning
 
@@ -553,9 +593,13 @@ _TEXT_EXTRACTORS: dict[str, Callable[[str], list[ImportSpec]]] = {
 }
 
 
+def _strip_bom(content: str) -> str:
+    return content.removeprefix("\ufeff")
+
+
 def extract_imports(path: str, content: str) -> tuple[list[ImportSpec], str | None]:
     """Return imports in line order, plus a warning if Python parsing degraded."""
-    source = content.removeprefix("\ufeff")
+    source = _strip_bom(content)
     language = detect_language(path)
     if language == "python":
         return _extract_python(path, source)
@@ -608,8 +652,8 @@ def detect_rule_relaxations(
 ) -> list[BoundaryRelaxation]:
     """Report every way ``head_rules`` is weaker than ``base_rules``.
 
-    Entries are compared literally: replacing one entry with another counts as
-    losing it, because broader coverage cannot be proven for every language.
+    Entries are compared by coverage, so replacing an entry with a broader
+    ``deny`` or ``from``, or a narrower ``exclude``, is not a relaxation.
     """
     relaxations: list[BoundaryRelaxation] = []
     for rule_id, base in base_rules.items():
@@ -617,35 +661,79 @@ def detect_rule_relaxations(
         if head is None:
             relaxations.append(BoundaryRelaxation(rule_id, "rule_deleted", "rule was removed"))
             continue
-        for kind, label, entries in (
-            ("deny_narrowed", "no longer denied", set(base.deny) - set(head.deny)),
-            ("exclude_widened", "newly excluded", set(head.exclude) - set(base.exclude)),
-            ("from_narrowed", "no longer covered", set(base.from_globs) - set(head.from_globs)),
+
+        lost_deny = [
+            b for b in base.deny if not any(matches_deny_prefix(b, h) for h in head.deny)
+        ]
+        new_exclude = [
+            h for h in head.exclude if not any(glob_covers(b, h) for b in base.exclude)
+        ]
+        lost_from = [
+            b for b in base.from_globs if not any(glob_covers(h, b) for h in head.from_globs)
+        ]
+        for kind, label, entries, before, after in (
+            ("deny_narrowed", "no longer denied", lost_deny, base.deny, head.deny),
+            ("exclude_widened", "newly excluded", new_exclude, base.exclude, head.exclude),
+            ("from_narrowed", "no longer covered", lost_from, base.from_globs, head.from_globs),
         ):
             if entries:
                 detail = f"{label}: {', '.join(sorted(entries))}"
-                relaxations.append(BoundaryRelaxation(rule_id, kind, detail))
-        if _LEVEL_STRICTNESS.get(head.level, 0) < _LEVEL_STRICTNESS.get(base.level, 0):
-            detail = f"level changed from {base.level or 'default'} to {head.level or 'default'}"
-            relaxations.append(BoundaryRelaxation(rule_id, "level_downgraded", detail))
+                relaxations.append(
+                    BoundaryRelaxation(rule_id, kind, detail, list(before), list(after))
+                )
+
+        base_strength = _LEVEL_STRENGTH.get(base.level, (0, 0))
+        head_strength = _LEVEL_STRENGTH.get(head.level, (0, 0))
+        if any(h < b for b, h in zip(base_strength, head_strength)):
+            before_level, after_level = base.level or "default", head.level or "default"
+            relaxations.append(
+                BoundaryRelaxation(
+                    rule_id,
+                    "level_downgraded",
+                    f"level changed from {before_level} to {after_level}",
+                    [before_level],
+                    [after_level],
+                )
+            )
     return relaxations
 
 
+def _native_gate_kind(path: str) -> str | None:
+    basename = posixpath.basename(path)
+    if basename.startswith(_ESLINT_BASENAME_PREFIXES):
+        return _ESLINT_KIND
+    return _NATIVE_GATE_BY_BASENAME.get(basename)
+
+
 def detect_native_gate_changes(
-    changed_paths: Sequence[str], *, old_paths: Sequence[str] = ()
+    changed_paths: Sequence[str],
+    *,
+    old_paths: Sequence[str] = (),
+    repo_root: str | None = None,
+    base_ref: str | None = None,
+    head_ref: str | None = None,
 ) -> list[NativeGateChange]:
-    """Recognize touched native import-gate files, deduplicated by path and kind."""
-    changes: dict[tuple[str, str], NativeGateChange] = {}
+    """Recognize touched native import-gate files, deduplicated by path.
+
+    With ``repo_root`` and at least one ref, golangci and ESLint configs count
+    only if some side configures an import restriction. Otherwise the filename
+    alone decides.
+    """
+    refs = [ref for ref in (base_ref, head_ref) if ref]
+    changes: dict[str, NativeGateChange] = {}
     for raw_path in (*changed_paths, *old_paths):
         path = _normalize_path(raw_path)
-        kind = _NATIVE_GATE_BY_BASENAME.get(posixpath.basename(path))
-        if kind is None:
+        kind = _native_gate_kind(path)
+        if kind is None or path in changes:
             continue
-        message = (
-            f"Native import gate {path} ({kind}) changed; "
-            "review its diff for relaxed import boundaries"
-        )
-        changes.setdefault((path, kind), NativeGateChange(path, kind, message))
+        markers = _NATIVE_GATE_MARKERS.get(kind)
+        if markers and repo_root is not None and refs:
+            contents = [read_file_at_ref(repo_root, ref, path) or "" for ref in refs]
+            if not any(marker in content for content in contents for marker in markers):
+                continue
+        gate = _GATE_NAME_BY_KIND.get(kind, kind)
+        message = f"Native import gate file {path} ({gate}) changed; please review"
+        changes[path] = NativeGateChange(path, kind, message)
     return list(changes.values())
 
 
@@ -663,10 +751,13 @@ def evaluate_import_boundaries(
     *,
     base_rules: Sequence[BoundaryRule] | None = None,
     head_rules: Sequence[BoundaryRule] | None = None,
+    head_config_unparsable: bool = False,
 ) -> ImportBoundaryReport:
     """Check imports added between ``base_ref`` and ``head_ref`` against ``rules``.
 
     Invalid rules are reported as config errors and are not used for scanning.
+    ``base_rules`` and ``head_rules`` are only compared with each other to find
+    relaxations; they are never enforced.
     """
     report = ImportBoundaryReport()
 
@@ -676,23 +767,8 @@ def evaluate_import_boundaries(
         report.config_errors.append(error)
         err(report.findings, CODE_CONFIG_ERROR, error)
 
-    if base_rules is not None and head_rules is not None:
-        for relaxation in detect_rule_relaxations(
-            {rule.rule_id: rule for rule in base_rules},
-            {rule.rule_id: rule for rule in head_rules},
-        ):
-            report.relaxations.append(relaxation)
-            message = f"[{relaxation.rule_id}] {relaxation.kind}: {relaxation.detail}"
-            warn(report.findings, CODE_RELAXED, message)
-
-    for change in detect_native_gate_changes(
-        [stat.path for stat in numstats],
-        old_paths=[stat.old_path for stat in numstats if stat.old_path],
-    ):
-        report.native_gate_changes.append(change)
-        notice(report.findings, CODE_NATIVE_GATE_CHANGED, change.message, file=change.path)
-
     valid_rules = [rule for rule in rules if not validate_rule(rule)]
+    report.rules_evaluated.extend(rule.rule_id for rule in valid_rules)
     for stat in numstats:
         if stat.is_binary or detect_language(stat.path) == "unknown":
             continue
@@ -704,7 +780,85 @@ def evaluate_import_boundaries(
         ]
         if applicable:
             _scan_file(report, repo_root, base_ref, head_ref, applicable, stat)
+
+    _report_relaxations(report, base_rules, head_rules, head_config_unparsable)
+    _report_native_gates(report, repo_root, base_ref, head_ref, numstats)
     return report
+
+
+def _report_relaxations(
+    report: ImportBoundaryReport,
+    base_rules: Sequence[BoundaryRule] | None,
+    head_rules: Sequence[BoundaryRule] | None,
+    head_config_unparsable: bool,
+) -> None:
+    if head_config_unparsable:
+        relaxations = [
+            BoundaryRelaxation(
+                "*",
+                "head_config_unparsable",
+                "the config at HEAD cannot be parsed, so its boundary rules cannot be compared",
+            )
+        ]
+    elif base_rules is not None and head_rules is not None:
+        relaxations = detect_rule_relaxations(
+            {rule.rule_id: rule for rule in base_rules},
+            {rule.rule_id: rule for rule in head_rules},
+        )
+    else:
+        relaxations = []
+    for relaxation in relaxations:
+        report.relaxations.append(relaxation)
+        message = f"[{relaxation.rule_id}] {relaxation.kind}: {relaxation.detail}"
+        warn(report.findings, CODE_RELAXED, message)
+
+
+def _report_native_gates(
+    report: ImportBoundaryReport,
+    repo_root: str,
+    base_ref: str,
+    head_ref: str,
+    numstats: Sequence[FileStat],
+) -> None:
+    seen: set[str] = set()
+    for stat in numstats:
+        changes = detect_native_gate_changes(
+            [stat.path],
+            old_paths=[stat.old_path] if stat.old_path else [],
+            repo_root=repo_root,
+            base_ref=base_ref,
+            head_ref=head_ref,
+        )
+        # A renamed gate can match under both names; that is still one changed file.
+        for change in changes[:1]:
+            if change.path in seen:
+                continue
+            seen.add(change.path)
+            report.native_gate_changes.append(change)
+            notice(report.findings, CODE_NATIVE_GATE_CHANGED, change.message, file=change.path)
+
+
+def _extract_both_sides(
+    path: str, head_content: str, base_path: str, base_content: str | None
+) -> tuple[list[ImportSpec], list[ImportSpec], str | None]:
+    """Extract head and base imports with the same extractor on both sides.
+
+    Mixing AST and text extraction would make historical imports look new, so
+    a Python syntax error on either side switches both sides to text.
+    """
+    head_specs, head_warning = extract_imports(path, head_content)
+    base_specs: list[ImportSpec] = []
+    base_warning: str | None = None
+    if base_content is not None:
+        base_specs, base_warning = extract_imports(base_path, base_content)
+
+    if head_warning is None and base_warning is None:
+        return head_specs, base_specs, None
+    if head_warning is None:
+        head_specs = _extract_python_fallback(path, _strip_bom(head_content))
+    if base_warning is None and base_content is not None:
+        base_specs = _extract_python_fallback(base_path, _strip_bom(base_content))
+    return head_specs, base_specs, head_warning or f"base version of {base_warning}"
 
 
 def _scan_file(
@@ -718,16 +872,24 @@ def _scan_file(
     head_content = read_file_at_ref(repo_root, head_ref, stat.path)
     if head_content is None:
         return
-    head_specs, warning = extract_imports(stat.path, head_content)
-    if warning is not None:
-        report.warnings.append(warning)
-        warn(report.findings, CODE_AST_FALLBACK, warning, file=stat.path)
+    report.files_scanned += 1
 
     base_path = stat.old_path or stat.path
-    base_content = read_file_at_ref(repo_root, base_ref, base_path)
-    base_specs = [] if base_content is None else extract_imports(base_path, base_content)[0]
-    base_targets = {spec.target for spec in base_specs}
+    # Imports are only comparable when both versions are in the same language.
+    base_content = (
+        read_file_at_ref(repo_root, base_ref, base_path)
+        if detect_language(base_path) == detect_language(stat.path)
+        else None
+    )
+    head_specs, base_specs, warning = _extract_both_sides(
+        stat.path, head_content, base_path, base_content
+    )
+    if warning is not None:
+        report.warnings.append(warning)
+        report.degraded.append({"path": stat.path, "reason": "python_syntax_error"})
+        warn(report.findings, CODE_AST_FALLBACK, warning, file=stat.path)
 
+    base_targets = {spec.target for spec in base_specs}
     # Sorting by target puts a parent module before the names imported from it.
     added = sorted(
         (spec for spec in head_specs if spec.target not in base_targets),
@@ -779,7 +941,7 @@ def _check_rule(
 
 
 def _severity(rule: BoundaryRule, spec: ImportSpec) -> str:
-    if spec.fallback:
-        return "warning"
-    level = rule.level or ("block" if spec.language == "python" else "warn")
-    return "error" if level == "block" else "warning"
+    """An explicit level always wins; unset blocks only AST-parsed Python."""
+    if rule.level is not None:
+        return "error" if rule.level == "block" else "warning"
+    return "error" if spec.language == "python" and not spec.fallback else "warning"

@@ -6,7 +6,7 @@
 
 **仓库维护者阻拦 AI slop PR，我们专门创造 no AI slop PR。**
 
-零依赖的 **Code CLI + Agent Skill**（`v0.5.0`）：从筛选 Bug、复现、修复到审查，全部在 `git push` 之前跑完。
+零依赖的 **Code CLI + Agent Skill**（`v0.5.1`）：从筛选 Bug、复现、修复到审查，全部在 `git push` 之前跑完。
 
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -219,6 +219,8 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 - 审代码的 Agent 可能放过 slop 或误伤正常改动。早期真实试用中，它因为缺少上下文，给维护者最终关闭未合入的真实 PR 打过 `SHIP`。所以提示词强制先拆出每条前提条件并核实调用方可达性，`run` 也始终停在 `git push` 之前。
 - 要求每个 diff 都改某个文档文件的仓库（例如测试登记 markdown），在 `oss-pr` 下会报 `UNALLOWED_DOC_CHANGES`。可以用 `checks.ignore_paths` 或 `budget.allow_doc_changes`。
 - **`--verify-repro` 不是沙箱。** 分离 worktree 会执行 PR 分支代码并与主仓库共享 `.git` 目录；请只对你愿意在本机运行的代码使用，或在隔离容器/虚拟机中运行。进程组清理仅支持 POSIX，无法捕获调用 `setsid()` 脱离进程组的子进程。
+- **导入边界（`boundaries:`）只检查增量且范围有限。** 不自动推断架构分层，不追踪动态 `import()`、计算式 `require()`、路径别名或传递依赖。JS/TS 相对导入按字面量匹配；从 `from` 外重命名进入 `from` 的文件会与 `old_path` 对比。
+- **语义审查（`REV-*`）严格仅作建议（Advisory-only）。** 基线上下文只按新增行中的精确标识符检索，改名后的重复机制可能漏检；无法通过 `git show` 核实的引用会隔离到 `unverified`，绝不改变 `verdict`、`passed` 或退出码。
 
 ## 明确不做
 
@@ -232,6 +234,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ## 路线图
 
+- **`v0.5.1` 已发布**：可选增量导入边界检查（`boundaries:` / `CHK-IMPORT-BOUNDARY`，支持 Python AST、Go、JS/TS、Rust，含规则放宽告警与原生门禁提示）、三条严格 Advisory 语义审查维度（`REV-MECHANISM`、`REV-LAYER`、`REV-ROOT-CAUSE`，带确定性 `git show` 引用核验与 JSON-per-line 基线上下文）、Agent Skill 写前指引同步，以及 48 例确定性评测套件。升级说明见 [CHANGELOG.md](CHANGELOG.md)。
 - **`v0.5.0` 已发布**：声明式 `ai_policy:`（贡献准入、披露核验、人工描述模式及默认提示型 trailer）、默认告警的行数预算（保留显式阈值阻断与 `check --budget-exempt`）、可选 `--verify-repro` 反向测试复现验证（`review` 需显式 `--allow-untrusted-exec`）、`commands/run.py` 二次空参数续跑上限修复，以及 44 例确定性评测套件。升级注意事项见 [CHANGELOG.md](CHANGELOG.md)。
 - **`v0.4.1` 已发布**：零 token 上下文预取、`StageHandoff` 阶段交接、本地用量账本、可续跑的预算上限、L1/L2 审查分流与独立 Angle B 审查、第 2 轮起切换编码 Agent 或模型、`--setup-cmd` 初始化 worktree，以及若干检查与采集修正。
 - **`v0.4.0` 已发布**：`no-slop-pr run` 本地 Blueprint 端到端 Bug-to-PR 闭环流水线，以及扩展后的 6 文件内置 Agent Skill（`SKILL.md` + 5 份参考手册）。
@@ -404,6 +407,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 - `--model` 必须是非空、不含空白字符、不以 `-` 开头的模型 id。
 - `--out` 指定回执路径，落在工作树内或父目录不存在的路径，会在审查者运行前被拒绝。不传 `--out` 时，回执写到仓库外的临时文件；如果系统临时目录在仓库内，`review` 以 `2` 退出并要求传 `--out`。
 - **`v0.5.0` 新增**：`--ai-used yes|no`、`--pr-body-file`（`--pr-body`/`--draft` 别名）以及可选 `--verify-repro --allow-untrusted-exec [--kind fix|feature|refactor|other] [--repro-*]`。缺少 `--allow-untrusted-exec` 或 `--config` 指向仓库内部时，`review --verify-repro` 直接以 `2` 退出；原始测试输出绝不发送给审查者，也不写入回执或 JSON。
+- **`v0.5.1` 新增（Advisory 语义审查）**：`review` 在静态提示词前缀末尾追加缓存友好的三条语义维度指引（`REV-MECHANISM`、`REV-LAYER`、`REV-ROOT-CAUSE`），并在动态区块注入经脱敏的 `git grep` JSON-per-line `BASE CONTEXT`。后处理用 `git show <sha>:<path>` 逐条核验引用（±3 行容差、至少 6 个非空字符），将未核实条目隔离到 `unverified`（人工输出中仅展示条数、不打印未核实结论），并在 `--json` 中输出顶层 `semantic_review` 字段。语义审查**严格仅作建议**：`verdict`、`passed` 与退出码在其运行前已确定，绝不被改动。
 
 **各审查者的调用方式。** 不可信内容永远不进 argv。
 
@@ -457,6 +461,14 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 
 <details><summary><code>check</code>、<code>verify</code> 细则与 <code>v0.5.0</code> / <code>v0.4.1</code> 检查变更</summary>
 
+**`v0.5.1` 新增（可选导入边界检查）**
+
+- 在 `<base>:.no-slop-pr.yml` 中配置 `boundaries.<rule-id>:`（`from`、可选 `exclude`、`deny`、必填 `reason`、可选 `level: block|warn`）。未配置或为空时完全不运行、零输出，且 JSON 中省略 `boundaries` 键。
+- **仅查增量**：只比对 `HEAD - base` 新增导入（重命名按 `old_path` 对比）。Python 走 `ast`（任一侧语法错误时双侧回退文本提取并报 `CHK-IMPORT-BOUNDARY-DEGRADED`）；Go、JS/TS、Rust 走忽略注释的有限文本提取。全段前缀匹配分别按 `.`（Python）、`/`（Go、JS/TS）和 `::`（Rust）切分。
+- **默认级别**：未设 `level` 时，经 AST 解析的 Python 违例为 `error`（阻断），Go、JS/TS、Rust 及 AST 回退文件为 `warning`；显式 `level: block` 或 `level: warn` 可双向覆盖。
+- **基准配置信任与放宽告警**：执行规则严格读自 `<base>:.no-slop-pr.yml`（或 `--config`）。PR 放宽规则或令 HEAD 配置无法解析时发出 `CHK-IMPORT-BOUNDARY-RELAXED`（`warning`）且绝不崩溃；收紧规则绝不误报。启用 `boundaries:` 时，若改动原生门禁配置（含 `depguard` 的 `.golangci.yml/.yaml`、含 `no-restricted-imports`/`no-restricted-paths` 的 ESLint 配置、`DEPS.list`、`import-restrictions.yaml`、`layersChecker.ts`、`deps_test.go`），发出 `CHK-IMPORT-BOUNDARY-NATIVE`（`notice`）。
+- **已知边界**：不自动推断分层，不追踪动态 `import()`、计算式 `require()`、路径别名或传递依赖。
+
 **`v0.5.0` 新增与行为变更**
 
 ```bash
@@ -504,7 +516,7 @@ no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "
 
 **`.no-slop-pr.yml`**
 
-从 `<base>:.no-slop-pr.yml` 加载。内置精简且严格校验的 YAML 子集（顶层标量、两级分组映射、行内/块级字符串列表、布尔、`null`、数字、UTF-8 BOM、`#` 注释），遇到未知键、空标量值或不支持的 YAML 语法会立即报错。完整示例见 [.no-slop-pr.example.yml](.no-slop-pr.example.yml)。如果你的仓库要求每个 diff 都改某个文档文件（例如测试登记 markdown），把它加进 `checks.ignore_paths`，或设置 `budget.allow_doc_changes: true`。
+从 `<base>:.no-slop-pr.yml` 加载。内置精简且严格校验的 YAML 子集（顶层标量、两级分组映射以及三级 `boundaries.<rule-id>`、行内/块级字符串列表、布尔、`null`、数字、UTF-8 BOM、`#` 注释），遇到未知键、更深嵌套、空标量值或不支持的 YAML 语法会立即报错。完整示例见 [.no-slop-pr.example.yml](.no-slop-pr.example.yml)。如果你的仓库要求每个 diff 都改某个文档文件（例如测试登记 markdown），把它加进 `checks.ignore_paths`，或设置 `budget.allow_doc_changes: true`。
 
 ```yaml
 profile: oss-pr # oss-pr | internal-dev
@@ -566,6 +578,14 @@ repro_verify:                 # v0.5.0（仅从基准分支读取，传 --verify
   junit_path: ""
   timeout_sec: 600
   reruns: 1
+
+# boundaries:                 # v0.5.1（可选；提交前请先将 v0.5.0 钩子和 CI 升至 v0.5.1）
+#   prod-no-testlib:
+#     from: ["src/**"]
+#     exclude: ["**/*_test.go"]
+#     deny: ["github.com/stretchr/testify"]
+#     reason: "Test library must not leak into production code"
+#     level: block            # 可选：block | warn
 ```
 
 **Agent Skill 与 `AGENTS.md` 接入**
@@ -615,8 +635,8 @@ jobs:
 | 回执策略校验套件 | 6 | `6/6` 精确匹配 |
 | 干净对照用例 | 9 | `9/9` 通过（`0` 误报） |
 | 明确已知漏检（预期 `PASS`） | 8 | `8/8` 已登记盲区 |
-| `v0.5.0` 证据与反向复现契约 | 8 | `8/8` 精确匹配 |
-| **合计** | **44** | **`44/44` 精确匹配** |
+| `v0.5.x` 证据、反向复现与导入边界契约 | 12 | `12/12` 精确匹配 |
+| **合计** | **48** | **`48/48` 精确匹配** |
 
 **公开保留在 `eval/cases.py` 里的 8 个已知静态盲区：**
 

@@ -177,6 +177,9 @@ def run_evidence_case(case: EvidenceCase) -> CaseResult:
     if status != case.repro_status:
         problems.append(f"repro_verify.status={status!r}, expected {case.repro_status!r}")
 
+    if case.boundaries_absent and "boundaries" in payload:
+        problems.append("expected 'boundaries' key to be omitted when unconfigured")
+
     if human is not None and case.forbidden_pattern is not None:
         combined = "\n".join((proc.stdout, proc.stderr, human.stdout, human.stderr))
         hit = re.search(case.forbidden_pattern, combined, re.IGNORECASE)
@@ -239,7 +242,7 @@ def _print_human(report: dict[str, Any]) -> None:
     print(f"  Receipt checker policy suite:         {s['receipt']['matched']}/{s['receipt']['total']} exact matches")
     print(f"  Clean control fixtures:               {s['clean']['matched']}/{s['clean']['total']} exact matches ({report['clean_false_positives']} false positives)")
     print(f"  Explicit known misses (expected PASS): {s['known_miss']['matched']}/{s['known_miss']['total']} documented blind spots")
-    print(f"  v0.5.0 evidence & repro contracts:    {s['evidence']['matched']}/{s['evidence']['total']} exact matches")
+    print(f"  v0.5.x evidence/repro/boundary:       {s['evidence']['matched']}/{s['evidence']['total']} exact matches")
     print(f"  Total:                                {report['total_matched']}/{report['total_cases']} exact matches")
     print("\nNote: Synthetic fixtures written alongside the rules verify regression & receipt contracts;")
     print("they are not an empirical detection-rate measurement on unseen external PRs.")

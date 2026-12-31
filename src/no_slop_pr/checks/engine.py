@@ -10,6 +10,7 @@ from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, Config, ConfigError
 from no_slop_pr.git_ops import (
     detect_base_ref,
     get_commit_messages,
+    get_deleted_paths,
     get_dirty_tracked_files,
     get_numstat,
     get_unified_diff,
@@ -153,7 +154,9 @@ def run_check(
         if dirty:
             err(findings, "DIRTY_TRACKED_WORKTREE", f"Commit or clean {len(dirty)} dirty tracked file(s): {', '.join(dirty[:4])}", dirty[0])
 
-    for st in get_numstat(repo_root, resolved_base, head_sha):
+    numstats = get_numstat(repo_root, resolved_base, head_sha)
+    deleted_binaries = get_deleted_paths(repo_root, resolved_base, head_sha) if any(st.is_binary for st in numstats) else set()
+    for st in numstats:
         if st.path == DEFAULT_CONFIG_FILENAME or st.old_path == DEFAULT_CONFIG_FILENAME:
             (warn if explicit_config else err)(
                 findings,
@@ -168,7 +171,8 @@ def run_check(
         if st.is_pure_rename:
             continue
         if st.is_binary:
-            metrics.binary_files.append(st.path)
+            if st.path not in deleted_binaries:
+                metrics.binary_files.append(st.path)
             continue
         kind, added, deleted = classify_file(st.path), st.added or 0, st.deleted or 0
         if kind == "prod":

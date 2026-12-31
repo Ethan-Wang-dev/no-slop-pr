@@ -180,6 +180,17 @@ def get_numstat(repo: str, base_ref: str, head_ref: str = "HEAD") -> list[FileSt
     return stats
 
 
+def get_deleted_paths(repo: str, base_ref: str, head_ref: str = "HEAD") -> set[str]:
+    """Return paths deleted (`--diff-filter=D`) in `base_ref...head_ref`."""
+    out = _git_ok(
+        repo,
+        ["diff", "--name-only", "--diff-filter=D", "-z", "-M", f"{base_ref}...{head_ref}"],
+        f"git diff --name-only failed for {base_ref}...{head_ref}",
+        require_nonempty=False,
+    )
+    return {p for p in out.split("\x00") if p}
+
+
 def get_unified_diff(repo: str, base_ref: str, head_ref: str = "HEAD") -> str:
     return _git_ok(
         repo,

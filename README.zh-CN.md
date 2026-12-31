@@ -28,6 +28,8 @@
 
 沉淀自 9 个开源仓（合计 660.5k★）的 [82 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
 
+<sub>上述规则背后的真实外部 PR 工作流实测：81/82 单落盘于 4 天内（87.8h，2026-12-28 至 12-31；另 1 单在 2026-10）· 合入率 89.1% · 单 PR 全流程中位 75.3 分钟（冷启动端到端，IQR 63–94，均值 85.4，N=10）/ 53.3 分钟（定向 Issue，IQR 33–67，N=21）· 维护者 open-to-merge 中位 67.1 分钟（最快 9.5 分钟，N=81）。</sub>
+
 <sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a>，或安装内置 <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>。</sub>
 
 </div>

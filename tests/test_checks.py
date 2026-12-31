@@ -216,6 +216,32 @@ class TestBudgetsAndWarnings(unittest.TestCase):
             dirty_res = run_check(repo.root, profile_defaults("internal-dev"))
             self.assertIn("DIRTY_TRACKED_WORKTREE", _err_codes(dirty_res))
 
+    def test_deleted_binary_allowed_while_add_and_modify_blocked(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/a.py", "x = 1\n")
+            repo.write_bytes("assets/legacy.webp", b"\x00\x01\x02\x03\xff")
+            repo.commit("chore: base with legacy binary")
+
+            repo.checkout_new("chore/remove-binary")
+            repo.delete("assets/legacy.webp")
+            repo.write("src/a.py", "x = 2\n")
+            repo.commit("chore: delete legacy binary")
+            del_res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertNotIn("BINARY_FILES_IN_DIFF", _err_codes(del_res))
+            self.assertTrue(del_res.passed, del_res.findings)
+
+            repo.git("checkout", "-b", "chore/modify-binary", "main")
+            repo.write_bytes("assets/legacy.webp", b"\x00\x09\x08\x07\xfe")
+            repo.commit("chore: modify binary")
+            mod_res = run_check(repo.root, profile_defaults("internal-dev"))
+            self.assertIn("BINARY_FILES_IN_DIFF", _err_codes(mod_res))
+
+            repo.git("checkout", "-b", "chore/add-binary", "main")
+            repo.write_bytes("assets/new.bin", b"\x00\xaa\xbb\xcc")
+            repo.commit("chore: add binary")
+            add_res = run_check(repo.root, profile_defaults("internal-dev"))
+            self.assertIn("BINARY_FILES_IN_DIFF", _err_codes(add_res))
+
     def test_doc_only_diff_suppresses_zero_prod_warning_when_allowed(self) -> None:
         with TempGitRepo() as repo:
             repo.write("src/a.py", "x = 1\n")

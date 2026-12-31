@@ -28,6 +28,8 @@ A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.1`) for shipping min
 
 Built from [82 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (660.5k★ combined)
 
+<sub>In the real-world PR workflow behind these rules: 81/82 landed in 4 days (87.8h, Dec 28–31, 2026; 1 earlier in Oct 2026) · 89.1% merge rate · per-PR end-to-end median 75.3 min cold-start (IQR 63–94, mean 85.4, N=10) / 53.3 min scoped (IQR 33–67, N=21) · maintainer open-to-merge median 67.1 min (fastest 9.5 min, N=81).</sub>
+
 <sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries, or install the bundled <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>.</sub>
 
 </div>

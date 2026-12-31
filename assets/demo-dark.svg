@@ -179,7 +179,7 @@
 
     <text x="596" y="287" font-size="10.5" text-anchor="middle">Fresh-session bounded retry (&lt;= 2 rounds) · else escalate to human</text>
     <text x="66" y="335" font-size="15" font-weight="700">Verified Branch + pr-draft.md</text>
-    <text x="460" y="383" font-size="11" text-anchor="middle" fill="#A8A29E">80 merged external code PRs · 9 repos · 657k&#9733; · Python 3.10+ stdlib · Zero dependencies</text>
+    <text x="460" y="383" font-size="11" text-anchor="middle" fill="#A8A29E">82 merged external code PRs (81 in 4 days) · 9 repos · 660.5k&#9733; · Python 3.10+ stdlib · Zero deps</text>
   </g>
 
   <!-- Monospace text -->

@@ -26,7 +26,7 @@
   <img alt="no-slop-pr v0.4.1 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、反作弊与受保护路径拦截）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
 </picture>
 
-沉淀自 9 个开源仓（合计 657k★）的 [80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
+沉淀自 9 个开源仓（合计 660.5k★）的 [82 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
 
 <sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a>，或安装内置 <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>。</sub>
 
@@ -163,7 +163,11 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 ## 开源维护者的真实评价
 
 <div align="center">
-<img alt="使用 no-slop-pr 工作流合入的真实开源 PR 上，来自 Playwright、Puppeteer、claude-mem、Multica、Orca、EverOS、LayerFS、dsh-purge 和 OpenIdea 维护者的真实公开评论墙" src="assets/maintainer-wall-of-love.webp" width="900">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/maintainer-wall-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/maintainer-wall-light.svg">
+  <img alt="手绘白板便利贴墙：展示 6 条来自真实已合入外部开源 PR 的逐字公开评论（涵盖 orca、layerfs、multica、claude-mem，含 3 条人类核心维护者/维护者评论与 3 条官方团队审查账号评论），底部数据条汇总 9 个开源仓合计 660.5k★、82 单外部合入代码 PR（89.1% 合入率），包含 playwright、puppeteer 与 openidea" src="assets/maintainer-wall-light.svg" width="900">
+</picture>
 
 <sub>以上均为使用 <code>no-slop-pr</code> 工作流提交并合入的真实开源 PR 上，来自 GitHub 的维护者公开原话。</sub>
 </div>

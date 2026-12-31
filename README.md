@@ -26,7 +26,7 @@ A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.1`) for shipping min
   <img alt="no-slop-pr v0.4.1 Blueprint Bug-to-PR closed-loop factory: accepts --issue (GitHub URL, sanitized and endorsement-gated) or --brief (bug.md for local dev and self-audit); runs 1. Triage (7-Q kill-switch and endorsement gate; DROP early with 0 worktree) -> 2. Isolate and Repro (off-repo worktree, fail-to-pass Red with SHA-256 lock) -> 3. Minimal Fix (fresh short session, Red to Green, any coding CLI) -> 4. 0-Token Check (base config lock, anti-cheat, protected paths) -> 5. Blind Review (heterogeneous model, verify receipt, SHIP), with fresh-session bounded retry (at most 2 rounds, else escalate to human) looping FAIL and FIX FIRST back to Minimal Fix, and producing a Verified Branch + pr-draft.md while stopping before git push with checkpoint --resume" src="assets/demo-light.svg" width="900">
 </picture>
 
-Built from [80 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (657k★ combined)
+Built from [82 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (660.5k★ combined)
 
 <sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries, or install the bundled <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>.</sub>
 
@@ -156,7 +156,11 @@ Maintainers pay in review hours, and eventually lock queues or reject outside PR
 ## What Maintainers Actually Wrote
 
 <div align="center">
-<img alt="Maintainer review quotes from real merged open-source PRs shipped through no-slop-pr across Playwright, Puppeteer, claude-mem, Multica, Orca, EverOS, LayerFS, dsh-purge, and OpenIdea" src="assets/maintainer-wall-of-love.webp" width="900">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/maintainer-wall-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/maintainer-wall-light.svg">
+  <img alt="Whiteboard sticky-note wall of 6 verbatim review comments from real merged external PRs across orca, layerfs, multica, and claude-mem (3 human maintainers, 3 official team review accounts), plus a proof strip covering 82 merged external code PRs across 9 repos (660.5k★ combined, 89.1% merge rate) including playwright, puppeteer, and openidea" src="assets/maintainer-wall-light.svg" width="900">
+</picture>
 
 <sub>Verbatim public GitHub maintainer comments on real open-source PRs shipped with the <code>no-slop-pr</code> workflow.</sub>
 </div>

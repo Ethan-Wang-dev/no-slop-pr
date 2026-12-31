@@ -369,7 +369,7 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
 ### Visual Assets (`assets/`)
 - [assets/demo-dark.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/demo-dark.svg) / [assets/demo-light.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/demo-light.svg): v0.4.0 Blueprint Bug-to-PR closed-loop factory diagram (dark/light GitHub-native SVGs)
 - [assets/architecture-dark.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/architecture-dark.svg) / [assets/architecture-light.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/architecture-light.svg): 3-layer acyclic DAG architecture diagram matching `tests/test_architecture.py` (dark/light SVGs)
-- [assets/maintainer-wall-of-love.webp](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/maintainer-wall-of-love.webp): Public GitHub maintainer review wall from merged open-source PRs
+- [assets/maintainer-wall-dark.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/maintainer-wall-dark.svg) / [assets/maintainer-wall-light.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/maintainer-wall-light.svg): Style-B whiteboard sticky-note wall of verbatim review comments from merged external PRs (dark/light SVGs)
 
 ### Bundled Agent Skill (`skills/no-slop-pr/`)
 - [skills/no-slop-pr/SKILL.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/skills/no-slop-pr/SKILL.md): Unified Agent Skill entrypoint (`run` Blueprint + standalone CLI gates)

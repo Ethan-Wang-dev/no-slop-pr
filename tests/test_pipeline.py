@@ -134,22 +134,46 @@ class TestBlueprintPipeline(unittest.TestCase):
         triage_verdict: str = "GO",
         triage_overrides: dict[str, Any] | None = None,
         review_responses: list[dict[str, Any]] | None = None,
+        angle_b_responses: list[dict[str, Any]] | None = None,
     ) -> tuple[str, str]:
-        """Stub CLI that handles both triage and review read-only prompts and logs calls."""
+        """Stub CLI that handles triage, Angle A review, and Angle B read-only prompts and logs calls."""
         log_path = os.path.join(self.agents.path, f"{name}-calls.jsonl")
         counter_path = os.path.join(self.agents.path, f"{name}-review-idx.txt")
+        angle_b_counter_path = os.path.join(self.agents.path, f"{name}-angle-b-idx.txt")
         reviews = review_responses or [_review_payload("SHIP")]
+        angle_bs = angle_b_responses or [{
+            "verdict": "APPROVE",
+            "score_total": 94,
+            "vetoes": [],
+            "blocking_issues": [],
+            "subtraction_suggestions": [],
+            "summary": "Minimal root-cause fix passes strict maintainer audit.",
+        }]
         triage_data = _triage_payload(triage_verdict, **(triage_overrides or {}))
         script = _write_exec(
             os.path.join(self.agents.path, name),
             f"""
 import json, os, sys
 prompt = sys.stdin.read()
-kind = "triage" if "=== BEGIN CANDIDATE ===" in prompt else "review"
+if "=== BEGIN CANDIDATE ===" in prompt:
+    kind = "triage"
+elif "subtraction_suggestions" in prompt:
+    kind = "angle_b"
+else:
+    kind = "review"
 with open({log_path!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps({{"kind": kind, "argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt}}) + "\\n")
 if kind == "triage":
     sys.stdout.write(json.dumps({triage_data!r}))
+elif kind == "angle_b":
+    idx = 0
+    if os.path.exists({angle_b_counter_path!r}):
+        idx = int(open({angle_b_counter_path!r}, encoding="utf-8").read().strip() or "0")
+    angle_bs = {angle_bs!r}
+    resp = angle_bs[min(idx, len(angle_bs) - 1)]
+    with open({angle_b_counter_path!r}, "w", encoding="utf-8") as cf:
+        cf.write(str(idx + 1))
+    sys.stdout.write(json.dumps(resp))
 else:
     idx = 0
     if os.path.exists({counter_path!r}):

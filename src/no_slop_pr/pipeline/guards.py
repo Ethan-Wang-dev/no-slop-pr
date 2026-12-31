@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import fnmatch
+import json
 import os
 import re
 import shlex
 import shutil
-from typing import Sequence
+from typing import Any, Sequence
 
 from no_slop_pr.checks import classify_file
-from no_slop_pr.config import DEFAULT_PROTECTED_PATHS, VALID_ISSUE_POLICIES
+from no_slop_pr.config import DEFAULT_PROTECTED_PATHS, VALID_ISSUE_POLICIES, VALID_REVIEW_LANES, VALID_TIERS
 from no_slop_pr.git_ops import hash_files, is_inside_repo
 from no_slop_pr.models import PipelineError, TaskBrief
 from no_slop_pr.verify import extract_model_family, is_placeholder_model, normalize_model_id
@@ -19,15 +20,38 @@ from no_slop_pr.verify import extract_model_family, is_placeholder_model, normal
 UNTRUSTED_SENSITIVE_PREFIXES: tuple[str, ...] = tuple(p for p in DEFAULT_PROTECTED_PATHS if p.endswith("/"))
 UNTRUSTED_SENSITIVE_FILES: frozenset[str] = frozenset(p.lower() for p in DEFAULT_PROTECTED_PATHS if not p.endswith("/"))
 
+VALID_ANGLE_B_VERDICTS = ("APPROVE", "FIX_FIRST", "DROP")
+ANGLE_B_MIN_SCORE_L2 = 90
+ANGLE_B_MIN_SCORE_L1 = 85
+HIGH_RISK_PATH_KEYWORDS: tuple[str, ...] = (
+    "auth",
+    "security",
+    "permission",
+    "crypto",
+    "token",
+    "session",
+    "migration",
+    "state",
+    "lock",
+    "concurrency",
+    "scheduler",
+    "workflow",
+)
+_HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+_CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
+_PATH_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+
 
 def check_heterogeneity(
     coder_model: str | None,
     reviewer_model: str | None,
     *,
     allow_same_model: bool = False,
+    coder_label: str = "--coder-model",
+    reviewer_label: str = "--reviewer-model",
 ) -> str | None:
     """Return an error string if coder/reviewer models fail heterogeneity requirements, else `None`."""
-    for label, value in (("--coder-model", coder_model), ("--reviewer-model", reviewer_model)):
+    for label, value in ((coder_label, coder_model), (reviewer_label, reviewer_model)):
         if value is not None and (value.startswith("-") or any(c.isspace() for c in value)):
             return f"Invalid {label} {value!r}: expected a model id without whitespace or a leading '-'"
 
@@ -36,25 +60,25 @@ def check_heterogeneity(
 
     if not coder_model or is_placeholder_model(coder_model):
         return (
-            "--coder-model is required and must be a real model id "
+            f"{coder_label} is required and must be a real model id "
             "(pass --allow-same-model only for local debugging)"
         )
     if not reviewer_model or is_placeholder_model(reviewer_model):
         return (
-            "--reviewer-model is required and must be a real model id "
+            f"{reviewer_label} is required and must be a real model id "
             "(pass --allow-same-model only for local debugging)"
         )
     if normalize_model_id(coder_model) == normalize_model_id(reviewer_model):
         return (
-            f"--reviewer-model ({reviewer_model!r}) must be distinct from --coder-model ({coder_model!r}); "
+            f"{reviewer_label} ({reviewer_model!r}) must be distinct from {coder_label} ({coder_model!r}); "
             "pass --allow-same-model only for local debugging"
         )
     coder_fam = extract_model_family(coder_model)
     reviewer_fam = extract_model_family(reviewer_model)
     if coder_fam and coder_fam == reviewer_fam:
         return (
-            f"--reviewer-model ({reviewer_model!r}) shares model family {coder_fam!r} with "
-            f"--coder-model ({coder_model!r}); choose a different-family reviewer or pass --allow-same-model for local debugging"
+            f"{reviewer_label} ({reviewer_model!r}) shares model family {coder_fam!r} with "
+            f"{coder_label} ({coder_model!r}); choose a different-family reviewer or pass --allow-same-model for local debugging"
         )
     return None
 
@@ -600,3 +624,289 @@ def is_issue_endorsed(
     if issue_policy == "trust-issue":
         return True
     return brief.raw_metadata.get("maintainer_endorsed") is True
+
+
+def _matched_high_risk_keyword(path: str) -> str | None:
+    """Return the first high-risk security/state-machine keyword matched by `path`, else `None`."""
+    norm = _norm_rel(path)
+    expanded = _CAMEL_SPLIT_RE.sub(r"\1_\2", norm).lower()
+    tokens = [tok for tok in _PATH_TOKEN_SPLIT_RE.split(expanded) if tok]
+    for tok in tokens:
+        if tok in ("auth", "authn", "authz", "oauth", "oauth2", "reauth", "unauth") or tok.startswith(
+            ("authenticat", "authoriz")
+        ):
+            return "auth"
+        if tok.startswith("security"):
+            return "security"
+        if tok.startswith("permission"):
+            return "permission"
+        if tok.startswith("crypto"):
+            return "crypto"
+        if tok.startswith("token"):
+            return "token"
+        if tok.startswith("session"):
+            return "session"
+        if tok.startswith("migration"):
+            return "migration"
+        if tok in ("state", "states", "stateful", "statemachine"):
+            return "state"
+        if tok in ("lock", "locks", "locking", "deadlock", "filelock", "rwlock", "spinlock"):
+            return "lock"
+        if tok in ("concurrency", "concurrent"):
+            return "concurrency"
+        if tok.startswith("scheduler"):
+            return "scheduler"
+        if tok.startswith("workflow"):
+            return "workflow"
+    return None
+
+
+def resolve_review_lane(
+    configured_lane: str,
+    *,
+    prod_net: int,
+    prod_added: int,
+    prod_files: Sequence[str],
+    triage_tier: str | None,
+) -> tuple[str, str, str]:
+    """Deterministically resolve `(effective_lane, effective_tier, reason)` for Phase 4f review routing."""
+    if configured_lane not in VALID_REVIEW_LANES:
+        raise ValueError(
+            f"Unknown review_lane {configured_lane!r}; expected one of {', '.join(VALID_REVIEW_LANES)}"
+        )
+
+    l2_reasons: list[str] = []
+    if prod_net > 35 or prod_added > 65:
+        l2_reasons.append(f"diff size (prod_net={prod_net}, prod_added={prod_added})")
+    if triage_tier == "L2":
+        l2_reasons.append("triage tier L2")
+    if len(prod_files) >= 3:
+        l2_reasons.append(f"multi-file prod diff ({len(prod_files)} files)")
+    risk_hits: list[str] = []
+    for path in prod_files:
+        kw = _matched_high_risk_keyword(path)
+        if kw is not None:
+            risk_hits.append(f"{path} ({kw})")
+    if risk_hits:
+        l2_reasons.append(f"high-risk path(s): {', '.join(risk_hits[:3])}")
+
+    effective_tier = "L2" if l2_reasons else "L1"
+    if configured_lane == "fast":
+        return ("fast", effective_tier, "forced fast")
+    if configured_lane == "dual":
+        return ("dual", effective_tier, "forced dual")
+    if effective_tier == "L2":
+        return ("dual", "L2", f"auto L2: {'; '.join(l2_reasons)}")
+    return ("fast", "L1", "auto L1: localized diff")
+
+
+@dataclass(frozen=True)
+class AngleBVerificationResult:
+    passed: bool
+    dropped: bool
+    verdict: str | None
+    score_total: int | None
+    min_score: int
+    reviewer_model: str | None
+    vetoes: tuple[str, ...]
+    blocking_issues: tuple[str, ...]
+    subtraction_suggestions: tuple[str, ...]
+    summary: str
+    errors: tuple[str, ...]
+
+
+def _clean_str_list_field(raw: dict[str, Any], key: str, errors: list[str]) -> tuple[str, ...]:
+    if key not in raw:
+        errors.append(f"[ANGLE_B_MISSING_FIELD] Missing required Angle B field {key!r}")
+        return ()
+    val = raw[key]
+    if not isinstance(val, list) or not all(isinstance(item, str) for item in val):
+        errors.append(f"[ANGLE_B_INVALID_FIELD] Angle B field {key!r} must be a list of strings")
+        return ()
+    return tuple(item.strip() for item in val if item.strip())
+
+
+def verify_angle_b_receipt(
+    receipt_path: str,
+    *,
+    live_head: str,
+    author_model: str | None = None,
+    effective_tier: str = "L2",
+    allow_same_model: bool = False,
+    expected_base_refs: Sequence[str] = (),
+) -> AngleBVerificationResult:
+    """Deterministically verify an Angle B strict-maintainer receipt with hard contradiction guards."""
+    if effective_tier not in VALID_TIERS:
+        effective_tier = "L2"
+    min_score = ANGLE_B_MIN_SCORE_L2 if effective_tier == "L2" else ANGLE_B_MIN_SCORE_L1
+    errors: list[str] = []
+
+    if not receipt_path or not os.path.isfile(receipt_path):
+        return AngleBVerificationResult(
+            passed=False,
+            dropped=False,
+            verdict=None,
+            score_total=None,
+            min_score=min_score,
+            reviewer_model=None,
+            vetoes=(),
+            blocking_issues=(),
+            subtraction_suggestions=(),
+            summary="",
+            errors=(f"[ANGLE_B_RECEIPT_MISSING] Angle B receipt file not found: {receipt_path}",),
+        )
+
+    try:
+        with open(receipt_path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return AngleBVerificationResult(
+            passed=False,
+            dropped=False,
+            verdict=None,
+            score_total=None,
+            min_score=min_score,
+            reviewer_model=None,
+            vetoes=(),
+            blocking_issues=(),
+            subtraction_suggestions=(),
+            summary="",
+            errors=(f"[ANGLE_B_RECEIPT_JSON_ERROR] Failed to parse Angle B receipt JSON: {exc}",),
+        )
+
+    if not isinstance(raw, dict):
+        return AngleBVerificationResult(
+            passed=False,
+            dropped=False,
+            verdict=None,
+            score_total=None,
+            min_score=min_score,
+            reviewer_model=None,
+            vetoes=(),
+            blocking_issues=(),
+            subtraction_suggestions=(),
+            summary="",
+            errors=("[ANGLE_B_RECEIPT_SCHEMA_ERROR] Angle B receipt JSON root must be an object",),
+        )
+
+    # Elevate min_score to L2 if the receipt itself recorded L2 so threshold cannot be downgraded
+    rec_tier = raw.get("effective_tier")
+    if isinstance(rec_tier, str) and rec_tier == "L2":
+        min_score = ANGLE_B_MIN_SCORE_L2
+
+    head_ok = False
+    rec_head = raw.get("head_sha")
+    if not isinstance(rec_head, str) or not _HEX_SHA_RE.match(rec_head.strip()):
+        errors.append(
+            f"[ANGLE_B_INVALID_HEAD_SHA] head_sha must be a 40-char SHA-1 or 64-char SHA-256 hex string, got {rec_head!r}"
+        )
+    elif rec_head.strip().lower() != live_head.strip().lower():
+        errors.append(
+            f"[ANGLE_B_HEAD_SHA_MISMATCH] Angle B receipt head_sha ({rec_head.strip()[:12]}) != live HEAD ({live_head.strip()[:12]})"
+        )
+    else:
+        head_ok = True
+
+    rec_base = raw.get("base_ref")
+    if expected_base_refs and isinstance(rec_base, str) and rec_base.strip():
+        if rec_base.strip() not in expected_base_refs:
+            errors.append(
+                f"[ANGLE_B_BASE_REF_MISMATCH] Angle B receipt base_ref ({rec_base!r}) does not match expected base"
+            )
+
+    verdict_raw = raw.get("verdict")
+    verdict: str | None = verdict_raw if isinstance(verdict_raw, str) else None
+    if verdict not in VALID_ANGLE_B_VERDICTS:
+        errors.append(
+            f"[ANGLE_B_INVALID_VERDICT] verdict must be one of {VALID_ANGLE_B_VERDICTS}, got {verdict_raw!r}"
+        )
+
+    score_raw = raw.get("score_total")
+    score_total: int | None = None
+    if isinstance(score_raw, bool) or not isinstance(score_raw, int) or score_raw < 0 or score_raw > 100:
+        errors.append(f"[ANGLE_B_INVALID_SCORE] score_total must be an integer 0..100, got {score_raw!r}")
+    else:
+        score_total = score_raw
+
+    vetoes = _clean_str_list_field(raw, "vetoes", errors)
+    blocking_issues = _clean_str_list_field(raw, "blocking_issues", errors)
+    subtraction_suggestions = _clean_str_list_field(raw, "subtraction_suggestions", errors)
+
+    summary_raw = raw.get("summary")
+    summary = summary_raw.strip() if isinstance(summary_raw, str) else ""
+    if not isinstance(summary_raw, str):
+        errors.append("[ANGLE_B_INVALID_FIELD] Angle B field 'summary' must be a string")
+
+    rec_reviewer = raw.get("reviewer_model")
+    reviewer_model = rec_reviewer.strip() if isinstance(rec_reviewer, str) and rec_reviewer.strip() else None
+    if reviewer_model is None:
+        errors.append("[ANGLE_B_INVALID_REVIEWER_MODEL] reviewer_model must be a non-empty string")
+
+    rec_author = raw.get("author_model")
+    effective_author = (
+        author_model.strip()
+        if isinstance(author_model, str) and author_model.strip()
+        else (rec_author.strip() if isinstance(rec_author, str) and rec_author.strip() else None)
+    )
+    if (
+        isinstance(author_model, str)
+        and author_model.strip()
+        and isinstance(rec_author, str)
+        and rec_author.strip()
+        and normalize_model_id(author_model) != normalize_model_id(rec_author)
+    ):
+        errors.append(
+            f"[ANGLE_B_AUTHOR_MODEL_MISMATCH] receipt author_model ({rec_author!r}) != expected author_model ({author_model!r})"
+        )
+
+    if not allow_same_model:
+        reviewer_real = reviewer_model is not None and not is_placeholder_model(reviewer_model)
+        author_real = effective_author is not None and not is_placeholder_model(effective_author)
+        if reviewer_model is not None and is_placeholder_model(reviewer_model):
+            errors.append(
+                f"[ANGLE_B_MISSING_REVIEWER_MODEL] reviewer_model {reviewer_model!r} is a placeholder"
+            )
+        if not author_real:
+            errors.append(
+                f"[ANGLE_B_MISSING_AUTHOR_MODEL] author_model {effective_author!r} is missing or a placeholder"
+            )
+        if reviewer_real and author_real and reviewer_model is not None and effective_author is not None:
+            if normalize_model_id(effective_author) == normalize_model_id(reviewer_model):
+                errors.append(
+                    f"[ANGLE_B_SAME_REVIEWER_MODEL] reviewer_model ({reviewer_model!r}) matches author_model ({effective_author!r})"
+                )
+            elif (fam_a := extract_model_family(effective_author)) and fam_a == extract_model_family(reviewer_model):
+                errors.append(
+                    f"[ANGLE_B_SAME_REVIEWER_MODEL_FAMILY] reviewer_model ({reviewer_model!r}) shares family {fam_a!r} with author_model ({effective_author!r})"
+                )
+
+    dropped = head_ok and verdict == "DROP"
+    if verdict == "DROP":
+        errors.append(f"[ANGLE_B_DROP] Angle B verdict is DROP: {summary or 'premise rejected'}")
+    elif verdict == "FIX_FIRST":
+        errors.append(f"[ANGLE_B_FIX_FIRST] Angle B verdict is FIX_FIRST: {summary or 'blocking issues reported'}")
+
+    # Hard contradiction guards: reject even if model claimed APPROVE
+    if vetoes:
+        errors.append(f"[ANGLE_B_VETO] Angle B hard veto(es) triggered: {'; '.join(vetoes)}")
+    if blocking_issues:
+        errors.append(f"[ANGLE_B_BLOCKING_ISSUES] Angle B reported blocking issue(s): {'; '.join(blocking_issues)}")
+    if score_total is not None and score_total < min_score:
+        errors.append(
+            f"[ANGLE_B_SCORE_BELOW_THRESHOLD] Angle B score {score_total}/100 is below required minimum {min_score}/100 for {effective_tier}"
+        )
+
+    passed = verdict == "APPROVE" and not dropped and not errors
+    return AngleBVerificationResult(
+        passed=passed,
+        dropped=dropped,
+        verdict=verdict,
+        score_total=score_total,
+        min_score=min_score,
+        reviewer_model=reviewer_model,
+        vetoes=vetoes,
+        blocking_issues=blocking_issues,
+        subtraction_suggestions=subtraction_suggestions,
+        summary=summary,
+        errors=tuple(errors),
+    )

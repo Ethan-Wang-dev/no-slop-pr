@@ -13,7 +13,14 @@ from no_slop_pr.commands.init import DEFAULT_SKILL_DIR, run_init_command
 from no_slop_pr.commands.review import run_review_command
 from no_slop_pr.commands.run import run_pipeline_command
 from no_slop_pr.commands.triage import TRIAGE_MODES, run_triage_command
-from no_slop_pr.config import MAX_RUN_ROUNDS, MIN_RUN_ROUNDS, VALID_ISSUE_POLICIES, VALID_PROFILES, VALID_TIERS
+from no_slop_pr.config import (
+    MAX_RUN_ROUNDS,
+    MIN_RUN_ROUNDS,
+    VALID_ISSUE_POLICIES,
+    VALID_PROFILES,
+    VALID_REVIEW_LANES,
+    VALID_TIERS,
+)
 
 _DISPATCH: dict[str, Callable[[argparse.Namespace], int]] = {
     "triage": run_triage_command,
@@ -113,9 +120,16 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--coder-agent", choices=AGENT_CHOICES, default=None, help="Coding agent CLI adapter (claude, codex, gemini, custom, or auto; default: auto)")
     bp.add_argument("--coder-cmd", default=None, help="Command for --coder-agent custom (shlex-split, supports {prompt_file})")
     bp.add_argument("--coder-model", default=None, help="Model id for the coding agent (must differ from --reviewer-model unless --allow-same-model)")
+    bp.add_argument("--coder-retry-agent", choices=AGENT_CHOICES, default=None, help="Coding agent CLI adapter for Round >= 2 escalation (defaults to --coder-agent)")
+    bp.add_argument("--coder-retry-cmd", default=None, help="Command for --coder-retry-agent custom (defaults to --coder-cmd)")
+    bp.add_argument("--coder-retry-model", default=None, help="Optional model id for Round >= 2 coder escalation (overrides run.coder_retry_model; must differ from reviewer model(s) unless --allow-same-model)")
     bp.add_argument("--reviewer-agent", choices=AGENT_CHOICES, default=None, help="Reviewer agent CLI adapter (claude, codex, gemini, custom, or auto; default: auto)")
     bp.add_argument("--reviewer-cmd", default=None, help="Command for --reviewer-agent custom (shlex-split, supports {prompt_file})")
     bp.add_argument("--reviewer-model", default=None, help="Model id for the independent reviewer (must differ from --coder-model unless --allow-same-model)")
+    bp.add_argument("--review-lane", choices=VALID_REVIEW_LANES, default=None, help="Review lane routing: auto (L1=fast, L2=dual; default), fast (single review), or dual (Angle A + Angle B strict maintainer review)")
+    bp.add_argument("--angle-b-agent", choices=AGENT_CHOICES, default=None, help="Independent Angle B strict-maintainer reviewer CLI adapter (defaults to --reviewer-agent in a fresh session)")
+    bp.add_argument("--angle-b-cmd", default=None, help="Command for --angle-b-agent custom (defaults to --reviewer-cmd)")
+    bp.add_argument("--angle-b-model", default=None, help="Model id for Angle B reviewer (defaults to --reviewer-model; must differ from coder model(s) unless --allow-same-model)")
     bp.add_argument("--triage-agent", choices=AGENT_CHOICES, default=None, help="Triage agent CLI adapter (defaults to --reviewer-agent; needs read-only local repo access, whereas --reviewer-agent can be diff-only/tool-less)")
     bp.add_argument("--triage-cmd", default=None, help="Command for --triage-agent custom (defaults to --reviewer-cmd)")
     bp.add_argument("--triage-model", default=None, help="Model id for triage (defaults to --reviewer-model)")

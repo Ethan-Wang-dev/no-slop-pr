@@ -37,8 +37,9 @@ from no_slop_pr.git_ops import (
     run_git,
 )
 from no_slop_pr.models import AgentError
+from no_slop_pr.pipeline.guards import ANGLE_B_MIN_SCORE_L1, ANGLE_B_MIN_SCORE_L2, VALID_ANGLE_B_VERDICTS
 from no_slop_pr.pipeline.handoff import compose_cache_stable_prompt
-from no_slop_pr.prompts import GEMINI_INSTRUCTION, REVIEW_PROMPT
+from no_slop_pr.prompts import ANGLE_B_MAINTAINER_PROMPT, GEMINI_INSTRUCTION, REVIEW_PROMPT
 from no_slop_pr.verify import REACHABILITY_VALUES, is_placeholder_model, verify_receipt
 
 AUTHOR_MODEL_ERROR = (
@@ -50,6 +51,8 @@ VERDICT_TO_RECEIPT = {"SHIP": "SHIP", "FIX_FIRST": "FIX", "DROP": "DROP"}
 MAX_FILE_DIFF_CHARS, MAX_TOTAL_DIFF_CHARS, MAX_PR_BODY_CHARS = 20_000, 80_000, 20_000
 _LIST_FIELDS = ("niche_preconditions", "failure_mode_hits", "evidence_refs")
 _REQUIRED_FIELDS = ("verdict", "reviewer_model", "summary", "caller_reachability", *_LIST_FIELDS, "findings")
+_ANGLE_B_LIST_FIELDS = ("vetoes", "blocking_issues", "subtraction_suggestions")
+_ANGLE_B_REQUIRED_FIELDS = ("verdict", "score_total", *_ANGLE_B_LIST_FIELDS, "summary")
 _GITHUB_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?", re.ASCII)
 _CLASS_ORDER = {"prod": 0, "test": 1, "doc": 2}  # anything else (meta: lockfiles, CI) last, so docs never evict tests
 _DIFF_ARGS = ["diff", "-M", "--no-color", "--no-ext-diff"]
@@ -146,6 +149,115 @@ def build_prompt(
         + f"\n\n--- unified diff ({base_ref}...{head_sha}) ---\n{diff}\n=== END CHANGE ===\n"
     )
     return compose_cache_stable_prompt(REVIEW_PROMPT, dynamic_tail)
+
+
+def build_angle_b_prompt(
+    repo_root: str,
+    base_ref: str,
+    head_label: str,
+    head_sha: str,
+    *,
+    pr_body: str | None = None,
+    issue_url: str | None = None,
+    handoff_json: str | None = None,
+    effective_tier: str = "L2",
+    lane_reason: str = "",
+) -> str:
+    """Build a cache-stable Angle B strict-maintainer prompt (static prefix first, dynamic diff/handoff tail)."""
+    files, diff = _diff_section(repo_root, base_ref, head_sha)
+    if not files:
+        raise ReviewError(f"No changes between {base_ref} and {head_label}; nothing to review")
+    commits = [
+        f"--- commit {sha[:12]} ---\n{msg or '(empty message)'}"
+        for sha, msg in get_commit_messages(repo_root, base_ref, head_sha)
+    ]
+    min_score = ANGLE_B_MIN_SCORE_L2 if effective_tier == "L2" else ANGLE_B_MIN_SCORE_L1
+    handoff_block = (
+        f"\n\n--- stage handoff (JSON) ---\n{handoff_json.strip()}"
+        if handoff_json and handoff_json.strip()
+        else ""
+    )
+    dynamic_tail = (
+        f"=== BEGIN CHANGE ===\n"
+        f"review_tier: {effective_tier} (required_min_score={min_score}/100"
+        + (f"; routing_reason={lane_reason}" if lane_reason else "")
+        + ")\n"
+        f"base_ref: {base_ref}\nhead_ref: {head_label} ({head_sha})\n"
+        f"linked_issue: {issue_url or '(none provided)'}\nchanged_files:\n" + "\n".join(files)
+        + "\n\ncommit_messages (full):\n" + ("\n".join(commits) or "(none)")
+        + "\n\n--- PR description ---\n" + ((pr_body or "").strip() or "(none provided)")
+        + handoff_block
+        + f"\n\n--- unified diff ({base_ref}...{head_sha}) ---\n{diff}\n=== END CHANGE ===\n"
+    )
+    return compose_cache_stable_prompt(ANGLE_B_MAINTAINER_PROMPT, dynamic_tail)
+
+
+def parse_angle_b_output(text: str) -> dict[str, Any]:
+    """Parse and validate strict Angle B JSON verdict output."""
+    data = select_json_object(text, _ANGLE_B_REQUIRED_FIELDS)
+    verdict = data["verdict"]
+    if not isinstance(verdict, str) or verdict not in VALID_ANGLE_B_VERDICTS:
+        raise ReviewError(
+            f"Angle B verdict must be one of {', '.join(VALID_ANGLE_B_VERDICTS)}, got {verdict!r}"
+        )
+    score = data["score_total"]
+    if isinstance(score, bool) or not isinstance(score, int) or score < 0 or score > 100:
+        raise ReviewError(f"Angle B score_total must be an integer 0..100, got {score!r}")
+    validate_string_list_fields(data, _ANGLE_B_LIST_FIELDS)
+    if not isinstance(data["summary"], str):
+        raise ReviewError("Angle B JSON field 'summary' must be a string")
+    reviewer_model = data.get("reviewer_model")
+    if reviewer_model is not None and not isinstance(reviewer_model, str):
+        raise ReviewError("Angle B JSON field 'reviewer_model' must be a string when present")
+    clean: dict[str, Any] = {
+        "verdict": verdict,
+        "score_total": score,
+        "vetoes": list(data["vetoes"]),
+        "blocking_issues": list(data["blocking_issues"]),
+        "subtraction_suggestions": list(data["subtraction_suggestions"]),
+        "summary": data["summary"],
+    }
+    if isinstance(reviewer_model, str) and reviewer_model.strip():
+        clean["reviewer_model"] = reviewer_model.strip()
+    return clean
+
+
+def build_angle_b_receipt(
+    angle_b: dict[str, Any],
+    *,
+    head_sha: str,
+    base_ref: str,
+    adapter: str,
+    author_model: str | None,
+    reviewer_model: str | None,
+    effective_tier: str,
+    lane_reason: str = "",
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Build a persisted Angle B receipt bound to live `head_sha` and round `author_model`."""
+    ts = (now or datetime.datetime.now(datetime.timezone.utc)).replace(microsecond=0)
+    resolved_reviewer = (
+        str(angle_b.get("reviewer_model") or "").strip()
+        or (reviewer_model or "").strip()
+        or "unspecified"
+    )
+    return {
+        "head_sha": head_sha,
+        "base_ref": base_ref,
+        "verdict": angle_b["verdict"],
+        "score_total": angle_b["score_total"],
+        "vetoes": list(angle_b["vetoes"]),
+        "blocking_issues": list(angle_b["blocking_issues"]),
+        "subtraction_suggestions": list(angle_b["subtraction_suggestions"]),
+        "summary": angle_b["summary"],
+        "author_model": (author_model or "").strip() or "unspecified",
+        "reviewer_model": resolved_reviewer,
+        "adapter": adapter,
+        "effective_tier": effective_tier,
+        "lane_reason": lane_reason,
+        "review_angle": "B",
+        "checked_at": ts.isoformat().replace("+00:00", "Z"),
+    }
 
 
 def parse_agent_output(text: str) -> dict[str, Any]:

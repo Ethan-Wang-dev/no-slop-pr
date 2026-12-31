@@ -349,6 +349,8 @@ def run_coding_agent(
     prompt: str,
     worktree_path: str,
     timeout: int,
+    *,
+    env_overrides: dict[str, str] | None = None,
 ) -> AgentExecResult:
     """Run a controlled read-write coding agent inside an isolated worktree, returning structured results."""
     if adapter == "custom" and any(PROMPT_FILE_TOKEN in tok for tok in argv):
@@ -361,13 +363,25 @@ def run_coding_agent(
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(prompt)
             replaced = [tok.replace(PROMPT_FILE_TOKEN, path) for tok in argv]
-            return run_process_captured(replaced, cwd=worktree_path, timeout=timeout, stdin_text="")
+            return run_process_captured(
+                replaced,
+                cwd=worktree_path,
+                timeout=timeout,
+                stdin_text="",
+                env_overrides=env_overrides,
+            )
         finally:
             try:
                 os.unlink(path)
             except OSError:
                 pass
-    return run_process_captured(argv, cwd=worktree_path, timeout=timeout, stdin_text=prompt)
+    return run_process_captured(
+        argv,
+        cwd=worktree_path,
+        timeout=timeout,
+        stdin_text=prompt,
+        env_overrides=env_overrides,
+    )
 
 
 def _run_agent_captured(argv: list[str], prompt: str, cwd: str, timeout: int) -> AgentExecResult:

@@ -274,6 +274,11 @@ class AttemptRecord:
     blocking_reasons: list[str] = field(default_factory=list)
     head_sha: str | None = None
     coder_summary: str | None = None
+    coder_model_used: str | None = None
+    review_lane_used: str | None = None
+    review_angle_b_verdict: str | None = None
+    review_angle_b_score: int | None = None
+    review_angle_b_receipt_path: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -287,6 +292,16 @@ class AttemptRecord:
         }
         if self.coder_summary is not None:
             d["coder_summary"] = self.coder_summary
+        if self.coder_model_used is not None:
+            d["coder_model_used"] = self.coder_model_used
+        if self.review_lane_used is not None:
+            d["review_lane_used"] = self.review_lane_used
+        if self.review_angle_b_verdict is not None:
+            d["review_angle_b_verdict"] = self.review_angle_b_verdict
+        if self.review_angle_b_score is not None:
+            d["review_angle_b_score"] = self.review_angle_b_score
+        if self.review_angle_b_receipt_path is not None:
+            d["review_angle_b_receipt_path"] = self.review_angle_b_receipt_path
         return d
 
     @classmethod
@@ -305,6 +320,11 @@ class AttemptRecord:
             blocking_reasons=_str_list(data, "blocking_reasons", "AttemptRecord"),
             head_sha=_opt_str(data, "head_sha", "AttemptRecord"),
             coder_summary=_opt_str(data, "coder_summary", "AttemptRecord"),
+            coder_model_used=_opt_str(data, "coder_model_used", "AttemptRecord"),
+            review_lane_used=_opt_str(data, "review_lane_used", "AttemptRecord"),
+            review_angle_b_verdict=_opt_str(data, "review_angle_b_verdict", "AttemptRecord"),
+            review_angle_b_score=_opt_int(data, "review_angle_b_score", "AttemptRecord"),
+            review_angle_b_receipt_path=_opt_str(data, "review_angle_b_receipt_path", "AttemptRecord"),
         )
 
 
@@ -389,6 +409,8 @@ class RunState:
     repro_red_output_tail: str = ""
     attempts: list[AttemptRecord] = field(default_factory=list)
     review_receipt_path: str | None = None
+    review_angle_b_receipt_path: str | None = None
+    review_lane_used: str | None = None
     pr_draft_path: str | None = None
     stop_reason: str | None = None
     coder_summary: str | None = None
@@ -405,6 +427,10 @@ class RunState:
             raise ValueError(
                 f"RunState.last_completed_phase must be one of {sorted(RESUMABLE_CHECKPOINT_PHASES)} or null, "
                 f"got {self.last_completed_phase!r}"
+            )
+        if self.review_lane_used is not None and self.review_lane_used not in ("fast", "dual"):
+            raise ValueError(
+                f"RunState.review_lane_used must be 'fast', 'dual', or null, got {self.review_lane_used!r}"
             )
 
     def to_dict(self) -> dict[str, Any]:
@@ -426,6 +452,8 @@ class RunState:
             "repro_red_output_tail": self.repro_red_output_tail,
             "attempts": [a.to_dict() for a in self.attempts],
             "review_receipt_path": self.review_receipt_path,
+            "review_angle_b_receipt_path": self.review_angle_b_receipt_path,
+            "review_lane_used": self.review_lane_used,
             "pr_draft_path": self.pr_draft_path,
             "stop_reason": self.stop_reason,
             "hydration_stats": dict(self.hydration_stats) if self.hydration_stats is not None else None,
@@ -477,6 +505,13 @@ class RunState:
             "triage_model",
             "setup_cmd",
             "complexity_tier",
+            "review_lane",
+            "angle_b_agent",
+            "angle_b_cmd",
+            "angle_b_model",
+            "coder_retry_agent",
+            "coder_retry_cmd",
+            "coder_retry_model",
         ):
             if opt_str_key in raw_opts:
                 _opt_str(raw_opts, opt_str_key, "RunState.run_options")
@@ -512,6 +547,8 @@ class RunState:
             repro_red_output_tail=_req_str(data, "repro_red_output_tail", "RunState", allow_empty=True),
             attempts=[AttemptRecord.from_dict(a) for a in raw_attempts],
             review_receipt_path=_opt_str(data, "review_receipt_path", "RunState"),
+            review_angle_b_receipt_path=_opt_str(data, "review_angle_b_receipt_path", "RunState"),
+            review_lane_used=_opt_str(data, "review_lane_used", "RunState"),
             pr_draft_path=_opt_str(data, "pr_draft_path", "RunState"),
             stop_reason=_opt_str(data, "stop_reason", "RunState"),
             coder_summary=_opt_str(data, "coder_summary", "RunState"),

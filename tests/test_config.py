@@ -60,6 +60,8 @@ class TestConfig(unittest.TestCase):
             self.assertIn("  hydrate_max_bytes: 25000\n", rendered)
             self.assertIn("  max_tokens: null\n", rendered)
             self.assertIn("  max_cost_usd: null\n", rendered)
+            self.assertIn("  review_lane: auto\n", rendered)
+            self.assertIn('  coder_retry_model: ""\n', rendered)
             self.assertIn("  protected_paths:\n", rendered)
             self.assertIn("  ignore_paths: []\n", rendered)
             cfg = build_config(parse_minimal_yaml(rendered))
@@ -171,6 +173,8 @@ class TestConfig(unittest.TestCase):
             "hydrate_max_bytes",
             "max_tokens",
             "max_cost_usd",
+            "review_lane",
+            "coder_retry_model",
         ):
             self.assertIn(expected_key, str(ctx.exception))
 
@@ -183,6 +187,8 @@ class TestConfig(unittest.TestCase):
             "  hydrate_max_bytes: 12000\n"
             "  max_tokens: 50000\n"
             "  max_cost_usd: 0.75\n"
+            "  review_lane: dual\n"
+            "  coder_retry_model: claude-opus-5\n"
             "  protected_paths:\n"
             "    - .github/workflows/\n"
             "    - deploy/**\n"
@@ -195,15 +201,25 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.run.hydrate_max_bytes, 12000)
         self.assertEqual(cfg.run.max_tokens, 50000)
         self.assertAlmostEqual(cfg.run.max_cost_usd or 0.0, 0.75)
+        self.assertEqual(cfg.run.review_lane, "dual")
+        self.assertEqual(cfg.run.coder_retry_model, "claude-opus-5")
         self.assertEqual(cfg.run.protected_paths, (".github/workflows/", "deploy/**", "Makefile"))
 
-        zero_hydrate = build_config(parse_minimal_yaml("run:\n  hydrate_max_bytes: 0\n  max_tokens: null\n  max_cost_usd: null\n"))
+        zero_hydrate = build_config(
+            parse_minimal_yaml(
+                "run:\n  hydrate_max_bytes: 0\n  max_tokens: null\n  max_cost_usd: null\n"
+                "  review_lane: fast\n  coder_retry_model: null\n"
+            )
+        )
         self.assertEqual(zero_hydrate.run.hydrate_max_bytes, 0)
         self.assertIsNone(zero_hydrate.run.max_tokens)
         self.assertIsNone(zero_hydrate.run.max_cost_usd)
+        self.assertEqual(zero_hydrate.run.review_lane, "fast")
+        self.assertEqual(zero_hydrate.run.coder_retry_model, "")
 
-        empty_setup = build_config(parse_minimal_yaml('run:\n  setup_cmd: ""\n'))
+        empty_setup = build_config(parse_minimal_yaml('run:\n  setup_cmd: ""\n  coder_retry_model: ""\n'))
         self.assertEqual(empty_setup.run.setup_cmd, "")
+        self.assertEqual(empty_setup.run.coder_retry_model, "")
         null_setup = build_config(parse_minimal_yaml("run:\n  setup_cmd: null\n"))
         self.assertEqual(null_setup.run.setup_cmd, "")
 
@@ -221,6 +237,11 @@ class TestConfig(unittest.TestCase):
             "run:\n  max_cost_usd: 0\n",
             "run:\n  max_cost_usd: -0.5\n",
             "run:\n  max_cost_usd: true\n",
+            "run:\n  review_lane: triple\n",
+            "run:\n  review_lane: true\n",
+            "run:\n  coder_retry_model: '-bad-flag'\n",
+            "run:\n  coder_retry_model: 'model with spaces'\n",
+            "run:\n  coder_retry_model: 123\n",
         ):
             with self.subTest(bad=bad):
                 with self.assertRaises(ConfigError):

@@ -13,6 +13,7 @@ from no_slop_pr.git_ops import read_file_at_ref
 DEFAULT_CONFIG_FILENAME = ".no-slop-pr.yml"
 VALID_PROFILES = ("oss-pr", "internal-dev")
 VALID_TIERS = ("L1", "L2")
+VALID_REVIEW_LANES = ("auto", "fast", "dual")
 L2_MAX_PROD_NET_LINES = 70
 L2_MAX_PROD_ADDED_LINES = 110
 VALID_ISSUE_POLICIES = ("require-endorsement", "always-strict", "trust-issue")
@@ -80,6 +81,8 @@ class RunPolicy:
     hydrate_max_bytes: int = 25000
     max_tokens: int | None = None
     max_cost_usd: float | None = None
+    review_lane: str = "auto"
+    coder_retry_model: str = ""
 
 
 @dataclass(frozen=True)
@@ -104,7 +107,7 @@ _SECTION_KEYS = {
     for sec, cls in _SECTION_TYPES.items()
 }
 _LIST_KEYS = frozenset({"extra_blocked_patterns", "ignore_paths", "protected_paths"})
-_OPTIONAL_STR_KEYS = frozenset({"run.setup_cmd"})
+_OPTIONAL_STR_KEYS = frozenset({"run.setup_cmd", "run.coder_retry_model"})
 _TOP_KEYS = frozenset({"profile", *_SECTION_TYPES})
 
 
@@ -431,6 +434,16 @@ def build_config(raw: dict[str, Any], profile_override: str | None = None, sourc
         raise ConfigError("run.protected_paths cannot contain empty entries")
     if run_policy.max_tokens is not None and run_policy.max_tokens < 1:
         raise ConfigError(f"Config key 'run.max_tokens' must be a positive integer or null, got {run_policy.max_tokens!r}")
+    if run_policy.review_lane not in VALID_REVIEW_LANES:
+        raise ConfigError(
+            f"Config key 'run.review_lane' must be one of {', '.join(VALID_REVIEW_LANES)}, got {run_policy.review_lane!r}"
+        )
+    if run_policy.coder_retry_model and (
+        run_policy.coder_retry_model.startswith("-") or any(c.isspace() for c in run_policy.coder_retry_model)
+    ):
+        raise ConfigError(
+            f"Config key 'run.coder_retry_model' must be a model id without whitespace or a leading '-', got {run_policy.coder_retry_model!r}"
+        )
 
     return Config(
         profile=selected,

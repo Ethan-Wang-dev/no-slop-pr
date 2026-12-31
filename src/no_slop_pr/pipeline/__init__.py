@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from no_slop_pr.pipeline.guards import (
+    ANGLE_B_MIN_SCORE_L1,
+    ANGLE_B_MIN_SCORE_L2,
+    HIGH_RISK_PATH_KEYWORDS,
     UNTRUSTED_SENSITIVE_FILES,
     UNTRUSTED_SENSITIVE_PREFIXES,
+    VALID_ANGLE_B_VERDICTS,
+    AngleBVerificationResult,
     ReproCommandInspection,
     check_heterogeneity,
     check_repro_tamper,
@@ -14,6 +19,8 @@ from no_slop_pr.pipeline.guards import (
     is_issue_endorsed,
     is_sensitive_untrusted_path,
     normalize_repo_rel_path,
+    resolve_review_lane,
+    verify_angle_b_receipt,
 )
 from no_slop_pr.pipeline.handoff import (
     DEFAULT_HANDOFF_MAX_BYTES,
@@ -33,6 +40,7 @@ from no_slop_pr.pipeline.hydrate import (
     hydrate_context,
 )
 from no_slop_pr.pipeline.runner import (
+    AngleBStageResult,
     PipelineRunResult,
     ReviewStageResult,
     RunOptions,
@@ -69,6 +77,10 @@ from no_slop_pr.pipeline.usage import (
 )
 
 __all__ = [
+    "ANGLE_B_MIN_SCORE_L1",
+    "ANGLE_B_MIN_SCORE_L2",
+    "AngleBStageResult",
+    "AngleBVerificationResult",
     "BRIEF_FILENAME",
     "DEFAULT_HANDOFF_MAX_BYTES",
     "DEFAULT_HYDRATE_MAX_BYTES",
@@ -76,6 +88,7 @@ __all__ = [
     "DEFAULT_WINDOW_LINES",
     "DYNAMIC_PAYLOAD_SEPARATOR",
     "HANDOFFS_DIRNAME",
+    "HIGH_RISK_PATH_KEYWORDS",
     "HYDRATED_CONTEXT_FILENAME",
     "HydrationResult",
     "LOGS_DIRNAME",
@@ -91,6 +104,7 @@ __all__ = [
     "UNTRUSTED_SENSITIVE_FILES",
     "UNTRUSTED_SENSITIVE_PREFIXES",
     "UsageLedger",
+    "VALID_ANGLE_B_VERDICTS",
     "atomic_write_text",
     "build_handoff_json",
     "check_heterogeneity",
@@ -113,6 +127,7 @@ __all__ = [
     "parse_usage_from_output",
     "render_pr_draft",
     "render_usage_table_markdown",
+    "resolve_review_lane",
     "run_pipeline",
     "sanitize_json_value",
     "sanitize_utf8_text",
@@ -122,4 +137,5 @@ __all__ = [
     "split_cache_stable_prompt",
     "validate_off_repo_dir",
     "validate_resumable_state",
+    "verify_angle_b_receipt",
 ]

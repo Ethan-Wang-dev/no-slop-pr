@@ -16,7 +16,7 @@ from no_slop_pr.agent_runner import (
     select_json_object,
 )
 from no_slop_pr.checks import classify_file, run_check
-from no_slop_pr.config import VALID_TIERS, Config, ConfigError, apply_tier_budget, load_config
+from no_slop_pr.config import VALID_REVIEW_LANES, VALID_TIERS, Config, ConfigError, apply_tier_budget, load_config
 from no_slop_pr.git_ops import (
     GitError,
     commit_all_in_worktree,
@@ -41,6 +41,8 @@ from no_slop_pr.pipeline.guards import (
     inspect_repro_command,
     is_issue_endorsed,
     normalize_repo_rel_path,
+    resolve_review_lane,
+    verify_angle_b_receipt,
 )
 from no_slop_pr.pipeline.handoff import StageHandoff, compose_cache_stable_prompt, save_handoff
 from no_slop_pr.pipeline.hydrate import DEFAULT_HYDRATE_MAX_BYTES, HydrationResult, hydrate_context
@@ -55,7 +57,7 @@ from no_slop_pr.pipeline.state import (
 )
 from no_slop_pr.pipeline.usage import UsageLedger, parse_usage_from_output, render_usage_table_markdown
 from no_slop_pr.prompts import FIX_PROMPT, PR_DRAFT_TEMPLATE, REPRO_PROMPT
-from no_slop_pr.verify import verify_receipt
+from no_slop_pr.verify import is_placeholder_model, verify_receipt
 
 _PHASE_RANK: dict[str, int] = {
     "init": 0,
@@ -111,6 +113,13 @@ class RunOptions:
     max_cost_usd: float | None = None
     hydrated_context: str = ""
     handoff_json: str = ""
+    review_lane: str = "auto"
+    angle_b_agent: str | None = None
+    angle_b_cmd: str | None = None
+    angle_b_model: str | None = None
+    coder_retry_agent: str | None = None
+    coder_retry_cmd: str | None = None
+    coder_retry_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,14 +146,34 @@ class ReviewStageResult:
     usage: StageUsage | None = None
 
 
+@dataclass(frozen=True)
+class AngleBStageResult:
+    passed: bool
+    dropped: bool
+    verdict: str
+    score_total: int
+    min_score: int
+    receipt_path: str
+    summary: str
+    reviewer_model: str
+    vetoes: list[str]
+    blocking_issues: list[str]
+    subtraction_suggestions: list[str]
+    verify_errors: list[str]
+    payload: dict[str, Any]
+    usage: StageUsage | None = None
+
+
 TriageFn = Callable[[str, TaskBrief, Config, RunOptions, str], TriageStageResult]
 ReviewFn = Callable[[str, str, str, TaskBrief, Config, RunOptions, str, int], ReviewStageResult]
+AngleBFn = Callable[[str, str, str, TaskBrief, Config, RunOptions, str, int, str, str], AngleBStageResult]
 
 
 @dataclass(frozen=True)
 class StageRunners:
     triage_fn: TriageFn
     review_fn: ReviewFn
+    angle_b_fn: AngleBFn | None = None
 
 
 @dataclass(frozen=True)
@@ -576,6 +605,57 @@ def _load_verified_review_stage(
     )
 
 
+def _load_verified_angle_b_stage(
+    state: RunState,
+    options: RunOptions,
+    *,
+    live_head: str,
+    effective_tier: str,
+    last_attempt: AttemptRecord,
+) -> AngleBStageResult:
+    receipt_path = (state.review_angle_b_receipt_path or "").strip()
+    if not receipt_path or not os.path.isfile(receipt_path):
+        raise PipelineError(
+            f"Cannot resume verified checkpoint: Angle B receipt not found ({receipt_path or 'missing'})"
+        )
+    expected_author = last_attempt.coder_model_used or options.coder_model
+    vres = verify_angle_b_receipt(
+        receipt_path,
+        live_head=live_head,
+        author_model=expected_author,
+        effective_tier=effective_tier,
+        allow_same_model=options.allow_same_model,
+        expected_base_refs=(state.base_ref, state.base_sha),
+    )
+    if not vres.passed:
+        err_summary = "; ".join(vres.errors[:5])
+        raise PipelineError(
+            f"Cannot resume verified checkpoint: Angle B receipt verification failed ({err_summary})"
+        )
+    try:
+        with open(receipt_path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise PipelineError(
+            f"Cannot resume verified checkpoint: failed to read Angle B receipt {receipt_path}: {exc}"
+        ) from exc
+    return AngleBStageResult(
+        passed=True,
+        dropped=False,
+        verdict=vres.verdict or "APPROVE",
+        score_total=vres.score_total if vres.score_total is not None else vres.min_score,
+        min_score=vres.min_score,
+        receipt_path=receipt_path,
+        summary=vres.summary,
+        reviewer_model=vres.reviewer_model or "unspecified",
+        vetoes=list(vres.vetoes),
+        blocking_issues=list(vres.blocking_issues),
+        subtraction_suggestions=list(vres.subtraction_suggestions),
+        verify_errors=[],
+        payload=raw if isinstance(raw, dict) else {},
+    )
+
+
 def render_pr_draft(
     state: RunState,
     *,
@@ -585,6 +665,9 @@ def render_pr_draft(
     review_result: ReviewStageResult,
     options: RunOptions,
     last_attempt: AttemptRecord,
+    angle_b_result: AngleBStageResult | None = None,
+    effective_lane: str = "fast",
+    effective_tier: str = "L1",
 ) -> str:
     """Deterministically synthesize a ready-to-review PR draft Markdown document (zero LLM calls)."""
     issue_line = f"Fixes {state.brief.issue_url}\n\n" if state.brief.issue_url else ""
@@ -593,6 +676,17 @@ def render_pr_draft(
         regression_line = f"- **Regression test command:** `{effective_test_cmd}` -> exit code `{last_attempt.test_exit_code}`\n"
     else:
         regression_line = ""
+    if angle_b_result is not None:
+        review_lane_line = (
+            f"- **Review lane:** `dual ({effective_tier})` — **Angle B (strict maintainer):** "
+            f"`{angle_b_result.verdict}` (score `{angle_b_result.score_total}/100`, "
+            f"reviewer=`{angle_b_result.reviewer_model}`)\n"
+        )
+        angle_b_receipt_line = f"> - **Angle B receipt:** `{angle_b_result.receipt_path}`\n"
+    else:
+        review_lane_line = f"- **Review lane:** `{effective_lane}` ({effective_tier})\n"
+        angle_b_receipt_line = ""
+    author_model_disp = last_attempt.coder_model_used or options.coder_model or "unspecified"
     m = check_result.metrics
     red_tail = _relativize_worktree_paths(state.repro_red_output_tail or "(no output)", state.worktree_path)
     rendered = PR_DRAFT_TEMPLATE.format(
@@ -617,10 +711,12 @@ def render_pr_draft(
         test_net=m.test_net,
         doc_files=len(m.doc_files),
         review_verdict=review_result.verdict,
-        author_model=options.coder_model or "unspecified",
+        author_model=author_model_disp,
         reviewer_model=review_result.reviewer_model,
         caller_reachability=review_result.caller_reachability,
+        review_lane_line=review_lane_line,
         review_receipt_path=review_result.receipt_path,
+        angle_b_receipt_line=angle_b_receipt_line,
         branch_name=state.branch_name or "(detached)",
         worktree_path=state.worktree_path or "(none)",
     )
@@ -646,9 +742,16 @@ def _write_escalation_summary(state: RunState, state_dir: str, *, keep_worktree:
         "## Attempts",
     ]
     for att in state.attempts:
+        angle_b_part = (
+            f", angle_b={att.review_angle_b_verdict}({att.review_angle_b_score}/100)"
+            if att.review_angle_b_verdict
+            else ""
+        )
+        lane_part = f", lane={att.review_lane_used}" if att.review_lane_used else ""
         lines.append(
             f"- **Round {att.round_num}:** repro={att.repro_exit_code}, test={att.test_exit_code}, "
-            f"check={att.check_verdict or '-'}, review={att.review_verdict or '-'}, head={att.head_sha or '-'}"
+            f"check={att.check_verdict or '-'}, review={att.review_verdict or '-'}{angle_b_part}{lane_part}, "
+            f"head={att.head_sha or '-'}"
         )
         for reason in att.blocking_reasons:
             lines.append(f"  - {reason}")
@@ -776,6 +879,9 @@ def _finalize_completed_run(
     check_res: CheckResult,
     review_res: ReviewStageResult,
     last_attempt: AttemptRecord,
+    angle_b_res: AngleBStageResult | None = None,
+    effective_lane: str = "fast",
+    effective_tier: str = "L1",
 ) -> PipelineRunResult:
     draft_md = render_pr_draft(
         state,
@@ -785,6 +891,9 @@ def _finalize_completed_run(
         review_result=review_res,
         options=options,
         last_attempt=last_attempt,
+        angle_b_result=angle_b_res,
+        effective_lane=effective_lane,
+        effective_tier=effective_tier,
     )
     draft_path = atomic_write_text(os.path.join(state_dir, "pr-draft.md"), sanitize_utf8_text(draft_md))
     state.pr_draft_path = draft_path
@@ -795,12 +904,26 @@ def _finalize_completed_run(
     return PipelineRunResult(state=state, state_dir=state_dir, exit_code=0)
 
 
+def _drop_run(state: RunState, state_dir: str, options: RunOptions, reason: str) -> PipelineRunResult:
+    state.phase = "dropped"
+    state.stop_reason = reason
+    if state.worktree_path and options.cleanup_on_drop and os.path.isdir(state.worktree_path):
+        remove_worktree(state.repo_root, state.worktree_path, force=True)
+        state.worktree_path = None
+    save_state(state_dir, state)
+    return PipelineRunResult(state=state, state_dir=state_dir, exit_code=1)
+
+
 def run_pipeline(
     state: RunState,
     options: RunOptions,
     runners: StageRunners,
 ) -> PipelineRunResult:
     """Execute the deterministic Blueprint Bug-to-PR pipeline from `state.phase`."""
+    if options.review_lane not in VALID_REVIEW_LANES:
+        raise PipelineError(
+            f"Invalid --review-lane {options.review_lane!r}; expected one of {', '.join(VALID_REVIEW_LANES)}"
+        )
     het_err = check_heterogeneity(
         options.coder_model,
         options.reviewer_model,
@@ -808,6 +931,41 @@ def run_pipeline(
     )
     if het_err:
         raise PipelineError(het_err)
+    effective_angle_b_model = options.angle_b_model if options.angle_b_model is not None else options.reviewer_model
+    if effective_angle_b_model is not None:
+        ab_het = check_heterogeneity(
+            options.coder_model,
+            effective_angle_b_model,
+            allow_same_model=options.allow_same_model,
+            coder_label="--coder-model",
+            reviewer_label="--angle-b-model",
+        )
+        if ab_het:
+            raise PipelineError(ab_het)
+    if options.coder_retry_model is not None:
+        if is_placeholder_model(options.coder_retry_model):
+            raise PipelineError(
+                f"--coder-retry-model {options.coder_retry_model!r} is a placeholder; specify a real model id"
+            )
+        retry_het = check_heterogeneity(
+            options.coder_retry_model,
+            options.reviewer_model,
+            allow_same_model=options.allow_same_model,
+            coder_label="--coder-retry-model",
+            reviewer_label="--reviewer-model",
+        )
+        if retry_het:
+            raise PipelineError(retry_het)
+        if effective_angle_b_model is not None:
+            retry_ab_het = check_heterogeneity(
+                options.coder_retry_model,
+                effective_angle_b_model,
+                allow_same_model=options.allow_same_model,
+                coder_label="--coder-retry-model",
+                reviewer_label="--angle-b-model",
+            )
+            if retry_ab_het:
+                raise PipelineError(retry_ab_het)
 
     state_dir = options.state_dir
     cfg = load_config(
@@ -1258,6 +1416,24 @@ def run_pipeline(
                 live_head=live_head,
                 effective_issue_policy=effective_issue_policy,
             )
+            resolved_lane, resolved_tier, _ = resolve_review_lane(
+                options.review_lane,
+                prod_net=check_res.metrics.prod_net,
+                prod_added=check_res.metrics.prod_added,
+                prod_files=check_res.metrics.prod_files,
+                triage_tier=_resolve_run_tier(state),
+            )
+            requires_angle_b = state.review_lane_used == "dual" or resolved_lane == "dual"
+            angle_b_res: AngleBStageResult | None = None
+            if requires_angle_b:
+                angle_b_res = _load_verified_angle_b_stage(
+                    state,
+                    options,
+                    live_head=live_head,
+                    effective_tier=resolved_tier,
+                    last_attempt=last_attempt,
+                )
+            effective_lane_final = "dual" if requires_angle_b else (state.review_lane_used or resolved_lane)
             summary = state.coder_summary or _compose_overall_coder_summary(state.attempts, state.brief.title)
             return _finalize_completed_run(
                 state,
@@ -1268,17 +1444,23 @@ def run_pipeline(
                 check_res=check_res,
                 review_res=review_res,
                 last_attempt=last_attempt,
+                angle_b_res=angle_b_res,
+                effective_lane=effective_lane_final,
+                effective_tier=resolved_tier,
             )
 
         if not state.repro_command and not options.skip_repro:
             raise PipelineError("Cannot enter Fix loop without a locked repro_command")
 
         # Phase 4: Bounded Fix -> Guards -> Repro Green -> Test -> Post-Exec Guards -> Check -> Cross-Model Review Loop
-        coder_adapter, coder_argv = resolve_coding_agent(
+        primary_coder_adapter, primary_coder_argv = resolve_coding_agent(
             options.coder_agent,
             options.coder_cmd,
             options.coder_model,
             avoid_model=options.reviewer_model,
+        )
+        has_retry_coder = bool(
+            options.coder_retry_model or options.coder_retry_agent or options.coder_retry_cmd
         )
         start_round = len(state.attempts) + 1
         if start_round > options.max_rounds:
@@ -1288,6 +1470,24 @@ def run_pipeline(
             pre_fix_resume = "reproduced" if not state.attempts else "fixing"
             if b_reason := _budget_reason(state, options, before_stage=True):
                 return _escalate_budget(state, state_dir, b_reason, resume_phase=pre_fix_resume)
+
+            if round_num >= 2 and has_retry_coder:
+                round_coder_agent = options.coder_retry_agent or options.coder_agent
+                round_coder_cmd = (
+                    options.coder_retry_cmd
+                    if (options.coder_retry_cmd is not None or options.coder_retry_agent is not None)
+                    else options.coder_cmd
+                )
+                round_coder_model = options.coder_retry_model or options.coder_model
+                round_coder_adapter, round_coder_argv = resolve_coding_agent(
+                    round_coder_agent,
+                    round_coder_cmd,
+                    round_coder_model,
+                    avoid_model=options.reviewer_model,
+                )
+            else:
+                round_coder_model = options.coder_model
+                round_coder_adapter, round_coder_argv = primary_coder_adapter, primary_coder_argv
 
             state.phase = "fixing"
             save_state(state_dir, state)
@@ -1358,12 +1558,20 @@ def run_pipeline(
                 hydrated_context=hydrated_context,
             )
 
-            attempt = AttemptRecord(round_num=round_num)
+            attempt = AttemptRecord(round_num=round_num, coder_model_used=round_coder_model or round_coder_adapter)
             blocking: list[str] = []
             branch_violation: str | None = None
 
             try:
-                fix_res = run_coding_agent(coder_adapter, coder_argv, fix_prompt, worktree, options.timeout)
+                fix_env = {"NO_SLOP_PR_CODER_MODEL": round_coder_model} if round_coder_model else None
+                fix_res = run_coding_agent(
+                    round_coder_adapter,
+                    round_coder_argv,
+                    fix_prompt,
+                    worktree,
+                    options.timeout,
+                    env_overrides=fix_env,
+                )
             except AgentError as exc:
                 blocking.append(f"FIX_AGENT_ERROR: {exc}")
                 fix_res = None
@@ -1376,11 +1584,16 @@ def run_pipeline(
                         prompt_chars=len(fix_prompt),
                         stage="fix",
                         round_num=round_num,
-                        model=options.coder_model or coder_adapter,
+                        model=round_coder_model or round_coder_adapter,
                         duration_s=fix_res.duration_s,
                     )
                 )
-                _write_log(state_dir, f"fix-round-{round_num}.log", header=f"fix round {round_num} ({coder_adapter})", res=fix_res)
+                _write_log(
+                    state_dir,
+                    f"fix-round-{round_num}.log",
+                    header=f"fix round {round_num} ({round_coder_adapter}:{round_coder_model or 'default'})",
+                    res=fix_res,
+                )
                 if b_reason := _budget_reason(state, options, before_stage=False):
                     return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
                 if fix_res.timed_out:
@@ -1523,9 +1736,23 @@ def run_pipeline(
                     else:
                         blocking.append(f"COMMIT_OR_CHECK_ERROR: {msg}")
 
-            # 4f. Cross-Model Blind Review (`no-slop-pr review` + `verify`)
+            # 4f. Cross-Model Blind Review (`no-slop-pr review` + `verify` + optional Angle B strict maintainer gate)
             review_res: ReviewStageResult | None = None
-            if not blocking:
+            angle_b_res: AngleBStageResult | None = None
+            effective_lane = "fast"
+            effective_tier = "L1"
+            lane_reason = "auto L1: localized diff"
+            if not blocking and check_res is not None:
+                effective_lane, effective_tier, lane_reason = resolve_review_lane(
+                    options.review_lane,
+                    prod_net=check_res.metrics.prod_net,
+                    prod_added=check_res.metrics.prod_added,
+                    prod_files=check_res.metrics.prod_files,
+                    triage_tier=_resolve_run_tier(state),
+                )
+                attempt.review_lane_used = effective_lane
+                state.review_lane_used = effective_lane
+                state.review_angle_b_receipt_path = None
                 if b_reason := _budget_reason(state, options, before_stage=True):
                     return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
                 _, fix_to_review_json = save_handoff(
@@ -1551,6 +1778,7 @@ def run_pipeline(
                                 else []
                             ),
                             f"Objective check={attempt.check_verdict or 'PASS'}",
+                            f"Review lane={effective_lane} ({effective_tier}: {lane_reason})",
                         ],
                         invariants=[
                             "Locked repro files verified unchanged"
@@ -1562,6 +1790,7 @@ def run_pipeline(
                 )
                 review_options = replace(
                     options,
+                    coder_model=round_coder_model,
                     repro_files=tuple(sorted(state.repro_files)),
                     handoff_json=fix_to_review_json,
                 )
@@ -1576,6 +1805,11 @@ def run_pipeline(
                         state.usage_ledger.append(review_res.usage)
                     attempt.review_verdict = review_res.verdict
                     state.review_receipt_path = review_res.receipt_path
+                    if review_res.verdict == "DROP":
+                        drop_detail = review_res.summary or "Angle A reviewer returned DROP"
+                        attempt.blocking_reasons = [f"REVIEW_DROP: {drop_detail}"]
+                        state.attempts.append(attempt)
+                        return _drop_run(state, state_dir, options, f"REVIEW_DROP: {drop_detail}")
                     if not review_res.passed:
                         for item in review_res.findings:
                             blocking.append(f"REVIEW_FINDING [{item['file']}]: {item['reason']} -> {item['fix']}")
@@ -1584,13 +1818,69 @@ def run_pipeline(
                         if not blocking:
                             blocking.append(f"REVIEW_{review_res.verdict}: {review_res.summary or 'review did not pass'}")
 
+                # Angle B strict maintainer 100-point audit (runs on dual lane only after Angle A passed)
+                if not blocking and review_res is not None and effective_lane == "dual":
+                    if b_reason := _budget_reason(state, options, before_stage=True):
+                        return _escalate_budget(state, state_dir, b_reason, resume_phase="fixing")
+                    if runners.angle_b_fn is None:
+                        raise PipelineError("Dual review lane requires an Angle B runner, but none is configured")
+                    try:
+                        angle_b_res = runners.angle_b_fn(
+                            worktree,
+                            state.base_sha,
+                            "HEAD",
+                            state.brief,
+                            cfg,
+                            review_options,
+                            state_dir,
+                            round_num,
+                            effective_tier,
+                            lane_reason,
+                        )
+                    except (AgentError, GitError) as exc:
+                        blocking.append(f"ANGLE_B_ERROR: {exc}")
+                    else:
+                        if angle_b_res.usage is not None:
+                            state.usage_ledger.append(angle_b_res.usage)
+                        attempt.review_angle_b_verdict = angle_b_res.verdict
+                        attempt.review_angle_b_score = angle_b_res.score_total
+                        attempt.review_angle_b_receipt_path = angle_b_res.receipt_path
+                        state.review_angle_b_receipt_path = angle_b_res.receipt_path
+                        if angle_b_res.dropped:
+                            drop_detail = angle_b_res.summary or (
+                                "; ".join(angle_b_res.vetoes)
+                                if angle_b_res.vetoes
+                                else "Angle B strict maintainer rejected premise"
+                            )
+                            attempt.blocking_reasons = [f"ANGLE_B_DROP: {drop_detail}"]
+                            state.attempts.append(attempt)
+                            return _drop_run(state, state_dir, options, f"ANGLE_B_DROP: {drop_detail}")
+                        if not angle_b_res.passed:
+                            for veto in angle_b_res.vetoes:
+                                blocking.append(f"ANGLE_B_VETO: {veto}")
+                            for issue in angle_b_res.blocking_issues:
+                                blocking.append(f"ANGLE_B_BLOCKING: {issue}")
+                            for sug in angle_b_res.subtraction_suggestions:
+                                blocking.append(f"ANGLE_B_SUBTRACT: {sug}")
+                            for verr in angle_b_res.verify_errors:
+                                blocking.append(f"ANGLE_B_VERIFY_FAILED: {verr}")
+                            if not blocking:
+                                blocking.append(
+                                    f"ANGLE_B_{angle_b_res.verdict}: {angle_b_res.summary or 'Angle B review did not pass'}"
+                                )
+
             attempt.blocking_reasons = blocking
             state.attempts.append(attempt)
 
             if branch_violation:
                 return _fail_run(state, state_dir, branch_violation)
 
-            if not blocking and check_res is not None and review_res is not None:
+            if (
+                not blocking
+                and check_res is not None
+                and review_res is not None
+                and (effective_lane != "dual" or (angle_b_res is not None and angle_b_res.passed))
+            ):
                 overall_summary = _compose_overall_coder_summary(state.attempts, state.brief.title)
                 state.coder_summary = overall_summary
                 state.phase = "verified"
@@ -1607,6 +1897,9 @@ def run_pipeline(
                     check_res=check_res,
                     review_res=review_res,
                     last_attempt=attempt,
+                    angle_b_res=angle_b_res,
+                    effective_lane=effective_lane,
+                    effective_tier=effective_tier,
                 )
 
             state.last_completed_phase = "fixing"

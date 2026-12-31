@@ -118,6 +118,18 @@ class ReproVerifyConfig:
 
 
 @dataclass(frozen=True)
+class BoundaryRuleConfig:
+    """One validated `boundaries.<rule-id>` entry."""
+
+    rule_id: str
+    from_globs: tuple[str, ...]  # YAML key "from" is a Python keyword
+    deny: tuple[str, ...]
+    reason: str
+    exclude: tuple[str, ...] = ()
+    level: str | None = None  # None = unset; the default is resolved per file
+
+
+@dataclass(frozen=True)
 class Config:
     profile: str = "oss-pr"
     budget: BudgetConfig = field(default_factory=BudgetConfig)
@@ -127,6 +139,7 @@ class Config:
     source_path: str | None = None
     ai_policy: AiPolicyConfig = field(default_factory=AiPolicyConfig)
     repro_verify: ReproVerifyConfig = field(default_factory=ReproVerifyConfig)
+    boundaries: tuple[BoundaryRuleConfig, ...] = ()
 
 
 _SECTION_TYPES: dict[str, type] = {
@@ -170,7 +183,13 @@ _ENUM_KEYS: dict[str, tuple[str, ...]] = {
     "ai_policy.description": ("unspecified", "human_written"),
     "ai_policy.trailer": ("notice", "allow", "deny"),
 }
-_TOP_KEYS = frozenset({"profile", *_SECTION_TYPES})
+# Only these sections may use `section -> rule-id -> field` (3-level) mappings.
+_RULE_MAP_SECTIONS = frozenset({"boundaries"})
+_BOUNDARY_LIST_KEYS = frozenset({"from", "exclude", "deny"})
+_BOUNDARY_RULE_KEYS = ("from", "exclude", "deny", "reason", "level")
+_BOUNDARY_LEVELS = ("block", "warn")
+_RULE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_TOP_KEYS = frozenset({"profile", *_SECTION_TYPES, *_RULE_MAP_SECTIONS})
 
 
 def profile_defaults(profile: str) -> Config:
@@ -213,17 +232,36 @@ def _fmt_yaml_str(val: str) -> str:
     if (
         val.strip() != val
         or val.lower() in ("true", "false", "null", "~")
-        or any(ch in val for ch in ("#", ":", '"', "'", "[", "]", "{", "}", "\n", "\r", "\t"))
+        # Unquoted commas split inline lists, and unquoted numbers reload as int/float.
+        or any(ch in val for ch in ("#", ":", ",", '"', "'", "[", "]", "{", "}", "\n", "\r", "\t"))
         or val[0] in ("-", "?", "&", "*", "!", "|", ">", "%", "@", "`")
+        or re.fullmatch(r"[+-]?\d+(?:\.\d+)?", val)
     ):
         escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
         return f'"{escaped}"'
     return val
 
 
-def render_config_yaml(profile: str = "oss-pr") -> str:
-    """Render a starter `.no-slop-pr.yml` directly from profile defaults."""
-    cfg = profile_defaults(profile)
+def _render_boundaries(rules: tuple[BoundaryRuleConfig, ...]) -> list[str]:
+    def _inline(items: tuple[str, ...]) -> str:
+        return f"[{', '.join(_fmt_yaml_str(item) for item in items)}]"
+
+    lines = ["", "boundaries:"]
+    for rule in rules:
+        lines.append(f"  {rule.rule_id}:")
+        lines.append(f"    from: {_inline(rule.from_globs)}")
+        if rule.exclude:
+            lines.append(f"    exclude: {_inline(rule.exclude)}")
+        lines.append(f"    deny: {_inline(rule.deny)}")
+        lines.append(f"    reason: {_fmt_yaml_str(rule.reason)}")
+        if rule.level is not None:
+            lines.append(f"    level: {_fmt_yaml_str(rule.level)}")
+    return lines
+
+
+def render_config_yaml(profile: str | Config = "oss-pr") -> str:
+    """Render a `.no-slop-pr.yml` from a profile's defaults or from an existing `Config`."""
+    cfg = profile if isinstance(profile, Config) else profile_defaults(profile)
 
     def _fmt(v: Any) -> str:
         if v is None:
@@ -250,6 +288,8 @@ def render_config_yaml(profile: str = "oss-pr") -> str:
                 lines.extend(f"    - {_fmt_yaml_str(item)}" for item in val)
             else:
                 lines.append(f"  {f.name}: {_fmt(val)}")
+    if cfg.boundaries:
+        lines.extend(_render_boundaries(cfg.boundaries))
     return "\n".join(lines) + "\n"
 
 
@@ -337,7 +377,10 @@ def _parse_scalar(raw: str, line_no: int) -> Any:
     if low in ("null", "~"):
         return None
     if re.fullmatch(r"[+-]?\d+", val):
-        return int(val)
+        try:
+            return int(val)
+        except ValueError as exc:
+            raise ConfigError(f"Line {line_no}: integer value out of range") from exc
     if re.fullmatch(r"[+-]?\d+\.\d+", val):
         return float(val)
     return val
@@ -353,6 +396,72 @@ def _split_kv(content: str, line_no: int) -> tuple[str, str]:
     raise ConfigError(f"Line {line_no}: expected 'key: value' mapping")
 
 
+def _split_rule_id(content: str, line_no: int) -> tuple[str, str]:
+    """Like `_split_kv`, but for rule IDs, which may contain `.` or start with a digit."""
+    for i, ch, unquoted in _iter_unquoted(content):
+        if unquoted and ch == ":" and (i + 1 == len(content) or content[i + 1].isspace()):
+            rule_id = content[:i].strip()
+            if not _RULE_ID_RE.fullmatch(rule_id):
+                raise ConfigError(f"Line {line_no}: invalid rule ID {rule_id!r} in boundaries")
+            return rule_id, content[i + 1 :].strip()
+    raise ConfigError(f"Line {line_no}: expected '<rule-id>:' mapping in boundaries")
+
+
+def _parse_rule_map(rows: list[tuple[int, int, str]]) -> dict[str, dict[str, Any]]:
+    """Parse the `(line_no, indent, content)` rows nested under `boundaries:`."""
+    rules: dict[str, dict[str, Any]] = {}
+    rule: dict[str, Any] = {}
+    rule_id = ""
+    rule_indent: int | None = None
+    field_indent: int | None = None
+    item_indent: int | None = None
+    open_list: list[Any] | None = None
+
+    for line_no, indent, content in rows:
+        if rule_indent is None:
+            rule_indent = indent
+        if indent < rule_indent:
+            raise ConfigError(f"Line {line_no}: inconsistent indentation in boundaries")
+        if indent == rule_indent:
+            rule_id, value = _split_rule_id(content, line_no)
+            if value:
+                raise ConfigError(f"Line {line_no}: boundaries.{rule_id} must be a mapping")
+            if rule_id in rules:
+                raise ConfigError(f"Line {line_no}: duplicate rule boundaries.{rule_id}")
+            rule = rules[rule_id] = {}
+            field_indent = item_indent = open_list = None
+            continue
+
+        if content == "-" or content.startswith("- "):
+            if open_list is None or field_indent is None or indent < field_indent:
+                raise ConfigError(f"Line {line_no}: unexpected list item in boundaries.{rule_id}")
+            if item_indent is None:
+                item_indent = indent
+            if indent != item_indent:
+                raise ConfigError(f"Line {line_no}: inconsistent list indentation in boundaries.{rule_id}")
+            item_raw = content[1:].strip()
+            if not item_raw:
+                raise ConfigError(f"Line {line_no}: empty list item in boundaries.{rule_id}")
+            open_list.append(_parse_scalar(item_raw, line_no))
+            continue
+
+        if field_indent is None:
+            field_indent = indent
+        if indent != field_indent:
+            raise ConfigError(
+                f"Line {line_no}: inconsistent indentation or nesting too deep in boundaries.{rule_id}"
+            )
+        key, value = _split_kv(content, line_no)
+        if key in rule:
+            raise ConfigError(f"Line {line_no}: duplicate key {key!r} in boundaries.{rule_id}")
+        item_indent = open_list = None
+        if not value and key in _BOUNDARY_LIST_KEYS:
+            open_list = rule[key] = []
+        else:
+            rule[key] = _parse_scalar(value, line_no)
+    return rules
+
+
 def parse_minimal_yaml(text: str) -> dict[str, Any]:
     """Parse the documented `.no-slop-pr.yml` subset into a nested dict."""
     text = text.lstrip("\ufeff")
@@ -360,6 +469,7 @@ def parse_minimal_yaml(text: str) -> dict[str, Any]:
     section: str | None = None
     sec_indent: int | None = None
     list_target: tuple[str, str, int] | None = None
+    rule_rows: list[tuple[int, int, str]] = []
 
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         if "\t" in raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]:
@@ -370,6 +480,10 @@ def parse_minimal_yaml(text: str) -> dict[str, Any]:
 
         indent = len(cleaned) - len(cleaned.lstrip(" "))
         stripped = cleaned.lstrip(" ")
+
+        if section in _RULE_MAP_SECTIONS and indent > 0:
+            rule_rows.append((line_no, indent, stripped))
+            continue
 
         if stripped.startswith("- ") or stripped == "-":
             if list_target is None or indent < list_target[2]:
@@ -388,7 +502,13 @@ def parse_minimal_yaml(text: str) -> dict[str, Any]:
                 raise ConfigError(f"Line {line_no}: unknown top-level key {key!r}")
             if key in data:
                 raise ConfigError(f"Line {line_no}: duplicate key {key!r}")
-            if key in _SECTION_TYPES:
+            if key in _RULE_MAP_SECTIONS:
+                if val_raw not in ("", "null", "~"):
+                    raise ConfigError(f"Line {line_no}: section {key!r} must be a mapping block")
+                data[key] = {}
+                # An explicit null closes the section, so indented rows after it are rejected.
+                section = None if val_raw else key
+            elif key in _SECTION_TYPES:
                 if val_raw:
                     raise ConfigError(f"Line {line_no}: section {key!r} must be a mapping block")
                 data[key], section = {}, key
@@ -415,6 +535,9 @@ def parse_minimal_yaml(text: str) -> dict[str, Any]:
                 list_target = (section, key, indent)
             else:
                 data[section][key] = _parse_scalar(val_raw, line_no)
+
+    if rule_rows:
+        data["boundaries"] = _parse_rule_map(rule_rows)
     return data
 
 
@@ -450,6 +573,86 @@ def _coerce_field(name: str, type_str: str, val: Any) -> Any:
             raise ConfigError(f"Config key {name!r} must be a list of strings, got {val!r}")
         return tuple(val)
     raise ConfigError(f"Unsupported type {type_str!r} for {name!r}")
+
+
+def _is_single_line_text(val: str) -> bool:
+    """Return whether `val` is non-blank and has no line break the YAML reader would split on."""
+    return bool(val.strip()) and val.splitlines() == [val]
+
+
+def _has_empty_segment(entry: str) -> bool:
+    """Return whether a deny prefix has a blank segment (`a//b`, `/a`, `a.`, `a::`, ...)."""
+    separator = next((sep for sep in ("::", "/") if sep in entry), ".")
+    return any(not segment.strip() for segment in entry.split(separator))
+
+
+def _boundary_list(rule_id: str, key: str, body: dict[str, Any], *, required: bool) -> tuple[str, ...]:
+    name = f"boundaries.{rule_id}.{key}"
+    if key not in body:
+        if required:
+            raise ConfigError(f"Config key {name!r} is required")
+        return ()
+    val = body[key]
+    if not isinstance(val, list) or not all(isinstance(item, str) for item in val):
+        raise ConfigError(f"Config key {name!r} must be a list of strings, got {val!r}")
+    if required and not val:
+        raise ConfigError(f"Config key {name!r} must contain at least one entry")
+    if not all(_is_single_line_text(item) for item in val):
+        raise ConfigError(f"Config key {name!r} cannot contain blank or multi-line entries")
+    return tuple(val)
+
+
+def build_boundary_rules(raw: Any) -> tuple[BoundaryRuleConfig, ...]:
+    """Validate a parsed `boundaries` mapping and return its rules in file order."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ConfigError(f"Config section 'boundaries' must be a mapping of rule IDs, got {raw!r}")
+
+    rules: list[BoundaryRuleConfig] = []
+    for rule_id, body in raw.items():
+        if not isinstance(rule_id, str) or not _RULE_ID_RE.fullmatch(rule_id):
+            raise ConfigError(f"Invalid rule ID {rule_id!r} in boundaries")
+        if not isinstance(body, dict):
+            raise ConfigError(f"Config key 'boundaries.{rule_id}' must be a mapping, got {body!r}")
+        for key in body:
+            if key not in _BOUNDARY_RULE_KEYS:
+                raise ConfigError(
+                    f"Unknown key 'boundaries.{rule_id}.{key}' (valid keys: {', '.join(_BOUNDARY_RULE_KEYS)})"
+                )
+
+        from_globs = _boundary_list(rule_id, "from", body, required=True)
+        exclude = _boundary_list(rule_id, "exclude", body, required=False)
+        deny = _boundary_list(rule_id, "deny", body, required=True)
+        for entry in deny:
+            if "*" in entry:
+                raise ConfigError(
+                    f"Config key 'boundaries.{rule_id}.deny' takes segment prefixes, not globs; got {entry!r}"
+                )
+            if _has_empty_segment(entry):
+                raise ConfigError(f"Config key 'boundaries.{rule_id}.deny' has an empty segment in {entry!r}")
+
+        reason = body.get("reason")
+        if not isinstance(reason, str) or not _is_single_line_text(reason):
+            raise ConfigError(
+                f"Config key 'boundaries.{rule_id}.reason' must be a non-empty single-line string, got {reason!r}"
+            )
+        level = body.get("level")
+        if "level" in body and level not in _BOUNDARY_LEVELS:
+            raise ConfigError(
+                f"Config key 'boundaries.{rule_id}.level' must be one of {', '.join(_BOUNDARY_LEVELS)}, got {level!r}"
+            )
+        rules.append(
+            BoundaryRuleConfig(
+                rule_id=rule_id,
+                from_globs=from_globs,
+                deny=deny,
+                reason=reason,
+                exclude=exclude,
+                level=level,
+            )
+        )
+    return tuple(rules)
 
 
 def build_config(raw: dict[str, Any], profile_override: str | None = None, source_path: str | None = None) -> Config:
@@ -551,6 +754,7 @@ def build_config(raw: dict[str, Any], profile_override: str | None = None, sourc
         source_path=source_path,
         ai_policy=ai_policy,
         repro_verify=repro_verify,
+        boundaries=build_boundary_rules(raw.get("boundaries")),
     )
 
 

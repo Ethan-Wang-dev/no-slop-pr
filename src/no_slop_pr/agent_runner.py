@@ -490,25 +490,35 @@ def run_readonly_agent(
     return run_readonly_agent_captured(adapter, argv, prompt, repo_root, timeout, operation=operation).stdout
 
 
-def _extract_raw_json_candidates(raw: str) -> tuple[list[Any], str]:
-    fences = _FENCE_RE.findall(raw)
-    start, end = raw.find("{"), raw.rfind("}")
-    parsed: list[Any] = []
-    last_err = ""
-    for cand in [raw, *reversed(fences), *([raw[start:end + 1]] if 0 <= start < end else [])]:
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate object key")
+    return obj
+
+
+def _loads(text: str) -> Any:
+    try:
+        return json.loads(text, object_pairs_hook=_unique_object)
+    except RecursionError as exc:
+        raise ValueError("JSON nested too deeply") from exc
+
+
+def _parse_message(raw: str) -> list[Any]:
+    """Whole text, else the one outermost {...} span, else ```json fences (last first)."""
+    for cand in (raw, raw[raw.find("{"):raw.rfind("}") + 1]):
         try:
-            parsed.append(json.loads(cand))
-        except json.JSONDecodeError as exc:
-            last_err = str(exc)
-    if not parsed and "\n" in raw:
-        for line in reversed(raw.splitlines()):
-            s = line.strip()
-            if s.startswith("{") and s.endswith("}"):
-                try:
-                    parsed.append(json.loads(s))
-                except json.JSONDecodeError as exc:
-                    last_err = str(exc)
-    return parsed, last_err
+            return [_loads(cand)]
+        except ValueError:
+            pass
+    parts = _FENCE_RE.split(raw)  # [outside, fence, outside, fence, ..., outside]
+    for chunk in "\n".join(parts[::2]).split("{")[1:]:
+        name, closed, _ = chunk.partition("}")
+        if not closed or not name.isidentifier():  # only {placeholder} is prose
+            raise ValueError("malformed or ambiguous JSON outside ```json fences")
+    if len(parts) == 1:
+        raise ValueError("no JSON object found")
+    return [_loads(fence) for fence in reversed(parts[1::2])]  # any bad fence raises
 
 
 def _unwrap_envelope_texts(obj: Any) -> list[str]:
@@ -528,25 +538,39 @@ def _unwrap_envelope_texts(obj: Any) -> list[str]:
 
 
 def extract_json_objects(text: str) -> list[Any]:
-    """Extract parsed JSON candidates from whole stdout, ```json blocks (last first), JSONL, or CLI envelopes."""
+    """Parse one agent message from raw stdout, a CLI envelope, or a JSONL event stream."""
     raw = text.strip()
     if not raw:
         raise AgentError("Agent returned empty output; expected a JSON object")
-    parsed, last_err = _extract_raw_json_candidates(raw)
-    if not parsed:
-        raise AgentError(f"Agent output is not valid JSON ({last_err}); output starts with {raw[:120]!r}")
+    try:
+        # Not splitlines(): U+2028/U+2029/U+0085 are legal inside JSON strings.
+        events = [_loads(line) for line in raw.split("\n") if line.strip()]
+    except ValueError:
+        events = []
+    if len(events) > 1 and all(isinstance(e, dict) and isinstance(e.get("type"), str) for e in events):
+        if texts := [t for e in events for t in _unwrap_envelope_texts(e)]:
+            raw = texts[-1]  # final message only; never fall back to an earlier one
+    try:
+        parsed = _parse_message(raw)
+    except ValueError as exc:
+        raise AgentError(f"Agent output is not valid JSON ({exc}); output starts with {raw[:120]!r}") from exc
     expanded = list(parsed)
     for obj in parsed:
         for inner in _unwrap_envelope_texts(obj):
-            nested, _ = _extract_raw_json_candidates(inner)
-            expanded.extend(nested)
+            try:
+                expanded.extend(_parse_message(inner))
+            except ValueError:
+                pass  # envelope alone lacks the required fields, so select_json_object raises
     return expanded
 
 
 def select_json_object(text: str, required_fields: Sequence[str]) -> dict[str, Any]:
-    """Pick the first parsed JSON object containing all `required_fields` (or report missing fields)."""
+    """Pick the single parsed JSON object matching `required_fields`, failing closed on conflicts."""
     parsed = extract_json_objects(text)
-    data = next((d for d in parsed if isinstance(d, dict) and all(k in d for k in required_fields)), parsed[0])
+    hits = [d for d in parsed if isinstance(d, dict) and any(k in d for k in required_fields)]
+    if any(d != hits[0] for d in hits[1:]):
+        raise AgentError("Agent output contains conflicting JSON objects")
+    data = hits[0] if hits else parsed[0]
     if not isinstance(data, dict):
         raise AgentError(f"Agent JSON must be an object, got {type(data).__name__}")
     if missing := [k for k in required_fields if k not in data]:

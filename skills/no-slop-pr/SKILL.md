@@ -109,6 +109,11 @@ Read [references/bug-discovery-and-triage.md](references/bug-discovery-and-triag
 
 Read [references/author-antipatterns.md](references/author-antipatterns.md) and [references/minimal-fix-and-tests.md](references/minimal-fix-and-tests.md) before editing files.
 
+**Before you write code**
+1. **Search for an existing mechanism.** Look for helpers, state, caches and error paths that already do this. Note the file and symbol you will reuse, or what you searched and why nothing fits.
+2. **Justify the layer.** Name where the problem starts, where you will fix it, and why no shared location is better.
+3. **State the reproduced behavior.** Record the input, the observed result and the expected result. If you could not reproduce it, say so.
+
 1. Check `git log -n 5 -p` on any existing guard/filter/retry path before modifying it.
 2. Write a 3–5 bullet **Invariant Ledger** and check all **6 reverse edges** before coding.
 3. Fix at the **infection origin** — never patch downstream with parse-and-rewrite band-aids, speculative abstractions, or unasked refactors.

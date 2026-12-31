@@ -48,6 +48,12 @@ def format_result_human(command: str, res: CheckResult | VerifyResult) -> str:
         lines.append(budget_line)
     if res.repro_verify is not None and not any(f.code.startswith("REPRO_") for f in res.findings):
         lines.append(f"CHK-REPRO-REVERSE: {res.repro_verify['status']} ({res.repro_verify['reason']})")
+    if res.boundaries is not None:
+        b = res.boundaries
+        lines.append(
+            f"boundaries: rules={len(b['rules_evaluated'])}, files={b['files_scanned']}, "
+            f"violations={len(b['violations'])}, relaxations={len(b['relaxations'])}"
+        )
     if res.errors:
         lines.extend(["ERRORS:", *(_format_finding("-", f) for f in res.errors)])
     if res.warnings:
@@ -57,12 +63,47 @@ def format_result_human(command: str, res: CheckResult | VerifyResult) -> str:
     return "\n".join(lines)
 
 
+def _one_line(value: Any) -> str:
+    """Collapse whitespace so model-written text cannot forge extra output lines."""
+    return " ".join(str(value or "").split())
+
+
+def _format_semantic_review(semantic_review: dict[str, Any]) -> list[str]:
+    """Render the advisory semantic review; unverified claims are counted, never shown."""
+    lines = ["Semantic review (advisory, does not affect the verdict):"]
+    for item in semantic_review.get("verified") or []:
+        lines.append(f"- [{item['rule_id']}] {_one_line(item.get('claim'))}")
+        for side in ("head", "base"):
+            citations = [
+                f"{_one_line(ev.get('path'))}:{ev.get('line')}" for ev in item.get(f"{side}_evidence") or []
+            ]
+            if citations:
+                lines.append(f"  {side}: {', '.join(citations)}")
+        question = _one_line(item.get("question_to_author"))
+        if question:
+            lines.append(f"  question: {question}")
+
+    unverified = semantic_review.get("unverified") or []
+    if unverified:
+        lines.append(f"unverified: {len(unverified)} item(s) omitted (ungrounded citations)")
+
+    for item in semantic_review.get("insufficient_context") or []:
+        text = _one_line(item.get("question_to_author")) or _one_line(item.get("bucket_reason")) or "insufficient context"
+        lines.append(f"insufficient_context [{item['rule_id']}]: {text}")
+
+    clear = dict.fromkeys(str(item["rule_id"]) for item in semantic_review.get("clear") or [])
+    parse_errors = semantic_review.get("parse_errors") or []
+    lines.append(f"clear: {', '.join(clear) or 'none'} | parse_errors: {len(parse_errors)}")
+    return lines
+
+
 def format_review_human(
     review: dict[str, Any],
     adapter: str,
     receipt_path: str,
     notes: list[str],
     res: VerifyResult,
+    semantic_review: dict[str, Any] | None = None,
 ) -> str:
     lines = [
         f"no-slop-pr review: {review['verdict']} (adapter={adapter}, reviewer_model={review['reviewer_model']})",
@@ -74,7 +115,16 @@ def format_review_human(
         *(f"  - {f['file']}: {f['reason']} -> {f['fix']}" for f in review["findings"]),
         f"receipt: {receipt_path}",
     ]
-    return "\n".join([*lines, format_result_human("verify", res), *(f"note: {n}" for n in notes), f"note: {TRUST_NOTE}"])
+    semantic_lines = _format_semantic_review(semantic_review) if semantic_review is not None else []
+    return "\n".join(
+        [
+            *lines,
+            format_result_human("verify", res),
+            *(f"note: {n}" for n in notes),
+            f"note: {TRUST_NOTE}",
+            *semantic_lines,
+        ]
+    )
 
 
 def format_triage_human(

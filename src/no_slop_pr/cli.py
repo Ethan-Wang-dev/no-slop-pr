@@ -88,7 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
     tp.add_argument("--config", default=None, help="Explicit path to .no-slop-pr.yml")
     tp.add_argument("--no-config", action="store_true", help="Ignore base-branch .no-slop-pr.yml")
 
-    cp = sub.add_parser("check", help="Run objective diff, commit, and draft checks")
+    cp = sub.add_parser("check", help="Run objective diff, commit, draft, and optional boundaries: import checks")
     _add_common_flags(cp)
     cp.add_argument("--head", default=None, help="Head git ref to inspect (default: HEAD)")
     cp.add_argument("--tier", choices=VALID_TIERS, default=None, help="Budget tier for oss-pr (L1: <=35 net prod lines, default; L2: <=70 net prod lines)")

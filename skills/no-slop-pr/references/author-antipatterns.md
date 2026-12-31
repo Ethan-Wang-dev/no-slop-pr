@@ -53,3 +53,11 @@ Only promote a review lesson into a durable author rule if it passes ALL THREE c
 10. **Prove fix direction on asymmetries & enforce a hard diff-bloat circuit breaker before review**
     - *Why authors fail*: (a) resolving an A-vs-B code asymmetry in the stricter direction by reflex even when product loss favors the looser direction (for example, dropping an incoming event on a stopped worker loses the event permanently, whereas routing it through the start gate preserves delivery); (b) letting a planned 15-line fix quietly balloon into a 70-line parser rewrite or a 200-line test matrix covering low-probability permutations.
     - *Rule*: (a) on every asymmetry bug, write one sentence comparing "tighten B" vs. "relax A" by user loss; if unsettled in docs or git history, file an Issue first instead of guessing. (b) Lock a pre-coding diff budget (default `<= 35` net prod lines, `<= 80–90` net test lines). If implementation exceeds 2x the planned prod budget or `> 120` net test lines, STOP and trim down to a minimal truth-state patch before running review.
+
+---
+
+## Core Mechanism, Layer & Root-Cause Anti-Patterns
+
+- **Parallel mechanism:** adding a second way to do something the codebase already does, without retiring the first.
+- **Fix at the symptom's address:** patching the caller that reported the failure while other callers still reach the same fault.
+- **Silenced failure:** catching, defaulting or skipping so the error disappears while its cause remains.

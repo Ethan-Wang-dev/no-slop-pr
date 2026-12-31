@@ -492,6 +492,7 @@ class EvidenceCase:
     required_text: str | None = None
     forbidden_pattern: str | None = None
     repro_status: str | None = None
+    boundaries_absent: bool = False
     suite: str = "evidence"
 
 
@@ -592,6 +593,92 @@ def _build_min_fix(repo: EvalRepo) -> tuple[str, ...]:
     return ("--verify-repro", "--kind", "fix")
 
 
+_BOUNDARY_RULE_YAML = (
+    "boundaries:\n"
+    "  prod-no-testlib:\n"
+    '    from: ["src/**"]\n'
+    '    exclude: ["**/*_test.go"]\n'
+    '    deny: ["github.com/stretchr/testify", "pkg.internal"]\n'
+    '    reason: "Test or internal packages must not leak into production code"\n'
+    "    level: block\n"
+)
+
+
+def _build_boundary_block(repo: EvalRepo) -> tuple[str, ...]:
+    repo.write(".no-slop-pr.yml", _BOUNDARY_RULE_YAML)
+    repo.write("src/service.py", "def handle():\n    return 1\n")
+    repo.commit("Add service and boundary rule")
+    repo.branch("feature")
+    repo.write("src/service.py", "import pkg.internal.secret\n\ndef handle():\n    return 2\n")
+    repo.commit("Add denied internal import")
+    return ()
+
+
+def _build_boundary_unconfigured_noop(repo: EvalRepo) -> tuple[str, ...]:
+    repo.write("src/service.py", "def handle():\n    return 1\n")
+    repo.commit("Add service without boundary config")
+    repo.branch("feature")
+    repo.write("src/service.py", "import pkg.internal.secret\n\ndef handle():\n    return 2\n")
+    repo.commit("Add import in repo without boundaries config")
+    return ()
+
+
+def _build_boundary_tighten_no_fp(repo: EvalRepo) -> tuple[str, ...]:
+    repo.write(
+        ".no-slop-pr.yml",
+        (
+            "boundaries:\n"
+            "  prod-no-internal:\n"
+            '    from: ["src/api/**"]\n'
+            '    exclude: ["src/api/legacy/**"]\n'
+            '    deny: ["pkg/internal/sub"]\n'
+            '    reason: "Keep internal subpackages out of API"\n'
+            "    level: warn\n"
+        ),
+    )
+    repo.write("src/api/view.go", "package api\n")
+    repo.commit("Add initial boundary rule")
+    repo.branch("feature")
+    tighter = (
+        "boundaries:\n"
+        "  prod-no-internal:\n"
+        '    from: ["src/**"]\n'
+        '    deny: ["pkg/internal", "github.com/stretchr/testify"]\n'
+        '    reason: "Keep internal and test libraries out of production code"\n'
+        "    level: block\n"
+        "  extra-guard:\n"
+        '    from: ["src/**"]\n'
+        '    deny: ["debug.only"]\n'
+        '    reason: "No debug packages in production"\n'
+    )
+    repo.write(".no-slop-pr.yml", tighter)
+    repo.write("src/api/view.go", "package api\n\nfunc Ok() int { return 1 }\n")
+    repo.commit("Tighten import boundary rules")
+    cfg_path = repo.write_ext("tight.yml", tighter)
+    return ("--config", cfg_path)
+
+
+def _build_boundary_relaxation_warn(repo: EvalRepo) -> tuple[str, ...]:
+    repo.write(".no-slop-pr.yml", _BOUNDARY_RULE_YAML)
+    repo.write("src/service.py", "def handle():\n    return 1\n")
+    repo.commit("Add base boundary rule")
+    repo.branch("feature")
+    relaxed = (
+        "boundaries:\n"
+        "  prod-no-testlib:\n"
+        '    from: ["src/**"]\n'
+        '    exclude: ["**/*_test.go"]\n'
+        '    deny: ["pkg.internal"]\n'
+        '    reason: "Test or internal packages must not leak into production code"\n'
+        "    level: warn\n"
+    )
+    repo.write(".no-slop-pr.yml", relaxed)
+    repo.write("src/service.py", "def handle():\n    return 2\n")
+    repo.commit("Relax boundary rule")
+    cfg_path = repo.write_ext("base.yml", _BOUNDARY_RULE_YAML)
+    return ("--config", cfg_path)
+
+
 EVIDENCE_CASES: tuple[EvidenceCase, ...] = (
     EvidenceCase(
         "D1-POS-001",
@@ -655,5 +742,34 @@ EVIDENCE_CASES: tuple[EvidenceCase, ...] = (
         _build_min_fix,
         required_notices=frozenset({"REPRO_SKIPPED"}),
         repro_status="SKIPPED",
+    ),
+    EvidenceCase(
+        "D1-NEG-003",
+        "d1_neg_003_boundary_blocks_new_import",
+        "Configured boundaries rule blocks newly added denied import",
+        _build_boundary_block,
+        expected_exit=1,
+        expected_errors=frozenset({"CHK-IMPORT-BOUNDARY"}),
+    ),
+    EvidenceCase(
+        "D1-NEG-003-OPT",
+        "d1_neg_003_boundary_unconfigured_noop",
+        "Without boundaries config, check emits zero boundary findings and omits JSON key",
+        _build_boundary_unconfigured_noop,
+        boundaries_absent=True,
+    ),
+    EvidenceCase(
+        "D1-POS-002",
+        "d1_pos_002_boundary_tighten_zero_fp",
+        "Tightening boundary rules never triggers relaxation warnings",
+        _build_boundary_tighten_no_fp,
+        expected_warnings=frozenset({"CONFIG_CHANGED_IN_DIFF"}),
+    ),
+    EvidenceCase(
+        "D1-RELAX-001",
+        "d1_relax_001_boundary_relaxation_warns",
+        "Weakening base boundary rules emits CHK-IMPORT-BOUNDARY-RELAXED warning",
+        _build_boundary_relaxation_warn,
+        expected_warnings=frozenset({"CONFIG_CHANGED_IN_DIFF", "CHK-IMPORT-BOUNDARY-RELAXED"}),
     ),
 )

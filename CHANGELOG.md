@@ -2,6 +2,77 @@
 
 Notable changes to `no-slop-pr`.
 
+## v0.5.1
+
+This release adds optional delta-only import boundary enforcement
+(`boundaries:` / `CHK-IMPORT-BOUNDARY`) in `check` and three strictly
+advisory semantic review dimensions (`REV-MECHANISM`, `REV-LAYER`,
+`REV-ROOT-CAUSE`) with deterministic citation grounding in `review`.
+
+### Upgrade notes
+
+- **Upgrade without config changes**: `check` is completely unchanged when
+  `boundaries:` is absent or empty (no `boundaries` JSON key and zero
+  `CHK-IMPORT-BOUNDARY*` findings). `review` adds the advisory
+  `semantic_review` top-level JSON key without ever changing `verdict`,
+  `passed`, or exit codes.
+- **Before committing `boundaries:`**: upgrade local hooks and CI runners to
+  `v0.5.1` first; `v0.5.0` exits `2` on the unknown `boundaries:` section.
+- **Strict JSON consumers**: allow the optional `boundaries` key in `check`
+  output (omitted when no boundary rules are configured) and the additive
+  `semantic_review` top-level key in `review` output.
+
+### Added
+
+- **3-level YAML `boundaries.<rule-id>` section (`config.py`)**:
+  - Narrowly enables 3-level parsing for `_RULE_MAP_SECTIONS = {"boundaries"}`
+    only; 3-level nesting under any other section (e.g. `budget.nested.deep`)
+    and 4-level nesting under `boundaries` remain rejected with exit `2`.
+  - Rule fields: `from` (required non-empty glob list), `exclude` (optional
+    glob list), `deny` (required non-empty segment-prefix list, `*` rejected),
+    `reason` (required non-blank single-line string), and `level` (optional
+    `block | warn`).
+  - `render_config_yaml` accepts either a profile name or a `Config` instance
+    and round-trips `boundaries:` cleanly.
+- **Delta-only import boundary check (`CHK-IMPORT-BOUNDARY`)**:
+  - Checks only newly added imports (`HEAD - base`) across Python (`ast` with
+    relative import resolution and syntax-error text fallback on both sides),
+    Go, JS/TS, and Rust with whole-segment prefix matching (`.`, `/`, `::`).
+  - Finding codes: `CHK-IMPORT-BOUNDARY` (`error` for `block` or unset Python
+    AST; `warning` for `warn` or unset non-Python/fallback),
+    `CHK-IMPORT-BOUNDARY-RELAXED` (`warning` when base rules are weakened or
+    HEAD config becomes unparsable; tightening never triggers),
+    `CHK-IMPORT-BOUNDARY-DEGRADED` (`warning` on Python AST fallback), and
+    `CHK-IMPORT-BOUNDARY-NATIVE` (`notice` when native gate configs such as
+    `.golangci.yml` with `depguard`, ESLint with `no-restricted-imports` /
+    `no-restricted-paths`, `DEPS.list`, `import-restrictions.yaml`,
+    `layersChecker.ts`, or `deps_test.go` change while `boundaries:` is active).
+  - Documented blind spots: no auto-inferred layers, dynamic `import()`, path
+    aliases, or transitive dependency graphs.
+- **Advisory semantic review dimensions (`REV-MECHANISM`, `REV-LAYER`,
+  `REV-ROOT-CAUSE`) in `review`**:
+  - Cache-stable `SEMANTIC_REVIEW_BLOCK` appended to the static prompt prefix
+    in `review` (while `build_prompt` with default arguments stays
+    byte-identical to `v0.5.0`).
+  - Bounded, redacted, JSON-per-line `BASE CONTEXT` pre-processing via
+    `git grep -n -I -w -F -e` (40 identifiers, 5 hits/identifier, 200 chars/hit,
+    12,000 total chars; skips binaries, lockfiles, and secret files).
+  - Deterministic post-processing citation grounding via `git show <sha>:<path>`
+    (±3 line tolerance, minimum 6 non-space chars, path traversal and secret-file
+    rejection), claim-class & required-evidence bucketing (`verified`,
+    `unverified`, `clear`, `insufficient_context`), structured `parse_errors`,
+    stable `fingerprint`, `citation_grounding_rate`, and `advisory_warnings`.
+  - **Strictly advisory-only**: `verdict`, `passed`, and exit codes are computed
+    before `semantic_review` runs and are never altered by semantic output;
+    unverified item claims are omitted from human output.
+- **Skill sync (`skills/no-slop-pr/`)**: added pre-coding guidance to check for
+  existing mechanisms, justify the abstraction layer, and state reproduced
+  behavior and user-visible assertions across `SKILL.md`,
+  `author-antipatterns.md`, `minimal-fix-and-tests.md`, and
+  `review-and-pr-rubric.md`.
+- **Eval & integration tests**: expanded `eval/` with `CHK-IMPORT-BOUNDARY`
+  regression cases and added end-to-end tests covering `VAL-101`..`VAL-130`.
+
 ## v0.5.0
 
 This release adds a declarative AI policy (`ai_policy:`), advisory default line
@@ -102,11 +173,13 @@ resume explicitly persisted `null` (via `--no-max-cost-usd` or `--max-tokens`).
 
 - `verify` does not accept `--budget-exempt` (`check`-only) or `--verify-repro`
   (`check` and `review` only).
-- `check --pr-body-file` scans the PR body file for secrets, local home paths,
-  `extra_blocked_patterns`, and (under `ai_policy.trailer: deny`) AI footers.
-  `review --pr-body` parses the PR body for disclosure verification without
-  newly blocking on PR-body AI footers under legacy
-  `checks.block_ai_trailers: true`.
+- `check --pr-body-file` and `--draft` scan supplied files for secrets, local
+  home paths, `extra_blocked_patterns`, and (under `ai_policy.trailer: deny`
+  or legacy `checks.block_ai_trailers: true`) AI footers
+  (`FORBIDDEN_AI_TRAILER`). `review --pr-body` parses the PR body for
+  disclosure verification and does not run `FORBIDDEN_AI_TRAILER` footer
+  scanning on the PR body (only `check --pr-body-file` and `--draft` scan
+  PR-body/draft footers).
 - Signal exit codes when `--verify-repro` is interrupted: `130` (`SIGINT`),
   `143` (`SIGTERM`), and `129` (`SIGHUP`, unless already ignored such as under
   `nohup`).

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 import os
 import re
+from typing import Any
 
 from no_slop_pr.checks.ai_policy import (
     FORBIDDEN_TRAILER_MESSAGE,
@@ -14,14 +15,27 @@ from no_slop_pr.checks.ai_policy import (
 )
 from no_slop_pr.checks.diff import classify_file, is_generated, is_ignored, parse_unified_diff, renamed_out_of_tests
 from no_slop_pr.checks.hygiene import check_flaky_sleeps, check_weakened_tests
-from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, AiPolicyConfig, Config, ConfigError, budget_blocks
+from no_slop_pr.checks.import_boundary import BoundaryRule, evaluate_import_boundaries
+from no_slop_pr.config import (
+    DEFAULT_CONFIG_FILENAME,
+    AiPolicyConfig,
+    BoundaryRuleConfig,
+    Config,
+    ConfigError,
+    budget_blocks,
+    build_boundary_rules,
+    parse_minimal_yaml,
+)
 from no_slop_pr.git_ops import (
+    GitError,
     detect_base_ref,
     get_commit_messages,
     get_deleted_paths,
     get_dirty_tracked_files,
+    get_merge_base,
     get_numstat,
     get_unified_diff,
+    read_file_at_ref,
     resolve_head_ref,
 )
 from no_slop_pr.models import BudgetReport, CheckResult, DiffMetrics, Finding, LineStat, err, notice, warn
@@ -206,6 +220,32 @@ def _check_budgets(
     )
 
 
+def _to_boundary_rules(configs: Iterable[BoundaryRuleConfig]) -> tuple[BoundaryRule, ...]:
+    """Convert config-layer rules into the type the config-agnostic check accepts."""
+    return tuple(
+        BoundaryRule(
+            rule_id=c.rule_id,
+            from_globs=c.from_globs,
+            deny=c.deny,
+            reason=c.reason,
+            exclude=c.exclude,
+            level=c.level,
+        )
+        for c in configs
+    )
+
+
+def _tree_boundary_rules(repo_root: str, rev: str) -> tuple[tuple[BoundaryRule, ...] | None, bool]:
+    """Read the rules committed at `rev` for comparison only, as `(rules, unparsable)`."""
+    text = read_file_at_ref(repo_root, rev, DEFAULT_CONFIG_FILENAME)
+    if text is None:
+        return (), False
+    try:
+        return _to_boundary_rules(build_boundary_rules(parse_minimal_yaml(text).get("boundaries"))), False
+    except ConfigError:
+        return None, True
+
+
 def run_check(
     repo_root: str,
     config: Config,
@@ -326,6 +366,29 @@ def run_check(
     )
     findings.extend(ai_res.findings)
 
+    # Runs last so the order of all other findings is unaffected by `boundaries`.
+    boundaries: dict[str, Any] | None = None
+    if config.boundaries:
+        # Enforced rules come from base tip, while file contents and base-tree rules match `base...head`.
+        try:
+            boundary_base = get_merge_base(repo_root, resolved_base, head_sha)
+        except GitError:
+            boundary_base = resolved_base
+        base_tree_rules, _ = _tree_boundary_rules(repo_root, boundary_base)
+        head_tree_rules, head_unparsable = _tree_boundary_rules(repo_root, head_sha)
+        report = evaluate_import_boundaries(
+            repo_root,
+            boundary_base,
+            head_sha,
+            _to_boundary_rules(config.boundaries),
+            numstats,
+            base_rules=base_tree_rules,
+            head_rules=head_tree_rules,
+            head_config_unparsable=head_unparsable,
+        )
+        findings.extend(report.findings)
+        boundaries = report.to_dict()
+
     return CheckResult(
         config.profile,
         branch,
@@ -336,4 +399,5 @@ def run_check(
         checked_drafts,
         budget=budget_report.to_dict(),
         ai_policy=ai_res.summary,
+        boundaries=boundaries,
     )

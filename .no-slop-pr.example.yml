@@ -1,8 +1,8 @@
-# Example configuration for no-slop-pr (v0.5.0 schema)
+# Example configuration for no-slop-pr (v0.5.1 schema)
 # Loaded from `<base>:.no-slop-pr.yml` so PR diffs cannot weaken their own rules.
-# Upgrade local hooks and CI runners to v0.5.0 BEFORE committing `ai_policy:`,
-# `repro_verify:`, or `budget.enforce` (v0.4.1 exits 2 on unknown keys/sections).
-# Supported YAML subset: flat keys, 2-level sections, inline/block lists, scalars, `#` comments.
+# Upgrade local hooks and CI runners to v0.5.1 BEFORE committing `boundaries:`
+# (or to v0.5.0+ before committing `ai_policy:`, `repro_verify:`, or `budget.enforce`; older versions exit 2 on unknown keys/sections).
+# Supported YAML subset: flat keys, 2-level sections (plus 3-level `boundaries.<rule-id>`), inline/block lists, scalars, `#` comments.
 profile: oss-pr # oss-pr | internal-dev
 
 budget:
@@ -81,3 +81,14 @@ repro_verify:
   junit_path: ""
   timeout_sec: 600 # per-command timeout in seconds (> 0)
   reruns: 1 # additional runs per side (>= 0; 1 = 2 total runs per side)
+
+# Optional delta-only import boundary rules (v0.5.1; disabled unless configured)
+# Enforces only newly added imports between base and HEAD; historical imports are never flagged.
+# Default level when omitted: `block` for Python (AST-parsed), `warn` for Go, JS/TS, Rust, and AST-fallback files.
+# boundaries:
+#   prod-no-testlib:
+#     from: ["src/**"]
+#     exclude: ["**/*_test.go"]
+#     deny: ["github.com/stretchr/testify"]
+#     reason: "Test library must not leak into production code"
+#     level: block # optional: block | warn

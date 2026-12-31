@@ -51,6 +51,16 @@ Adopt the lens of a busy core maintainer reviewing dozens of external PRs a day 
 4. **Template completeness & Cold-Path check**: check `.github/pull_request_template.md` sections and ask *"Curious, how did you notice it?"*.
 - **Output**: Merge Confidence (`1–10`), verdict (`DROP`, `REQUEST CHANGES`, or `APPROVE`), concrete edits, and the 2 sharpest follow-up questions a real maintainer would ask.
 
+### Semantic Review Dimensions (Advisory)
+
+| Rule | Author should be able to answer |
+| --- | --- |
+| `REV-MECHANISM` | What existing code did you consider, and does this replace it or sit beside it? |
+| `REV-LAYER` | Why is this the right file, and who else benefits from fixing it here? |
+| `REV-ROOT-CAUSE` | What failed, why did it fail, and which assertion proves it is fixed? |
+
+These results are advisory. Claims without a verifiable citation are not reported as findings.
+
 ---
 
 ## 4. PR Standards, 4 Hard Vetoes & 100-Point Quality Rubric

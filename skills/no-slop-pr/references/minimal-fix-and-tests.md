@@ -58,6 +58,9 @@ Write focused tests in the **single owning test file** for the module you change
 
 - **Repro-first Fail-to-Pass discipline**:
   - Write or isolate the minimal failing reproduction **before** implementing the fix.
+  - A regression test should fail on the old code for the reported reason. Run it without the fix to check.
+  - Assert the behavior a user would notice, not that a new branch or option was executed.
+  - If a test is impractical, explain why and describe the manual check. Do not add a test that cannot fail.
   - Prove **Red** (non-zero exit / exact bug failure) on the unmodified base commit, then **Green** (exit `0`) after your minimal fix.
   - Verify mutation soundness: reverting any newly added production branch or guard must break at least one test assertion.
   - Under `no-slop-pr run`, the harness automates this phase by proving Red first and SHA-256 locking the reproduction file(s) (`--repro-cmd` / `--repro-file`) so Fix rounds cannot weaken the repro test unless `--allow-repro-edit` is explicitly passed.

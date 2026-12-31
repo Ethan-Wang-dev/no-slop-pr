@@ -261,5 +261,6 @@ def verify_receipt(
         res.check_result = chk
         res.ai_policy = chk.ai_policy
         res.budget = chk.budget
+        res.boundaries = chk.boundaries
         findings.extend(chk.findings)
     return res

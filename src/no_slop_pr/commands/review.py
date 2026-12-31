@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import replace
 import datetime
@@ -35,7 +36,9 @@ from no_slop_pr.git_ops import (
     get_dirty_tracked_files,
     get_numstat,
     get_repo_root,
+    get_unified_diff,
     is_inside_repo,
+    resolve_commit_sha,
     resolve_head_ref,
     run_git,
     worktree_snapshot,
@@ -44,7 +47,8 @@ from no_slop_pr.models import AgentError
 from no_slop_pr.pipeline.guards import ANGLE_B_MIN_SCORE_L1, ANGLE_B_MIN_SCORE_L2, VALID_ANGLE_B_VERDICTS
 from no_slop_pr.pipeline.handoff import compose_cache_stable_prompt
 from no_slop_pr.pipeline.repro_verify import ReproTerminated, ReproVerifyResult, run_repro_verify
-from no_slop_pr.prompts import ANGLE_B_MAINTAINER_PROMPT, GEMINI_INSTRUCTION, REVIEW_PROMPT
+from no_slop_pr.pipeline.review_context import SEMANTIC_RULE_IDS, build_base_context, build_semantic_review
+from no_slop_pr.prompts import ANGLE_B_MAINTAINER_PROMPT, GEMINI_INSTRUCTION, REVIEW_PROMPT, SEMANTIC_REVIEW_BLOCK
 from no_slop_pr.verify import REACHABILITY_VALUES, is_placeholder_model, verify_receipt
 
 AUTHOR_MODEL_ERROR = (
@@ -135,7 +139,10 @@ def build_prompt(
     pr_body: str | None = None,
     issue_url: str | None = None,
     handoff_json: str | None = None,
+    semantic: bool = False,
+    base_context: str = "",
 ) -> str:
+    """Build the cache-stable review prompt; `semantic` extends the static prefix, `base_context` the dynamic tail."""
     files, diff = _diff_section(repo_root, base_ref, head_sha)
     if not files:
         raise ReviewError(f"No changes between {base_ref} and {head_label}; nothing to review")
@@ -145,15 +152,18 @@ def build_prompt(
         if handoff_json and handoff_json.strip()
         else ""
     )
+    base_context_block = f"\n\n{base_context.strip()}" if base_context.strip() else ""
     dynamic_tail = (
         f"=== BEGIN CHANGE ===\nbase_ref: {base_ref}\nhead_ref: {head_label} ({head_sha})\n"
         f"linked_issue: {issue_url or '(none provided)'}\nchanged_files:\n" + "\n".join(files)
         + "\n\ncommit_messages (full):\n" + ("\n".join(commits) or "(none)")
         + "\n\n--- PR description ---\n" + ((pr_body or "").strip() or "(none provided)")
         + handoff_block
+        + base_context_block
         + f"\n\n--- unified diff ({base_ref}...{head_sha}) ---\n{diff}\n=== END CHANGE ===\n"
     )
-    return compose_cache_stable_prompt(REVIEW_PROMPT, dynamic_tail)
+    static_prefix = REVIEW_PROMPT + "\n" + SEMANTIC_REVIEW_BLOCK if semantic else REVIEW_PROMPT
+    return compose_cache_stable_prompt(static_prefix, dynamic_tail)
 
 
 def build_angle_b_prompt(
@@ -265,8 +275,37 @@ def build_angle_b_receipt(
     }
 
 
-def parse_agent_output(text: str) -> dict[str, Any]:
-    """Try whole stdout, ```json blocks (last first), then first '{' .. last '}'; prefer a complete verdict object."""
+_REV_RULE_RE = re.compile(r"^\W*REV[-_ ](MECHANISM|LAYER|ROOT[-_ ]CAUSE)\b", re.IGNORECASE)
+_PATH_TAIL_RE = re.compile(r"[-./\\]\w")
+_REV_ID_KEYS = ("rule_id", "id", "rule", "code", "file", "reason", "claim")
+
+
+def _canonical_rev_rule(value: Any, *, is_path: bool = False) -> str | None:
+    match = _REV_RULE_RE.match(value) if isinstance(value, str) else None
+    if match is None or (is_path and _PATH_TAIL_RE.match(value, match.end())):
+        return None
+    rule_id = "REV-" + re.sub(r"[_ ]", "-", match.group(1)).upper()
+    return rule_id if rule_id in SEMANTIC_RULE_IDS else None
+
+
+def _misplaced_semantic_rule(item: Any) -> str | None:
+    """Return the canonical `REV-*` rule that identifies a legacy findings entry, if any."""
+    if isinstance(item, str):
+        return _canonical_rev_rule(item)
+    if not isinstance(item, dict):
+        return None
+    for key in _REV_ID_KEYS:
+        if (rule_id := _canonical_rev_rule(item.get(key), is_path=key == "file")) is not None:
+            return rule_id
+    return None
+
+
+def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bool, list[dict[str, Any]]]:
+    """Return `(legacy review, raw semantic_items, key present, misplaced errors)`.
+
+    Malformed JSON fails closed with `AgentError`. In valid JSON, `semantic_items` is carried
+    through unvalidated and `REV-*` entries in `findings` are dropped as misplaced.
+    """
     data = select_json_object(text, _REQUIRED_FIELDS)
     if not isinstance(data["verdict"], str) or data["verdict"] not in VERDICT_TO_RECEIPT:
         raise ReviewError(f"Agent verdict must be one of {', '.join(VERDICT_TO_RECEIPT)}, got {data['verdict']!r}")
@@ -278,12 +317,23 @@ def parse_agent_output(text: str) -> dict[str, Any]:
     validate_string_list_fields(data, _LIST_FIELDS)
     if not isinstance(data["findings"], list):
         raise ReviewError("Agent JSON field 'findings' must be a list")
+    findings: list[dict[str, str]] = []
+    misplaced_errors: list[dict[str, Any]] = []
     for idx, item in enumerate(data["findings"]):
+        if (rule_id := _misplaced_semantic_rule(item)) is not None:
+            misplaced_errors.append({"index": idx, "rule_id": rule_id, "error": "misplaced_item"})
+            continue
         if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("file", "reason", "fix")):
             raise ReviewError(f"Agent JSON findings[{idx}] must be an object with string file, reason, fix")
+        findings.append({k: item[k] for k in ("file", "reason", "fix")})
     clean = {k: data[k] for k in _REQUIRED_FIELDS}
-    clean["findings"] = [{k: f[k] for k in ("file", "reason", "fix")} for f in data["findings"]]
-    return clean
+    clean["findings"] = findings
+    return clean, data.get("semantic_items"), "semantic_items" in data, misplaced_errors
+
+
+def parse_agent_output(text: str) -> dict[str, Any]:
+    """Try whole stdout, ```json blocks (last first), then first '{' .. last '}'; prefer a complete verdict object."""
+    return parse_agent_output_with_semantic(text)[0]
 
 
 def build_receipt(
@@ -377,6 +427,58 @@ def _reject_in_repo_config(repo_root: str, config_path: str) -> None:
         )
 
 
+def _collect_base_context(repo_root: str, base_ref: str, head_sha: str, problem_statement: str) -> tuple[str, dict[str, Any]]:
+    """Collect advisory base context; any failure degrades to an empty block instead of blocking the review."""
+    try:
+        diff_text = get_unified_diff(repo_root, base_ref, head_sha)
+        return build_base_context(repo_root, base_ref, diff_text, problem_statement=problem_statement)
+    except Exception:  # advisory only: must never affect the legacy review
+        return "", {
+            "contract_version": "rev-1",
+            "problem_statement": problem_statement,
+            "identifiers_searched": 0,
+            "hits_included": 0,
+            "chars_included": 0,
+            "truncated": False,
+            "redactions": 0,
+            "degraded": ["base_context_error"],
+        }
+
+
+def _collect_semantic_review(
+    repo_root: str,
+    base_ref: str,
+    head_sha: str,
+    raw_semantic: Any,
+    *,
+    has_semantic: bool,
+    context_stats: dict[str, Any],
+    misplaced_errors: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build the advisory result; any failure degrades to an empty result with every key present."""
+    try:
+        return build_semantic_review(
+            repo_root, base_ref, head_sha, raw_semantic,
+            has_key=has_semantic, context_stats=context_stats, misplaced_errors=misplaced_errors,
+        )
+    except Exception:  # advisory only: the verdict and exit code are already final
+        return {
+            "verified": [],
+            "unverified": [],
+            "clear": [],
+            "insufficient_context": [],
+            "parse_errors": [],
+            "context_stats": {
+                **context_stats,
+                "citations_total": 0,
+                "citations_grounded": 0,
+                "citation_grounding_rate": None,
+                "degraded": [*context_stats.get("degraded", []), "internal_error"],
+            },
+            "advisory_warnings": [],
+        }
+
+
 def _run_review(args: argparse.Namespace) -> int:
     if args.verify_repro and not args.allow_untrusted_exec:
         raise ReviewError(
@@ -397,11 +499,18 @@ def _run_review(args: argparse.Namespace) -> int:
     if args.verify_repro and args.config:
         _reject_in_repo_config(repo_root, args.config)
     base_ref = detect_base_ref(repo_root, args.base)
+    base_sha = resolve_commit_sha(repo_root, base_ref)  # pinned so branch moves mid-review cannot drift grounding
     head_sha, head_label = resolve_head_ref(repo_root, args.head)
     live_head = args.head.strip() == "HEAD"
     if live_head and (dirty := get_dirty_tracked_files(repo_root)):
         raise ReviewError(f"Commit or clean dirty tracked files before review: {', '.join(dirty[:4])}")
-    prompt = build_prompt(repo_root, base_ref, head_label, head_sha, pr_body=pr_body, issue_url=issue_url)
+    # Commit messages do not count: they describe the change, not the observed failure.
+    problem_statement = "present" if (pr_body and pr_body.strip()) else "absent"
+    base_context_text, base_context_stats = _collect_base_context(repo_root, base_sha, head_sha, problem_statement)
+    prompt = build_prompt(
+        repo_root, base_ref, head_label, head_sha, pr_body=pr_body, issue_url=issue_url,
+        semantic=True, base_context=base_context_text,
+    )
     if args.print_prompt:
         sys.stdout.write(prompt)
         return 0
@@ -440,7 +549,7 @@ def _run_review(args: argparse.Namespace) -> int:
                 f"Reverse verification modified or created files in the repository worktree: {', '.join(changed[:4])}"
             )
     output = run_readonly_agent(adapter, argv, prompt, repo_root, args.timeout, operation="review")
-    review = parse_agent_output(output)
+    review, raw_semantic, has_semantic, misplaced_errors = parse_agent_output_with_semantic(output)
     receipt_path = write_receipt(build_receipt(
         review, head_sha=head_sha, adapter=adapter, author_model=args.author_model, issue_url=issue_url, issue_author=args.issue_author,
     ), out_path)
@@ -455,6 +564,13 @@ def _run_review(args: argparse.Namespace) -> int:
         res.findings.extend(repro_res.to_findings(kind=args.kind))
         res.repro_verify = repro_res.to_dict()
     passed = review["verdict"] == "SHIP" and res.passed
+    exit_code = 0 if passed else 1
+
+    # Advisory from here on: the verdict, `passed`, and the exit code are already final.
+    semantic_review = _collect_semantic_review(
+        repo_root, base_sha, head_sha, raw_semantic,
+        has_semantic=has_semantic, context_stats=base_context_stats, misplaced_errors=misplaced_errors,
+    )
     if args.json:
         payload = {
             "review": {**review, "adapter": adapter},
@@ -465,8 +581,9 @@ def _run_review(args: argparse.Namespace) -> int:
             "passed": passed,
             "notes": notes,
             "trust_note": TRUST_NOTE,
+            "semantic_review": semantic_review,
         }
         print(json.dumps(payload, indent=2))
     else:
-        print(format_review_human(review, adapter, receipt_path, notes, res))
-    return 0 if passed else 1
+        print(format_review_human(review, adapter, receipt_path, notes, res, semantic_review=semantic_review))
+    return exit_code

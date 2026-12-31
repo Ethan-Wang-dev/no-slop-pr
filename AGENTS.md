@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents working on `no-slop-pr` `v0.5.0` (Python `>=3.10`, stdlib only).
+Instructions for coding agents working on `no-slop-pr` `v0.5.1` (Python `>=3.10`, stdlib only).
 
 ## Commands
 
@@ -13,7 +13,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 # Architecture tests (expected: 7/7 OK)
 PYTHONPATH=src python3 -m unittest tests.test_architecture -v
 
-# Replay eval (expected: 44/44 exact matches)
+# Replay eval (expected: 48/48 exact matches)
 PYTHONPATH=src python3 eval/run_replay.py
 
 # Check the current diff with the tool itself
@@ -27,11 +27,11 @@ uv build --wheel --offline --out-dir /tmp/no-slop-pr-dist
 # Without uv:
 pip wheel --no-build-isolation --no-deps -w /tmp/no-slop-pr-dist .
 
-pip install --no-deps --no-index /tmp/no-slop-pr-dist/no_slop_pr-0.5.0-py3-none-any.whl
+pip install --no-deps --no-index /tmp/no-slop-pr-dist/no_slop_pr-0.5.1-py3-none-any.whl
 ```
 
-The replay set has 13 synthetic static cases, 6 receipt policy cases, 9 clean controls, 8 documented misses, and 8 v0.5.0 evidence/repro cases.
-A 44/44 result means every case matches its recorded expectation. It is not a detection rate.
+The replay set has 13 synthetic static cases, 6 receipt policy cases, 9 clean controls, 8 documented misses, and 12 v0.5.x evidence/repro/boundary cases.
+A 48/48 result means every case matches its recorded expectation. It is not a detection rate.
 
 ## Before You Finish
 
@@ -47,7 +47,7 @@ Imports point down only: Layer 2 -> Layer 1 -> Layer 0.
 | Layer | Modules under `src/no_slop_pr/` |
 | --- | --- |
 | 2 | `cli.py`, `__main__.py`, `commands/{gate,init,review,run,triage}.py` |
-| 1 | `checks/{ai_policy,diff,hygiene,engine}.py`, `verify.py`, `agent_runner.py`, `formatting.py`, `intake/{brief,github,sanitize}.py`, `pipeline/{guards,handoff,hydrate,repro_verify,runner,state,usage}.py` |
+| 1 | `checks/{ai_policy,diff,hygiene,import_boundary,engine}.py`, `verify.py`, `agent_runner.py`, `formatting.py`, `intake/{brief,github,sanitize}.py`, `pipeline/{guards,handoff,hydrate,repro_verify,review_context,runner,state,usage}.py` |
 | 0 | `__init__.py`, `models.py`, `git_ops.py`, `config.py`, `prompts.py` |
 
 - No circular imports and no upward imports.
@@ -82,6 +82,7 @@ Do not copy their contents into Python fallback strings.
 - `oss-pr` line budgets: `L1` allows 35 net / 65 added prod lines, and `L2` allows 70 net / 110 added.
   A tier never weakens a stricter repository cap. Default line caps are advisory (`budget.enforce: warn`); explicit caps block per key unless `budget.enforce: warn` is explicit, or set `budget.enforce: block`.
 - Top-level sections added in `v0.5.0`: `ai_policy:` (default `trailer: notice`) and `repro_verify:` (opt-in via `--verify-repro`; `review` also requires `--allow-untrusted-exec`).
+- Top-level section added in `v0.5.1`: optional 3-level `boundaries.<rule-id>:` (delta-only `CHK-IMPORT-BOUNDARY`; disabled when absent/empty). Three advisory semantic review dimensions (`REV-MECHANISM`, `REV-LAYER`, `REV-ROOT-CAUSE`) run in `review` without ever altering `verdict`, `passed`, or exit codes.
 
 ## Where to Look
 

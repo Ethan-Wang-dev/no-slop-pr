@@ -46,6 +46,8 @@ def format_result_human(command: str, res: CheckResult | VerifyResult) -> str:
     budget_line = _format_budget(res.budget)
     if budget_line is not None:
         lines.append(budget_line)
+    if res.repro_verify is not None and not any(f.code.startswith("REPRO_") for f in res.findings):
+        lines.append(f"CHK-REPRO-REVERSE: {res.repro_verify['status']} ({res.repro_verify['reason']})")
     if res.errors:
         lines.extend(["ERRORS:", *(_format_finding("-", f) for f in res.errors)])
     if res.warnings:

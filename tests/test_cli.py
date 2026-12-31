@@ -83,7 +83,7 @@ class TestCLI(unittest.TestCase):
             self.assertFalse(os.path.exists(target_outside))
 
     def test_init_skill_and_agent_safe_install(self) -> None:
-        self.assertEqual(__version__, "0.4.1")
+        self.assertEqual(__version__, "0.5.0")
         loaded_pairs = load_bundled_skill_files()
         loaded = dict(loaded_pairs)
         self.assertEqual([rel for rel, _ in loaded_pairs], sorted(EXPECTED_SKILL_FILES))

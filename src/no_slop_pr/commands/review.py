@@ -28,6 +28,7 @@ from no_slop_pr.git_ops import (
     FileStat,
     GitError,
     detect_base_ref,
+    diff_worktree_snapshots,
     get_commit_messages,
     get_dirty_tracked_files,
     get_numstat,
@@ -35,10 +36,12 @@ from no_slop_pr.git_ops import (
     is_inside_repo,
     resolve_head_ref,
     run_git,
+    worktree_snapshot,
 )
 from no_slop_pr.models import AgentError
 from no_slop_pr.pipeline.guards import ANGLE_B_MIN_SCORE_L1, ANGLE_B_MIN_SCORE_L2, VALID_ANGLE_B_VERDICTS
 from no_slop_pr.pipeline.handoff import compose_cache_stable_prompt
+from no_slop_pr.pipeline.repro_verify import ReproTerminated, ReproVerifyResult, run_repro_verify
 from no_slop_pr.prompts import ANGLE_B_MAINTAINER_PROMPT, GEMINI_INSTRUCTION, REVIEW_PROMPT
 from no_slop_pr.verify import REACHABILITY_VALUES, is_placeholder_model, verify_receipt
 
@@ -336,12 +339,32 @@ def write_receipt(receipt: dict[str, Any], out_path: str | None) -> str:
 def run_review_command(args: argparse.Namespace) -> int:
     try:
         return _run_review(args)
+    except ReproTerminated:
+        print("Terminated (SIGTERM).", file=sys.stderr)
+        return 143
     except (ConfigError, GitError, AgentError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
 
+def _reject_in_repo_config(repo_root: str, config_path: str) -> None:
+    """Refuse a `--config` path inside the repository (including symlinks) under `--verify-repro`."""
+    abs_cfg = os.path.abspath(config_path)
+    parent_real = os.path.join(os.path.realpath(os.path.dirname(abs_cfg)), os.path.basename(abs_cfg))
+    candidates = (abs_cfg, os.path.realpath(config_path), parent_real)
+    if any(is_inside_repo(repo_root, path) for path in candidates):
+        raise ConfigError(
+            f"--config {config_path!r} resolves inside the repository under review; "
+            "with --verify-repro it must reside outside the checkout"
+        )
+
+
 def _run_review(args: argparse.Namespace) -> int:
+    if args.verify_repro and not args.allow_untrusted_exec:
+        raise ReviewError(
+            "--verify-repro executes PR branch code in worktrees sharing .git (not a sandbox); "
+            "pass --allow-untrusted-exec to acknowledge and proceed"
+        )
     if args.timeout <= 0:
         raise ReviewError("--timeout must be a positive number of seconds")
     if args.issue_url is not None:
@@ -353,6 +376,8 @@ def _run_review(args: argparse.Namespace) -> int:
     issue_url = args.issue_url
     pr_body = read_pr_body(args.pr_body) if args.pr_body is not None else None
     repo_root = get_repo_root(args.repo)
+    if args.verify_repro and args.config:
+        _reject_in_repo_config(repo_root, args.config)
     base_ref = detect_base_ref(repo_root, args.base)
     head_sha, head_label = resolve_head_ref(repo_root, args.head)
     live_head = args.head.strip() == "HEAD"
@@ -373,6 +398,29 @@ def _run_review(args: argparse.Namespace) -> int:
     notes = [WAIVER_NOTE] if waived else []
     adapter, argv = resolve_agent(args.agent, args.cmd, args.model, args.author_model, instruction=GEMINI_INSTRUCTION)
     out_path = _check_out_path(repo_root, args.out)
+    repro_res: ReproVerifyResult | None = None
+    if args.verify_repro:
+        before_repro = worktree_snapshot(repo_root)
+        repro_res = run_repro_verify(
+            repo_root,
+            base_ref,
+            head_sha,
+            cfg.repro_verify,
+            kind=args.kind,
+            workdir=args.repro_workdir,
+            overrides={
+                "setup_cmd": args.repro_setup_cmd,
+                "build_cmd": args.repro_build_cmd,
+                "test_cmd": args.repro_test_cmd,
+                "junit_path": args.repro_junit_path,
+            },
+            stderr_stream=sys.stderr,
+        )
+        after_repro = worktree_snapshot(repo_root)
+        if changed := diff_worktree_snapshots(before_repro, after_repro):
+            raise ReviewError(
+                f"Reverse verification modified or created files in the repository worktree: {', '.join(changed[:4])}"
+            )
     output = run_readonly_agent(adapter, argv, prompt, repo_root, args.timeout, operation="review")
     review = parse_agent_output(output)
     receipt_path = write_receipt(build_receipt(
@@ -385,9 +433,21 @@ def _run_review(args: argparse.Namespace) -> int:
         skip_check=args.skip_check, explicit_config=bool(args.config),
         ai_used=ai_used, pr_body_path=args.pr_body,
     )
+    if repro_res is not None:
+        res.findings.extend(repro_res.to_findings(kind=args.kind))
+        res.repro_verify = repro_res.to_dict()
     passed = review["verdict"] == "SHIP" and res.passed
     if args.json:
-        payload = {"review": {**review, "adapter": adapter}, "receipt_path": receipt_path, "verify": res.to_dict(), "ai_policy": res.ai_policy, "passed": passed, "notes": notes, "trust_note": TRUST_NOTE}
+        payload = {
+            "review": {**review, "adapter": adapter},
+            "receipt_path": receipt_path,
+            "verify": res.to_dict(),
+            "ai_policy": res.ai_policy,
+            "repro_verify": res.repro_verify,
+            "passed": passed,
+            "notes": notes,
+            "trust_note": TRUST_NOTE,
+        }
         print(json.dumps(payload, indent=2))
     else:
         print(format_review_human(review, adapter, receipt_path, notes, res))

@@ -1,5 +1,7 @@
-# Example configuration for no-slop-pr (v0.4.1 schema)
+# Example configuration for no-slop-pr (v0.5.0 schema)
 # Loaded from `<base>:.no-slop-pr.yml` so PR diffs cannot weaken their own rules.
+# Upgrade local hooks and CI runners to v0.5.0 BEFORE committing `ai_policy:`,
+# `repro_verify:`, or `budget.enforce` (v0.4.1 exits 2 on unknown keys/sections).
 # Supported YAML subset: flat keys, 2-level sections, inline/block lists, scalars, `#` comments.
 profile: oss-pr # oss-pr | internal-dev
 
@@ -12,13 +14,14 @@ budget:
   require_prod_files: true
   warn_prod_net_lines: null
   warn_prod_files: null
+  enforce: warn # warn (default advisory) | block (restore hard-blocking line caps)
 
 checks:
   block_weakened_tests: true
   block_flaky_sleep_in_tests: true
   block_secrets: true
   block_local_paths: true # set false in private single-machine repos while keeping block_secrets: true
-  block_ai_trailers: true
+  block_ai_trailers: true # legacy fallback when ai_policy.trailer is omitted
   extra_blocked_patterns: []
   ignore_paths: []
 
@@ -27,7 +30,7 @@ verify:
   max_receipt_age_hours: 6
   max_niche_preconditions_without_issue: 1
 
-# Optional settings for `no-slop-pr run` Blueprint Bug-to-PR closed-loop pipeline
+# Optional settings for `no-slop-pr run` Blueprint Bug-to-PR closed-loop pipeline (strictly 9 keys)
 run:
   issue_policy: require-endorsement # require-endorsement | always-strict | trust-issue (internal-dev default: trust-issue)
   max_rounds: 2 # bounded fix/review retry cap (1..5)
@@ -53,3 +56,28 @@ run:
   max_cost_usd: null # optional positive USD cost budget hard-stop across LLM stages
   review_lane: auto # auto (L1=fast, L2=dual) | fast | dual
   coder_retry_model: "" # optional coder model id for Round >= 2 retry escalation
+
+# Declarative repository AI policy (v0.5.0)
+ai_policy:
+  contribution: unspecified # unspecified | allowed | forbidden
+  disclosure: unspecified # unspecified | if_used | always
+  location: either # either | pr_body | commit_trailer
+  description: unspecified # unspecified | human_written
+  marker: "AI Assistance Disclosure" # heading, label, checkbox, or commit-trailer key
+  trailer: notice # notice (default warning) | allow | deny (conflicts with location: commit_trailer)
+
+# Opt-in reverse test reproduction verification (`--verify-repro`, v0.5.0)
+# Loaded strictly from the base ref. NOT A SANDBOX: executes PR branch code in worktrees sharing `.git`.
+repro_verify:
+  test_globs:
+    - "tests/**"
+    - "**/*_test.go"
+    - "**/*.test.ts"
+  support_globs:
+    - "tests/fixtures/**"
+  setup_cmd: ""
+  build_cmd: ""
+  test_cmd: ""
+  junit_path: ""
+  timeout_sec: 600 # per-command timeout in seconds (> 0)
+  reruns: 1 # additional runs per side (>= 0; 1 = 2 total runs per side)

@@ -12,6 +12,7 @@ from no_slop_pr.config import ConfigError, apply_tier_budget, load_config
 from no_slop_pr.formatting import format_result_human
 from no_slop_pr.git_ops import GitError, detect_base_ref, get_repo_root
 from no_slop_pr.models import CheckResult, VerifyResult
+from no_slop_pr.pipeline.repro_verify import ReproTerminated, run_repro_verify
 from no_slop_pr.verify import receipt_template, verify_receipt
 
 
@@ -57,6 +58,24 @@ def _run_gate(args: argparse.Namespace) -> int:
         if args.command == "check"
         else verify_receipt(repo_root, args.receipt, cfg, pr_author=args.author, skip_check=args.skip_check, **common)
     )
+    if args.command == "check" and args.verify_repro:
+        repro_res = run_repro_verify(
+            repo_root,
+            base_ref,
+            args.head or "HEAD",
+            cfg.repro_verify,
+            kind=args.kind,
+            workdir=args.repro_workdir,
+            overrides={
+                "setup_cmd": args.repro_setup_cmd,
+                "build_cmd": args.repro_build_cmd,
+                "test_cmd": args.repro_test_cmd,
+                "junit_path": args.repro_junit_path,
+            },
+            stderr_stream=sys.stderr,
+        )
+        res.findings.extend(repro_res.to_findings(kind=args.kind))
+        res.repro_verify = repro_res.to_dict()
     print(json.dumps(res.to_dict(), indent=2) if args.json else format_result_human(args.command, res))
     return 0 if res.passed else 1
 
@@ -64,6 +83,9 @@ def _run_gate(args: argparse.Namespace) -> int:
 def run_check_command(args: argparse.Namespace) -> int:
     try:
         return _run_gate(args)
+    except ReproTerminated:
+        print("Terminated (SIGTERM).", file=sys.stderr)
+        return 143
     except (ConfigError, GitError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2

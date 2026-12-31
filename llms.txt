@@ -1,6 +1,6 @@
 # no-slop-pr
 
-> End-to-end Code CLI + Agent Skill toolkit (v0.4.1) for Python 3.10+ with zero third-party dependencies, serving upstream contributors, repository maintainers self-auditing their own repos, and local everyday bug fixes. `run` executes a local Blueprint Bug-to-PR closed-loop pipeline (intake & sanitization -> triage -> isolated off-repo worktree -> repro-first SHA-256 Red lock -> minimal fix Green -> `check` -> cross-model `review` -> bounded retry -> local `pr-draft.md`, never auto-pushing); `triage` runs a pre-code 7-question kill-switch before branching or coding; the bundled 6-file Agent Skill (`skills/no-slop-pr/`) encodes discovery, shift-left author anti-patterns, external issue etiquette, minimal origin fixes, and dual-perspective PR review; `check` enforces the zero-token hard floor; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) and writes a HEAD-bound receipt; `verify` validates review receipts.
+> End-to-end Code CLI + Agent Skill toolkit (v0.5.0) for Python 3.10+ with zero third-party dependencies, serving upstream contributors, repository maintainers self-auditing their own repos, and local everyday bug fixes. `run` executes a local Blueprint Bug-to-PR closed-loop pipeline (intake & sanitization -> triage -> isolated off-repo worktree -> repro-first SHA-256 Red lock -> minimal fix Green -> `check` -> cross-model `review` -> bounded retry -> local `pr-draft.md`, never auto-pushing); `triage` runs a pre-code 7-question kill-switch before branching or coding; the bundled 6-file Agent Skill (`skills/no-slop-pr/`) encodes discovery, shift-left author anti-patterns, external issue etiquette, minimal origin fixes, and dual-perspective PR review; `check` enforces the zero-token hard floor with declarative `ai_policy:`, advisory default line budgets, and opt-in `--verify-repro` reverse reproduction; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) and writes a HEAD-bound receipt; `verify` validates review receipts.
 
 ## Agent Execution Protocol
 
@@ -33,7 +33,7 @@ Follow this 4-stage protocol when driving edits directly inside your coding agen
    - Read `skills/no-slop-pr/references/author-antipatterns.md` and `minimal-fix-and-tests.md` first.
    - Fix at the infection origin (no downstream parse-and-rewrite band-aids, no unasked refactors or class-shape abstractions, no breaking working user symlinks/configs).
    - Write a 3-5 bullet Invariant Ledger and check all 6 reverse edges (cancel/timeout, duplicate/retry idempotency, out-of-order/race, partial-failure rollback, resource leak, crash/restart/`--resume`).
-   - Add deterministic tests in the single owning test file proving Red before fix and Green after fix (zero `sleep` waits; never weaken, skip, or delete existing assertions). Commit cleanly with zero secrets, local home paths, or AI trailers.
+   - Add deterministic tests in the single owning test file proving Red before fix and Green after fix (zero `sleep` waits; never weaken, skip, or delete existing assertions). Commit cleanly with zero secrets or local home paths, respecting the repository's `ai_policy:`.
 3. **Zero-token hard floor** (always run first so no review tokens go to a failing diff):
    - `no-slop-pr check --base origin/main` (add `--draft pr-body.md` if you prepared a PR description).
    - Fix every reported error in code, tests, commits, or drafts, then re-run `check`.
@@ -106,6 +106,9 @@ Deterministic guards inside `run`:
 - **Untrusted sensitive-path guard**: when `trust == "untrusted"`, blocks edits to any path matching `run.protected_paths` across Repro, Fix, post-test execution, and committed-tree stages.
 - **Repro-First Red lock**: verifies `repro_command` exits non-zero on unmodified base (rejecting exit `126`/`127` command-not-executable and any prod-file edit during Repro), SHA-256 locks reproduction files, and blocks tampering during Fix rounds unless `--allow-repro-edit` is set.
 - **Branch integrity & sanitized commits**: verifies `HEAD` stays attached to the isolated feature branch and strips local paths and AI attribution lines from generated round commit subjects.
+
+- **AI policy (`v0.5.0`)**: `ai_policy.contribution: forbidden` exits `1` in `_prepare_run` before creating any state dir, branch, worktree, or calling an agent (including `--dry-run` and `--resume`). `ai_policy.description: human_written` switches `pr-draft.md` to a factual checklist omitting `coder_summary`. When disclosure is required, `run` never writes AI trailers, treats disclosure as non-blocking inside its internal gate, and lists disclosure as a human action in `pr-draft.md`.
+- **Bare `--resume` fix (`v0.5.0`)**: a second bare `--resume <state-dir>` preserves persisted `null` values for `max_cost_usd` / `max_tokens` instead of re-inheriting them from `.no-slop-pr.yml`.
 
 Off-repo artifacts (`<state-dir>`): `brief.json`, `state.json`, `triage.json`, `review-round-<n>.json`, `logs/*.log`, `pr-draft.md` (on `completed`), or `escalation-summary.md` (on `escalated`).
 
@@ -183,7 +186,12 @@ Flags:
 - `--model <M>` (reviewer model passed to the agent CLI; ignored for `custom`; empty, containing whitespace, or starting with `-` -> exit `2`)
 - `--author-model <M>` (model that wrote the change; enables the distinct-family check; required: when missing or a placeholder id (`unspecified`, `unknown`, `none`, `n/a`), `review` fails fast with exit `2` before calling any agent, so no tokens are spent)
 - `--allow-unspecified-author` (explicit waiver: the review runs, the receipt carries `author_model` `"unspecified"`, the distinct-model-family check is skipped, and the output says so; a later `no-slop-pr verify` of that receipt still reports `MISSING_AUTHOR_MODEL`)
-- `--pr-body <file>` (alias `--draft`; adds the PR description to the reviewer context, capped at 20,000 chars)
+- `--pr-body <file>` (aliases `--pr-body-file`, `--draft`; adds the PR description to the reviewer context, capped at 20,000 chars, and supplies it for `ai_policy` disclosure verification)
+- `--ai-used {yes,no}` (declare whether AI tools were used for this change; conflicts with a detected AI trailer emit `AI_USE_CONTRADICTION` and keep AI use true)
+- `--verify-repro` (opt in to reverse test reproduction; **requires `--allow-untrusted-exec`** or exits `2` before any command or agent runs; refuses `--config` pointing inside the repo with exit `2`; raw test stdout/stderr is never injected into reviewer prompts, receipts, or JSON)
+- `--allow-untrusted-exec` (`review`-only flag acknowledging `--verify-repro` executes PR branch code in worktrees sharing `.git`, not a sandbox)
+- `--kind {fix,feature,refactor,other}` (`REPRO_NOT_SENSITIVE` exits `1` only for `fix`, otherwise warns)
+- `--repro-setup-cmd`, `--repro-build-cmd`, `--repro-test-cmd`, `--repro-junit-path`, `--repro-workdir <dir>` (must not exist and must be off-repo)
 - `--issue-url <url>` (adds the linked issue; must be `https://github.com/<owner>/<repo>/issues/<n>`)
 - `--issue-author <login>` (requires `--issue-url`; GitHub login that opened the issue. `--issue-url` and `--issue-author` are written into the receipt as `existing_issue_url` and `existing_issue_author`, with `repo` derived from the URL, so an issue from a third-party reporter lifts the cold-path precondition cap)
 - `--timeout <sec>` (default `360`; on timeout the reviewer process is killed)
@@ -244,9 +252,15 @@ Trust boundary: the reviewer's JSON is self-declared by the reviewer model and i
 - `--fake-timers` (allow test sleeps under fake timers)
 - `--allow-dirty` (allow uncommitted tracked changes)
 - `--tier {L1,L2}` (budget tier for `oss-pr`: `L1` allows `<=35` net / `<=65` added prod lines, default; `L2` allows `<=70` net / `<=110` added; stricter repo caps still apply)
-- `--json` (emit structured JSON)
+- `--ai-used {yes,no}` (declare whether AI tools were used; conflicts with a detected AI trailer emit `AI_USE_CONTRADICTION` and keep AI use true)
+- `--pr-body-file <file>` (PR body for `ai_policy` disclosure verification; falls back to `--draft`)
+- `--budget-exempt "<reason>"` (downgrades blocking line caps to warnings with `BUDGET_EXEMPTED`; collapses whitespace/control chars to one line <= 200 chars; blank exits `2`; never bypasses secret, local-path, trailer, doc, binary, or zero-prod errors; `check`-only, not accepted by `verify`)
+- `--verify-repro` (opt in to reverse test reproduction using off-repo detached worktrees `H` and `B1`; without it, no worktrees are created and no `repro_verify` commands run; not accepted by `verify`)
+- `--kind {fix,feature,refactor,other}` (`REPRO_NOT_SENSITIVE` is an error with exit `1` only for `fix`, otherwise a warning)
+- `--repro-setup-cmd`, `--repro-build-cmd`, `--repro-test-cmd`, `--repro-junit-path`, `--repro-workdir <dir>` (override `repro_verify:` commands/JUnit path; `--repro-workdir` must not exist and must be off-repo)
+- `--json` (emit structured JSON including additive `notice_count`, `notices`, `budget`, `ai_policy`, `repro_verify`)
 
-What it blocks: weakened or skipped tests (`TEST_SKIP_OR_ONLY_ADDED` for unconditional skips such as `test.skip()`, `test.skip('name', fn)`, `describe.skip`, `test.skip(true, ...)`; Playwright-style conditional runtime skips `test.skip(condition, 'reason')` / `it.skip(condition, 'reason')` / `test.fixme(condition, 'reason')` only warn with `TEST_CONDITIONAL_SKIP_ADDED`), test files renamed out of discovery, flaky and aliased sleeps in tests, secrets, local home paths, line-start anchored AI trailers (PR template checkboxes and license compliance text do not trigger them; covers `Cline`, `Roo Code`, `OpenHands`, `SWE-agent`, `Qwen`, `DeepSeek`, etc.), `extra_blocked_patterns`, edits to `.no-slop-pr.yml`, and diff sprawl over the budget. Fixtures such as `tests/fixtures/*.md` and `tests/testdata/*.txt` classify as `test`, not `doc`.
+What it checks (`v0.5.0`): blocks weakened or skipped tests (`TEST_SKIP_OR_ONLY_ADDED` for unconditional skips such as `test.skip()`, `test.skip('name', fn)`, `describe.skip`, `test.skip(true, ...)`; Playwright-style conditional runtime skips `test.skip(condition, 'reason')` / `it.skip(condition, 'reason')` / `test.fixme(condition, 'reason')` only warn with `TEST_CONDITIONAL_SKIP_ADDED`), test files renamed out of discovery, flaky and aliased sleeps in tests, secrets, local home paths, `extra_blocked_patterns`, edits to `.no-slop-pr.yml`, `BINARY_FILES_IN_DIFF`, `ZERO_PROD_FILES` (pure-rename-only prod diffs no longer trigger `ZERO_PROD_FILES`), and `UNALLOWED_DOC_CHANGES`. Default `oss-pr` line caps are now advisory warnings (`budget.enforce: warn`, emitting `BUDGET_ADVISORY_DEFAULT` unless `enforce` is explicit; explicit line caps in `.no-slop-pr.yml` keep blocking per key, or set `budget.enforce: block`). AI trailers now warn by default (`AI_TRAILER_PRESENT` under `ai_policy.trailer: notice`; set `ai_policy.trailer: deny` to block with `FORBIDDEN_AI_TRAILER`; line-start anchored so PR template checkboxes and license notice text do not trigger them). Declarative `ai_policy:` also evaluates `AI_CONTRIBUTION_FORBIDDEN`, `AI_DISCLOSURE_MISSING`, `AI_DISCLOSURE_UNVERIFIED`, `AI_DISCLOSURE_FOUND` (`"disclosure found in <location>"`), `AI_USE_CONTRADICTION`, and `AI_POLICY_POINTER`. Fixtures such as `tests/fixtures/*.md` and `tests/testdata/*.txt` classify as `test`, not `doc`. `budget` JSON reports `prod`, `test`, `generated` ("of which" overlapping view still counted in prod/test totals), `pure_renames`, `exempt_reason`, and `exempt_applied`.
 
 ## verify
 
@@ -280,7 +294,7 @@ Packaged both at repo root (`skills/no-slop-pr/`, compatible with `npx skills ad
 
 ## Exit Codes (check / verify / init)
 
-Global flag: `--version` (prints `no-slop-pr 0.4.1`).
+Global flag: `--version` (prints `no-slop-pr 0.5.0`).
 
 - `0`: `PASS` (or `init` / `verify --template` succeeded)
 - `1`: gate `FAIL` (or `init` overwrite conflict without `--force`)
@@ -300,12 +314,13 @@ Built-in minimal validated YAML subset (top-level keys, 2-level section maps, in
   - `require_prod_files`: `true` (`oss-pr`) | `false` (`internal-dev`)
   - `warn_prod_net_lines`: `null` (`oss-pr`) | `400` (`internal-dev`, emits non-blocking `SLICE_SUGGESTED`)
   - `warn_prod_files`: `null` (`oss-pr`) | `10` (`internal-dev`, emits non-blocking `SLICE_SUGGESTED`)
+  - `enforce`: `warn` (default advisory) | `block` (restores hard-blocking for all 4 line caps; without explicit `enforce`, any explicitly configured line cap still blocks per key; explicit `warn` makes all 4 advisory; does not govern `BINARY_FILES_IN_DIFF`, `ZERO_PROD_FILES`, or `UNALLOWED_DOC_CHANGES`)
 - `checks`:
   - `block_weakened_tests`: `true`
   - `block_flaky_sleep_in_tests`: `true`
   - `block_secrets`: `true`
   - `block_local_paths`: `true` (legacy `block_secrets_and_paths` still accepted as fallback for both)
-  - `block_ai_trailers`: `true`
+  - `block_ai_trailers`: `true` (legacy fallback when `ai_policy.trailer` is omitted: explicit `false` -> `allow`, explicit `true` -> `deny`, omitted -> `notice`)
   - `extra_blocked_patterns`: `[]` (list of regex strings)
   - `ignore_paths`: `[]` (list of glob or directory-prefix strings; e.g. for a doc file your repo requires in every diff, such as a test registry markdown, which otherwise fails `UNALLOWED_DOC_CHANGES` under `oss-pr`; `budget.allow_doc_changes: true` also works)
 - `verify`:
@@ -322,6 +337,20 @@ Built-in minimal validated YAML subset (top-level keys, 2-level section maps, in
   - `max_cost_usd`: `null` (optional positive USD cost budget)
   - `review_lane`: `auto` (`auto | fast | dual`)
   - `coder_retry_model`: `""` (optional coder model id for Round >= 2; retry/Angle B agent and command flags are CLI-only)
+- `ai_policy` (`v0.5.0`; upgrade `v0.4.1` hooks/CI before committing — `v0.4.1` exits `2` on unknown sections):
+  - `contribution`: `unspecified` | `allowed` | `forbidden` (default `unspecified`)
+  - `disclosure`: `unspecified` | `if_used` | `always` (default `unspecified`)
+  - `location`: `either` | `pr_body` | `commit_trailer` (default `either`; conflicts with `trailer: deny` -> exit `2`)
+  - `description`: `unspecified` | `human_written` (default `unspecified`)
+  - `marker`: `"AI Assistance Disclosure"` (heading, label, checkbox, or commit-trailer key)
+  - `trailer`: `notice` (default warning) | `allow` | `deny` (takes precedence over legacy `checks.block_ai_trailers`)
+- `repro_verify` (`v0.5.0`; read strictly from `<base>`, active only with `--verify-repro`):
+  - `test_globs`: `["tests/**", "**/*_test.go", "**/*.test.ts"]`
+  - `support_globs`: `["tests/fixtures/**"]`
+  - `setup_cmd`, `build_cmd`, `test_cmd`, `junit_path`: `""`
+  - `timeout_sec`: `600` (positive int, per command)
+  - `reruns`: `1` (non-negative int, additional runs per side; `1` = 2 total runs per side)
+  - Outcomes: `VERIFIED` (`REPRO_VERIFIED` notice, requires JUnit testcase pass->fail transition or passing `build_cmd` on both sides), `NOT_SENSITIVE` (`REPRO_NOT_SENSITIVE` error with `--kind fix`, warning otherwise), `INCONCLUSIVE` (`REPRO_INCONCLUSIVE` warning with machine-readable `reason`), `SKIPPED` (`REPRO_SKIPPED` notice when no test or prod files changed).
 
 File classification:
 - `meta` (excluded from budgets): common lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `cargo.lock`, `go.sum`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `bun.lock`, `bun.lockb`) and `.github/workflows/*.yml|yaml`.
@@ -336,11 +365,12 @@ File classification:
 - **Read-only agent CLIs**: `triage` and `review` run agent CLIs non-interactively, never through a shell, and never put untrusted input in argv. Only `codex` (`--sandbox read-only`) and `claude` (`--permission-mode plan`, `--disallowedTools Edit,Write,NotebookEdit,Bash`) get CLI-level read-only flags; `gemini` and `custom` rely on the prompt. For all adapters, a before/after `git status` snapshot (tracked and untracked changes) fails the run with exit `2` if anything changed; paths excluded by `.gitignore` or commits created inside the repo are not caught by `git status` alone, so `codex`/`claude` CLI-level read-only flags remain the stronger boundary.
 - **Receipts outside git**: `review` refuses `--out` paths inside the worktree; tracked receipt files fail `verify` with `RECEIPT_TRACKED_IN_GIT`.
 - **Safe skill install**: `init --skill` refuses overwriting existing files or broken symlinks without `--force`, refuses symlinked directories, and blocks relative `--skill-dir` paths escaping the repo root.
+- **Reverse reproduction trust boundary (`--verify-repro`)**: NOT a sandbox. Executes base-branch (or CLI-overridden) commands against PR branch code in off-repo detached worktrees that share the main `.git` directory. `review --verify-repro` requires `--allow-untrusted-exec` and rejects inside-repo `--config` paths with exit `2` before running any command or agent. Raw test stdout/stderr is never injected into reviewer prompts, receipts, or JSON (only redacted truncated tails go to stderr). Process-group cleanup is POSIX-only; a grandchild calling `setsid()` escapes cleanup, and a background process holding stdout/stderr open blocks until `timeout_sec` (`INCONCLUSIVE (timeout)`). Use an isolated container or VM for untrusted PRs.
 - **Self-declared boundary**: `triage`, `review`, and `run` agent outputs, plus `author_model`, `reviewer_model`, and `existing_issue_author`, are self-declared consistency checks without cryptographic attestation.
 
 ## Known Blind Spots
 
-Eval suite (`PYTHONPATH=src python3 eval/run_replay.py`): 11/11 synthetic static rule regressions, 6/6 receipt policy cases, 9/9 clean controls (0 false positives), and 8 explicit known misses (expected `PASS`) in `eval/cases.py`. These are synthetic fixtures that verify regression and receipt contracts. They are not an empirical detection rate on real-world PRs.
+Eval suite (`PYTHONPATH=src python3 eval/run_replay.py`): 44/44 exact matches — 13/13 synthetic static rule regressions, 6/6 receipt policy cases, 9/9 clean controls (0 false positives), 8/8 explicit known misses (expected `PASS`), and 8/8 v0.5.0 evidence/repro contract cases in `eval/cases.py`. These are synthetic fixtures that verify regression and receipt contracts. They are not an empirical detection rate on real-world PRs.
 
 8 documented static misses in `eval/cases.py`:
 1. Early `return` inserted before existing assertions in a test
@@ -362,7 +392,8 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
 - [AGENTS.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/AGENTS.md): Commands, architecture rules, and invariants for coding agents working on this repo
 - [README.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.md): Project overview, quick start, Blueprint `run` + standalone workflow, and collapsible reference docs
 - [README.zh-CN.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.zh-CN.md): Simplified Chinese README with full parity to README.md
-- [.no-slop-pr.example.yml](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/.no-slop-pr.example.yml): Full v0.4.1 configuration example including `run:` policy
+- [CHANGELOG.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/CHANGELOG.md): Release notes and `v0.4.1` -> `v0.5.0` migration guide
+- [.no-slop-pr.example.yml](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/.no-slop-pr.example.yml): Full v0.5.0 configuration example including `run:`, `ai_policy:`, and `repro_verify:`
 - [hooks/pre-push.example](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/hooks/pre-push.example): Safe POSIX git pre-push hook template
 - [LICENSE](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/LICENSE): MIT License
 
@@ -394,8 +425,9 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
   - [src/no_slop_pr/pipeline/hydrate.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/hydrate.py): Deterministic zero-token AST/symbol pre-hydrator anchored to `base_sha`
   - [src/no_slop_pr/pipeline/state.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/state.py): Off-repo atomic checkpoint persistence and `--resume` validation
   - [src/no_slop_pr/pipeline/usage.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/usage.py): Full-pipeline Token/USD cost ledger and budget hard-stop checks
+  - [src/no_slop_pr/pipeline/repro_verify.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/repro_verify.py): Isolated dual-worktree reverse test reproduction engine (`CHK-REPRO-REVERSE`)
   - [src/no_slop_pr/pipeline/runner.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/pipeline/runner.py): Blueprint Bug-to-PR closed-loop state machine and deterministic `pr-draft.md` synthesis
-  - [src/no_slop_pr/checks/](https://github.com/Ethan-Wang-dev/no-slop-pr/tree/main/src/no_slop_pr/checks): Rename-aware diff parsing (`diff.py`), weakened-test & AST sleep checks (`hygiene.py`), leak & budget checks (`engine.py`)
+  - [src/no_slop_pr/checks/](https://github.com/Ethan-Wang-dev/no-slop-pr/tree/main/src/no_slop_pr/checks): Declarative AI policy (`ai_policy.py`), rename-aware diff parsing (`diff.py`), weakened-test & AST sleep checks (`hygiene.py`), leak & budget checks (`engine.py`)
   - [src/no_slop_pr/verify.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/verify.py): Cross-review receipt validator and model-family normalization
   - [src/no_slop_pr/agent_runner.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/agent_runner.py): Shared read-only/coding agent CLI adapters, prompt-file runner, and JSON extraction
   - [src/no_slop_pr/formatting.py](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/src/no_slop_pr/formatting.py): Human-readable CLI output formatters

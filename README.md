@@ -6,7 +6,7 @@
 
 **Maintainers block AI slop PRs. We ship PRs with zero AI slop.**
 
-A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.1`) for shipping minimal, verified pull requests, step by step or in one local closed-loop run.
+A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.5.0`) for shipping minimal, verified pull requests, step by step or in one local closed-loop run.
 
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -138,22 +138,21 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ## Why AI-written PRs get closed
 
-Across real open-source repositories, AI-generated PRs rarely fail on syntax. They get closed for four judgment failures:
+Writing code with AI is now nearly free. Reviewing it is not. Recent empirical evidence shows how quickly low-signal AI PRs erode maintainer trust:
 
-- **Synthetic multi-step edge cases**: chaining 3–4 rare flags or failure states no real user hits, then adding rewrite complexity to patch them.
-- **Over-engineered fixes**: adding class fields, helpers, or constructor coupling when a single condition in an existing listener solves it. Review models sometimes push for this bloat too.
-- **Unreachable "defensive hardening"**: tightening checks at a mid-layer helper the app never reaches, risking breakage of working user symlinks or local configs.
-- **Low-impact churn and bloated tests**: patching rare faults users never see, bundling unasked semantic changes, or adding redundant test cases that slow down CI.
+- **46.41% of AI-generated bug-fix PRs are rejected** across the [AIDev](https://arxiv.org/abs/2602.09185) dataset (932,791 agent PRs across 116,211 repos; Copilot, Devin, Cursor, Claude), driven by wrong or incomplete fixes, CI/test failures, incomplete generation, and unwanted low-priority changes ([arXiv:2606.13468](https://arxiv.org/abs/2606.13468)).
+- **Maintainer-flagged "AI slop" PRs are overwhelmingly additive, usually closed within 3 days**, and disclose AI use upfront in **only 14%** of cases ([arXiv:2611.15159](https://arxiv.org/abs/2611.15159)).
+- Across **294 open-source repos (>2M PRs and issues)**, the influx of AI submissions coincided with an **18.18% drop in merge rates for one-time external contributors** ([arXiv:2607.04003](https://arxiv.org/abs/2607.04003)).
+- Major projects have already put up hard defenses—from mandatory AI disclosure and line-by-line human comprehension with permanent bans on low-quality AI PRs ([Ghostty `AI_POLICY.md`](https://github.com/ghostty-org/ghostty/blob/main/AI_POLICY.md)) to bots that sweep every 10 minutes and auto-close unapproved external non-doc PRs ([pydantic-ai `pr-guard.yml`](https://github.com/pydantic/pydantic-ai/blob/main/.github/workflows/pr-guard.yml)).
 
-Maintainers pay in review hours, and eventually lock queues or reject outside PRs. Contributors pay in lost trust and closed PRs, which makes their genuine bug fixes harder to merge later.
+### 4 Failure Modes Maintainers Reject — and What `no-slop-pr` Checks Before Push
 
-| | Before | With `no-slop-pr` |
+| Failure Mode | Why Maintainers Close It | What `no-slop-pr` (`v0.5.0`) Actually Runs Locally |
 | --- | --- | --- |
-| **Idea** | Code first, justify later | `triage` + the Agent Skill kill synthetic, unreachable, or `L3` ideas before line 1 is written. `DROP` is a win |
-| **Execution** | One long agent session | `run` chains sanitized intake, triage, isolated worktree, SHA-256 Red lock, bounded retry (`<= 2` rounds default), and a local `pr-draft.md` |
-| **Diff** | Sprawl, weakened tests, leaked paths | `check` enforces a minimal diff, test integrity, and leak scans for zero tokens before `git push` |
-| **Contributors** | Learn about problems when the PR closes | `review` catches niche preconditions, unreachable hardening, and over-built fixes before GitHub sees them |
-| **Maintainers** | Triage plausible-looking patches by hand | Cleaner incoming queue, plus `--mode maintainer` to self-audit for unnoticed races, silent failures, and leaks |
+| **1. Unverified / speculative fixes** | Synthetic multi-step edge cases or unreachable mid-layer "defensive hardening" with no real entrypoint reproduction waste triage time. | `triage` runs a pre-code 7-question kill-switch (caller reachability, AND-chained niche precondition cap, `L1`/`L2`/`L3` sizing; `DROP` / `ISSUE_FIRST` before coding); `run` enforces the Issue Endorsement Gate (`run.issue_policy`) and SHA-256 repro-first Red lock; `check --verify-repro --kind fix` verifies changed tests fail without the fix (`REPRO_NOT_SENSITIVE` exits `1`). |
+| **2. Bloated diffs & over-engineering** | Unrequested refactors, new abstractions, and giant test fixtures cost more to review than rewriting from scratch. | `check` reports `prod`/`test`/`generated`/`pure_renames` line budgets (advisory warnings by default under `budget.enforce: warn`, blocking per explicit cap or `budget.enforce: block`, plus `UNALLOWED_DOC_CHANGES` under `oss-pr`); `review` (and `L2` Angle B strict-maintainer audit in `run`) challenges over-engineered fixes and diff bloat before push. |
+| **3. Ignoring repo rules, AI policy & leaks** | Skipping `CONTRIBUTING.md`/`AI_POLICY.md`, missing required AI disclosure, tripping banned trailers, or leaking secrets and local paths triggers instant rejection. | `check` / `review` load declarative `ai_policy:` from `<base>:.no-slop-pr.yml` (`contribution`, `disclosure`, `location`, `description`, `trailer: notice\|allow\|deny`), emit base-ref `AI_POLICY_POINTER` pointers (`path:line`), verify `--pr-body-file` disclosure (`AI_DISCLOSURE_FOUND` / `AI_DISCLOSURE_MISSING`), and block secrets, local home paths, and `.no-slop-pr.yml` tampering (`CONFIG_CHANGED_IN_DIFF`). |
+| **4. Collisions, weakened tests & unverified PRs** | Duplicating existing PRs, weakening/skipping tests, or pushing half-baked branches turns maintainers into unpaid CI runners. | The bundled Agent Skill's [external-issue playbook](skills/no-slop-pr/references/external-issue-playbook.md) checks open/closed PR collisions before coding; `check` blocks weakened/deleted/skipped tests (`WEAKENED_EXISTING_TEST`, `TEST_SKIP_OR_ONLY_ADDED`) and flaky sleeps (`FLAKY_SLEEP_IN_TEST`); `verify` binds review receipts to the live `HEAD` SHA; `run` stops locally with `pr-draft.md` and never auto-pushes. |
 
 ## What Maintainers Actually Wrote
 
@@ -215,6 +214,7 @@ It has zero circular imports, zero upward edges, zero function-body internal imp
 - **Coders can fail.** If a complex bug is not reproduced or fixed within `max_rounds`, `run` escalates with a preserved worktree and `escalation-summary.md`.
 - **Reviewers can be wrong.** They can stamp `SHIP` on a weak patch or flag a fine change. In early live trials, the agent reviewer stamped `SHIP` on real PRs that maintainers closed without merging because it lacked context. Prompts now force step-by-step precondition extraction and caller reachability first, and `run` stops locally before `git push`.
 - **Mandatory doc files trip `oss-pr`.** Repos that require a doc file in every diff (e.g. a test registry markdown) fail with `UNALLOWED_DOC_CHANGES`. Use `checks.ignore_paths` or `budget.allow_doc_changes`.
+- **`--verify-repro` is not a sandbox.** Detached worktrees execute PR-branch code and share the repository's `.git` directory. Use it only with code you are willing to run locally, or inside an isolated container/VM. Process-group cleanup is POSIX-only and cannot reap a grandchild that calls `setsid()`.
 
 ## Non-Goals
 
@@ -228,6 +228,7 @@ If your agent slips past a check, [open an issue](https://github.com/Ethan-Wang-
 
 ## Roadmap
 
+- **Shipped in `v0.5.0`**: declarative `ai_policy:` (contribution, disclosure, human-written description, and notice-by-default trailers), advisory default line budgets with per-key explicit blocking and `check --budget-exempt`, opt-in `--verify-repro` reverse test reproduction (with `--allow-untrusted-exec` guard in `review`), `commands/run.py` bare-resume cap fix, and 44-case eval suite. See [CHANGELOG.md](CHANGELOG.md) for upgrade notes.
 - **Shipped in `v0.4.1`**: pre-hydration without LLM calls, compact stage handoffs, a token/USD ledger with resumable budget stops, L1/L2 review routing, the Angle B audit, Round 2 coder escalation, `check --tier`, line-anchored AI trailer patterns, `tests/` fixture classification, latest-comment intake, and worktree setup commands.
 - **Shipped in `v0.4.0`**: the `no-slop-pr run` closed-loop pipeline (off-repo worktree, SHA-256 Red lock, bounded cross-model fix/review, verified `--resume`, Issue Endorsement Gate, prompt-injection sanitization, `run:` policy in `.no-slop-pr.yml`) and the expanded 6-file Agent Skill (`SKILL.md` + 5 reference playbooks).
 - **Shipped in `v0.3.0`**: `no-slop-pr triage` (pre-code 7-question kill-switch + `--mode contributor|maintainer`), the bundled open-source Agent Skill (`skills/no-slop-pr/`), and `no-slop-pr init --skill` / `--agent`.
@@ -431,6 +432,7 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 - `--issue-author LOGIN` (requires `--issue-url`) names the GitHub login that opened the issue. Both go into the receipt as `existing_issue_url` and `existing_issue_author`, with `repo` derived from the URL, so an issue from a third-party reporter lifts the cold-path precondition cap.
 - `--model` must be a non-empty id without whitespace that does not start with `-`.
 - `--out` sets the receipt path. Paths inside the worktree, or with a missing parent directory, are refused before the reviewer runs. Without `--out`, the receipt goes to a temp file outside the repo; if the system temp dir is inside the repo, `review` exits `2` and asks for `--out`.
+- **New in `v0.5.0`**: `--ai-used yes|no`, `--pr-body-file` (alias of `--pr-body`/`--draft`), and opt-in `--verify-repro --allow-untrusted-exec [--kind fix|feature|refactor|other] [--repro-*]`. `review --verify-repro` exits `2` without `--allow-untrusted-exec` or if `--config` points inside the repository; raw test stdout/stderr is never sent to reviewers or written into receipts/JSON.
 
 **How each reviewer is called.** Untrusted input never goes into argv.
 
@@ -483,7 +485,7 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 </details>
 
 <details>
-<summary><code>check</code>, <code>verify</code> rules &amp; <code>v0.4.1</code> Check/Intake changes</summary>
+<summary><code>check</code>, <code>verify</code> rules &amp; <code>v0.5.0</code> / <code>v0.4.1</code> Check changes</summary>
 
 `check` is the hard floor. It spends zero tokens and runs before `review`. It covers test integrity, the base-branch config lock, leaks (secrets, local home paths, and AI trailers in diffs, commits, and drafts), and diff budgets for `prod` and `test` sprawl, skipping lockfiles and pure renames.
 
@@ -495,6 +497,18 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 - **Flaky sleeps in tests**: flags `time.sleep` / `time.Sleep`, AST-resolved Python aliases (`import time as _t; _t.sleep(...)`, `from time/asyncio import sleep`), non-zero `asyncio.sleep`, single-line `new Promise(...setTimeout...)`, `page.waitForTimeout`, `std::thread::sleep`, `tokio::time::sleep`, and `Thread.sleep` (respects `--fake-timers` and fake-timer setup at `--head`).
 - **Split secret, local-path, and AI-trailer scans**: independent `block_secrets` and `block_local_paths` toggles (both default `true`; legacy `block_secrets_and_paths` supported), scanning diffs, commits, and `--draft` files for secret token prefixes (`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `sk-*`, `AKIA*`/`ASIA*`, `xox[baprs]-`, and PEM `PRIVATE KEY` headers), local home-directory paths on macOS, Linux, and Windows (allowing standard container dirs `/home/node/`, `/home/runner/`, `/home/vscode/`, `/home/app/`), AI `Co-Authored-By` / `Generated with` trailers (allowing `dependabot[bot]` and UI comments like `created by cursor drag`), plus `extra_blocked_patterns`.
 - **Historical range audits**: pass `--base <from> --head <to>` to audit past commits directly; dirty-worktree checks skip automatically when `--head` is not literal `HEAD`.
+
+**New in `v0.5.0`**
+
+```bash
+no-slop-pr check --base origin/main --ai-used yes --pr-body-file pr.md
+no-slop-pr check --base origin/main --budget-exempt "Regenerated API client"
+no-slop-pr check --base origin/main --kind fix --verify-repro
+```
+
+- **Declarative `ai_policy:`**: AI trailers warn by default (`AI_TRAILER_PRESENT` under `ai_policy.trailer: notice`; set `ai_policy.trailer: deny` to restore blocking). Supports `contribution`, `disclosure`, `location`, `description`, `marker`, and `trailer`, plus base-ref `AI_POLICY_POINTER` notices. `AI_DISCLOSURE_FOUND` reports `"disclosure found in <location>"` only.
+- **Advisory default line budgets**: default `oss-pr` line caps now warn (exit `0`) with a `BUDGET_ADVISORY_DEFAULT` notice; explicitly configured caps keep blocking per key, or set `budget.enforce: block`. `check --budget-exempt "<reason>"` downgrades blocking line caps to warnings without affecting secret, path, trailer, doc, binary, or zero-prod errors (`verify` does not accept `--budget-exempt`). Pure-rename-only prod diffs no longer trigger `ZERO_PROD_FILES`.
+- **Opt-in reverse test reproduction (`--verify-repro`)**: runs changed tests against head (`H`) and merge-base (`B1`) in off-repo detached worktrees. With `--kind fix`, `REPRO_NOT_SENSITIVE` exits `1`. (`verify` does not accept `--verify-repro`.)
 
 **Check and intake changes in `v0.4.1`**
 
@@ -509,7 +523,7 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 no-slop-pr check --profile oss-pr --tier L2 --base origin/main
 ```
 
-- AI trailer patterns now match only at the start of a line. PR template checkboxes and license compliance text no longer trigger them. Coverage now includes `Cline`, `Roo Code`, `OpenHands`, `SWE-agent`, `Qwen`, and `DeepSeek`.
+- AI trailer patterns now match only at the start of a line. PR template checkboxes and license notice text no longer trigger them. Coverage now includes `Cline`, `Roo Code`, `OpenHands`, `SWE-agent`, `Qwen`, and `DeepSeek`.
 - Fixtures such as `tests/fixtures/*.md` and `tests/testdata/*.txt` classify as `test`, not `doc`. They no longer trigger `UNALLOWED_DOC_CHANGES`.
 - GitHub issue intake reads the latest comments instead of only the first page.
 
@@ -539,13 +553,14 @@ budget:
   require_prod_files: true    # internal-dev: false
   warn_prod_net_lines: null   # internal-dev: 400
   warn_prod_files: null       # internal-dev: 10
+  enforce: warn               # v0.5.0: warn (default) | block
 
 checks:
   block_weakened_tests: true
   block_flaky_sleep_in_tests: true
   block_secrets: true
   block_local_paths: true     # private single-machine repos can set false
-  block_ai_trailers: true
+  block_ai_trailers: true     # legacy fallback when ai_policy.trailer is omitted
   extra_blocked_patterns: []
   ignore_paths: []            # optional glob/prefix exclusions
 
@@ -568,6 +583,24 @@ run:
     - .github/actions/
     - .no-slop-pr.yml
     - AGENTS.md
+
+ai_policy:                    # v0.5.0 (upgrade v0.4.1 hooks/CI before committing)
+  contribution: unspecified   # unspecified | allowed | forbidden
+  disclosure: unspecified     # unspecified | if_used | always
+  location: either            # either | pr_body | commit_trailer
+  description: unspecified    # unspecified | human_written
+  marker: "AI Assistance Disclosure"
+  trailer: notice             # notice | allow | deny
+
+repro_verify:                 # v0.5.0 (base ref only; active with --verify-repro)
+  test_globs: ["tests/**", "**/*_test.go", "**/*.test.ts"]
+  support_globs: ["tests/fixtures/**"]
+  setup_cmd: ""
+  build_cmd: ""
+  test_cmd: ""
+  junit_path: ""
+  timeout_sec: 600
+  reruns: 1
 ```
 
 **Pre-push hook**
@@ -614,10 +647,12 @@ No 100% detection claim. The `eval/` fixtures are synthetic. They were written a
 
 | Suite (`eval/`) | Count | Result |
 | --- | --- | --- |
-| Synthetic static rule regressions | 11 | `11/11` exact error codes |
-| Receipt checker policy suite | 6 | `6/6` exact error codes |
+| Synthetic static rule regressions | 13 | `13/13` exact codes |
+| Receipt checker policy suite | 6 | `6/6` exact codes |
 | Clean control fixtures | 9 | `9/9` pass (`0` false positives) |
 | Explicit known misses (expected `PASS`) | 8 | `8/8` documented blind spots |
+| `v0.5.0` evidence & reverse-repro contracts | 8 | `8/8` exact matches |
+| **Total** | **44** | **`44/44` exact matches** |
 
 **8 explicit known misses kept openly in `eval/cases.py`**
 

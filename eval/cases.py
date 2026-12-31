@@ -11,7 +11,9 @@ from dataclasses import dataclass
 import datetime
 import json
 import os
+import shlex
 import subprocess
+import sys
 from typing import Any, Callable
 
 FIXED_NOW = datetime.datetime(2026, 6, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
@@ -469,4 +471,189 @@ EVAL_CASES: tuple[EvalCase, ...] = (
     EvalCase("miss_06_try_except_assertion_error_pass", "known_miss", "oss-pr", "`try/except AssertionError: pass`", frozenset(), frozenset(), _m_try_except_swallow),
     EvalCase("miss_07_uncalled_helper_wrapped_assert", "known_miss", "oss-pr", "Assertion moved into uncalled `def _x():`", frozenset(), frozenset(), _m_uncalled_helper),
     EvalCase("miss_08_renamed_test_fn_to_private", "known_miss", "oss-pr", "Renamed `def test_b` -> `def _test_b`", frozenset(), frozenset(), _m_rename_test_fn),
+)
+
+
+# --- Suite 5: v0.5.0 evidence & reverse-reproduction contracts (8) ---
+
+@dataclass(frozen=True)
+class EvidenceCase:
+    """A v0.5.0 evidence rule, checked end-to-end through `no-slop-pr check`."""
+
+    rule_id: str
+    case_id: str
+    summary: str
+    builder: Callable[[EvalRepo], tuple[str, ...]]
+    expected_exit: int = 0
+    expected_errors: frozenset[str] = frozenset()
+    expected_warnings: frozenset[str] = frozenset()
+    budget_warnings_only: bool = False
+    required_notices: frozenset[str] = frozenset()
+    required_text: str | None = None
+    forbidden_pattern: str | None = None
+    repro_status: str | None = None
+    suite: str = "evidence"
+
+
+_DISCLOSURE_ALWAYS = "ai_policy:\n  disclosure: always\n"
+_BODY_PLAIN = "Correct the value returned by answer().\n"
+_BODY_DISCLOSED = (
+    _BODY_PLAIN
+    + "\n## AI Assistance Disclosure\n\n"
+    + "- AI used: yes\n"
+    + "- Tool: Example Assistant\n"
+    + "- Scope: drafted the change; the author reviewed and tested it\n"
+)
+_TEST_HEADER = (
+    "import os\n"
+    "import sys\n"
+    "import unittest\n\n"
+    'sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "src"))\n\n'
+    "import calc\n\n\n"
+    "class AnswerTest(unittest.TestCase):\n"
+    "    def test_answer(self):\n"
+)
+
+
+def _small_fix(repo: EvalRepo, *, config: str | None = None, assertion: str | None = None) -> None:
+    repo.write("src/calc.py", "def answer():\n    return 1\n")
+    if config is not None:
+        repo.write(".no-slop-pr.yml", config)
+    repo.commit("Add calc")
+    repo.branch("feature")
+    repo.write("src/calc.py", "def answer():\n    return 42\n")
+    if assertion is not None:
+        repo.write("tests/test_calc.py", f"{_TEST_HEADER}        {assertion}\n")
+    repo.commit("Correct answer")
+
+
+def _build_433_file_migration(repo: EvalRepo) -> tuple[str, ...]:
+    # 200 modified prod files + 133 modified test files + 100 pure renames = 433 files
+    def prod(i: int, api: str) -> str:
+        calls = "".join(f"    value = {api}_call(value, {n})\n" for n in range(5))
+        return (
+            f"from src.compat.{api}_api import {api}_call\n\n\n"
+            f"def handler_{i:03d}(value):\n{calls}    return value\n"
+        )
+
+    def test(i: int, api: str) -> str:
+        return (
+            "import unittest\n\n"
+            f"from src.compat.{api}_api import {api}_call as call\n\n\n"
+            f"class Call{i:03d}Test(unittest.TestCase):\n"
+            f"    def test_call_{i:03d}(self):\n"
+            f"        self.assertEqual(call({i}, 1), {i + 1})\n"
+        )
+
+    def write_all(api: str) -> None:
+        for i in range(200):
+            repo.write(f"src/handlers/handler_{i:03d}.py", prod(i, api))
+        for i in range(133):
+            repo.write(f"tests/test_call_{i:03d}.py", test(i, api))
+
+    for api in ("old", "new"):
+        repo.write(
+            f"src/compat/{api}_api.py", f"def {api}_call(value, step):\n    return value + step\n"
+        )
+    for i in range(100):
+        repo.write(f"src/legacy/item_{i:03d}.py", f"ITEM_{i:03d} = {i}\nLABEL = 'item {i}'\n")
+    write_all("old")
+    repo.commit("Add handlers")
+    repo.branch("feature")
+    write_all("new")
+    repo.git("mv", "src/legacy", "src/items")
+    repo.commit("Move handlers to the new API")
+    return ()
+
+
+def _body_case(body: str, *flags: str, config: str | None = None) -> Callable[[EvalRepo], tuple[str, ...]]:
+    def build(repo: EvalRepo) -> tuple[str, ...]:
+        _small_fix(repo, config=config)
+        return ("--pr-body-file", str(repo.write_ext("body.md", body)), *flags)
+
+    return build
+
+
+def _repro_case(assertion: str, *, build_cmd: bool = False) -> Callable[[EvalRepo], tuple[str, ...]]:
+    def build(repo: EvalRepo) -> tuple[str, ...]:
+        _small_fix(repo, assertion=assertion)
+        test_cmd = shlex.join([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"])
+        args = ["--verify-repro", "--kind", "fix", "--repro-test-cmd", test_cmd]
+        if build_cmd:
+            compile_cmd = shlex.join([sys.executable, "-m", "py_compile", "src/calc.py"])
+            args += ["--repro-build-cmd", compile_cmd]
+        return tuple(args)
+
+    return build
+
+
+def _build_min_fix(repo: EvalRepo) -> tuple[str, ...]:
+    _small_fix(repo)
+    return ("--verify-repro", "--kind", "fix")
+
+
+EVIDENCE_CASES: tuple[EvidenceCase, ...] = (
+    EvidenceCase(
+        "D1-POS-001",
+        "d1_pos_001_433_file_migration",
+        "433-file migration only gets advisory budget warnings",
+        _build_433_file_migration,
+        budget_warnings_only=True,
+        forbidden_pattern=r"\b(?:safe|mechanical)\b",
+    ),
+    EvidenceCase(
+        "D4-GATE-001",
+        "d4_gate_001_default_disclosed_ai",
+        "Disclosed AI use is accepted by default",
+        _body_case(_BODY_DISCLOSED, "--ai-used", "yes"),
+    ),
+    EvidenceCase(
+        "D4-GATE-003",
+        "d4_gate_003_required_disclosure_present",
+        "Required disclosure is present",
+        _body_case(_BODY_DISCLOSED, "--ai-used", "yes", config=_DISCLOSURE_ALWAYS),
+        required_notices=frozenset({"AI_DISCLOSURE_FOUND"}),
+    ),
+    EvidenceCase(
+        "D4-GATE-005",
+        "d4_gate_005_required_disclosure_missing",
+        "Required disclosure is missing",
+        _body_case(_BODY_PLAIN, config=_DISCLOSURE_ALWAYS),
+        expected_exit=1,
+        expected_errors=frozenset({"AI_DISCLOSURE_MISSING"}),
+    ),
+    EvidenceCase(
+        "D4-NEG-001",
+        "d4_neg_001_disclosure_wording",
+        "Output reports that a disclosure was found and claims nothing more",
+        _body_case(_BODY_DISCLOSED, "--ai-used", "yes", config=_DISCLOSURE_ALWAYS),
+        required_notices=frozenset({"AI_DISCLOSURE_FOUND"}),
+        required_text="disclosure found",
+        forbidden_pattern=r"complian",
+    ),
+    EvidenceCase(
+        "D3-NEG-004",
+        "d3_neg_004_repro_not_sensitive",
+        "Test of a fix also passes on the base code",
+        _repro_case("self.assertGreater(calc.answer(), 0)"),
+        expected_exit=1,
+        expected_errors=frozenset({"REPRO_NOT_SENSITIVE"}),
+        repro_status="NOT_SENSITIVE",
+    ),
+    EvidenceCase(
+        "D4-POS-001",
+        "d4_pos_001_repro_verified",
+        "Test of a fix fails on the base code and passes on head",
+        _repro_case("self.assertEqual(calc.answer(), 42)", build_cmd=True),
+        required_notices=frozenset({"REPRO_VERIFIED"}),
+        repro_status="VERIFIED",
+    ),
+    EvidenceCase(
+        "MIN-FIX",
+        "min_fix_no_test_skipped",
+        "Minimal fix without test changes is not penalized",
+        _build_min_fix,
+        required_notices=frozenset({"REPRO_SKIPPED"}),
+        repro_status="SKIPPED",
+    ),
 )

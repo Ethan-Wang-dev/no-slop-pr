@@ -1,189 +1,178 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="920" height="340" role="img" aria-labelledby="title desc">
-  <title id="title">no-slop-pr v0.4.0 — 3-Layer Acyclic DAG Architecture</title>
-  <desc id="desc">Three-layer acyclic DAG architecture enforced by tests/test_architecture.py. Layer 2 (CLI and Commands): cli.py and commands/{run, triage, gate, review, init}.py. Layer 1 (Deterministic Engines and Blueprint): pipeline/{runner, state, guards}, intake/{github, brief, sanitize}, checks/{engine, diff, hygiene}, verify, agent_runner, and formatting. Layer 0 (Zero-Dep Core): models.py, git_ops.py, config.py, and prompts.py. Dependencies flow strictly downward with zero cycles, zero third-party imports, a 6-file bundled Agent Skill, and off-repo atomic checkpoints.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 350" width="920" height="350" role="img" aria-labelledby="title desc" stroke-linecap="round" stroke-linejoin="round" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">
+  <title id="title">no-slop-pr v0.4.1 architecture: 3-layer acyclic DAG</title>
+  <desc id="desc">Whiteboard sketch of three stacked layers. Layer 2, CLI and Commands, imports down into Layer 1, Deterministic Engines and Blueprint, which imports down into Layer 0, the Zero-Dep Core. Four side notes cover AST-enforced DAG tests, zero third-party dependencies, the 6-file bundled skill, and off-repo checkpoints.</desc>
   <defs>
-    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
-      <circle cx="1" cy="1" r="0.85" fill="#21262d"/>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1" fill="#2E2D29"/>
     </pattern>
-    <radialGradient id="glow" cx="38%" cy="0%" r="76%" fx="38%" fy="0%">
-      <stop offset="0%" stop-color="#a371f7" stop-opacity="0.08"/>
-      <stop offset="55%" stop-color="#58a6ff" stop-opacity="0.04"/>
-      <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="l2c"><rect x="20" y="40" width="656" height="64" rx="10"/></clipPath>
-    <clipPath id="l1c"><rect x="20" y="122" width="656" height="98" rx="10"/></clipPath>
-    <clipPath id="l0c"><rect x="20" y="238" width="656" height="64" rx="10"/></clipPath>
+    <style>
+      .frame { fill: none; stroke: #3A3833; stroke-width: 1.5; }
+      .card { fill: #22211E; stroke: #EFECE6; stroke-width: 1.5; }
+      .chip { fill: #282723; stroke: #A8A29E; stroke-width: 1.1; }
+      .inner { fill: #22211E; stroke: #A8A29E; stroke-width: 1; }
+      .label { fill: #22211E; stroke: #78716C; stroke-width: 1; }
+      .mint { fill: #182920; stroke: #4ADE80; stroke-width: 1.6; }
+      .core { fill: #22211E; stroke: #4ADE80; stroke-width: 1.1; }
+      .sticky { fill: #2A2618; stroke: #FBBF24; stroke-width: 1.4; }
+      .tape { fill: #2A2618; stroke: #FBBF24; stroke-width: 1; }
+      .dash { stroke-dasharray: 6 4.5; }
+      .ink { fill: none; stroke: #EFECE6; stroke-width: 1.6; }
+      .ink-thin { fill: none; stroke: #EFECE6; stroke-width: 0.8; }
+      .guide { fill: none; stroke: #78716C; stroke-width: 1.1; }
+      .green { fill: none; stroke: #4ADE80; stroke-width: 2; }
+      .green-thin { fill: none; stroke: #4ADE80; stroke-width: 0.9; }
+      .amber { fill: none; stroke: #FBBF24; stroke-width: 1.1; }
+      .red { fill: none; stroke: #F87171; stroke-width: 1.5; }
+      .hand { font-family: 'Virgil', 'Segoe Print', 'Chalkboard SE', 'Bradley Hand', 'Comic Sans MS', cursive, sans-serif; }
+      .t1 { fill: #EFECE6; }
+      .t2 { fill: #A8A29E; }
+      .tg { fill: #4ADE80; }
+      .b { font-weight: 700; }
+    </style>
   </defs>
-  <style>
-    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .eyebrow { font-size: 10px; font-weight: 600; letter-spacing: 1.7px; fill: #8b949e; }
-    .eyebrow-brand { letter-spacing: 0.4px; fill: #e6edf3; }
-    .layer-tag { font-size: 9.2px; font-weight: 650; letter-spacing: 0.5px; }
-    .layer-title { font-size: 11.8px; font-weight: 650; fill: #e6edf3; }
-    .layer-meta { font-size: 9.8px; font-weight: 450; fill: #8b949e; }
-    .mod-main { font-size: 10px; font-weight: 600; fill: #e6edf3; }
-    .mod-sub { font-size: 9.6px; font-weight: 450; fill: #8b949e; }
-    .edge-txt { font-size: 8.8px; font-weight: 600; fill: #8b949e; letter-spacing: 0.3px; }
-    .side-title { font-size: 10.4px; font-weight: 650; fill: #e6edf3; }
-    .side-sub { font-size: 9.6px; font-weight: 450; fill: #8b949e; }
-    .footer { font-size: 10.2px; font-weight: 450; fill: #8b949e; }
-    .footer-em { font-weight: 600; fill: #c9d1d9; }
-    .flow { stroke-dasharray: 3 4; animation: dash 1.6s linear infinite; }
-    .l2 { animation: pulse 9s ease-in-out infinite; animation-delay: 0s; }
-    .l1 { animation: pulse 9s ease-in-out infinite; animation-delay: 3s; }
-    .l0 { animation: pulse 9s ease-in-out infinite; animation-delay: 6s; }
-    @keyframes dash { from { stroke-dashoffset: 14; } to { stroke-dashoffset: 0; } }
-    @keyframes pulse { 0%, 100% { stroke-opacity: 0.25; } 12%, 22% { stroke-opacity: 0.90; } 34% { stroke-opacity: 0.25; } }
-    @media (prefers-reduced-motion: reduce) {
-      .flow, .l2, .l1, .l0 { animation: none !important; }
-      .l2, .l1, .l0 { stroke-opacity: 0.55; }
-    }
-  </style>
 
   <!-- Canvas -->
-  <rect x="1" y="1" width="918" height="338" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-  <rect x="2" y="2" width="916" height="336" rx="13" fill="url(#grid)" opacity="0.7"/>
-  <rect x="2" y="2" width="916" height="336" rx="13" fill="url(#glow)"/>
+  <rect x="0" y="0" width="920" height="350" fill="#181816"/>
+  <rect x="0" y="0" width="920" height="350" fill="url(#dots)"/>
+  <path class="frame" d="M8 4.5 Q230 3 460 4.6 Q700 5.6 912 3.8 Q916 4 916 8 Q917.2 180 915.6 342 Q915.6 346 912 346 Q690 347.2 460 345.6 Q220 344.8 8 346.4 Q4 346 4.2 342 Q3 170 4.4 8 Q4.4 4.6 8 4.5 Z"/>
 
   <!-- Eyebrow -->
-  <text x="460" y="24" text-anchor="middle" class="sans eyebrow"><tspan class="mono eyebrow-brand">no-slop-pr v0.4.0</tspan>&#160;&#160;·&#160;&#160;3-LAYER ACYCLIC DAG ARCHITECTURE</text>
+  <text class="hand t1" x="22" y="25" font-size="11"><tspan class="b">no-slop-pr v0.4.1</tspan><tspan class="t2"> — 3-Layer Acyclic DAG Architecture</tspan></text>
+  <path class="guide" d="M22 31.6 Q90 29.8 170 31.2 Q235 32.4 302 30.6"/>
+  <path class="guide" d="M26 33.6 Q70 32.6 124 33.4"/>
 
-  <!-- Layer 2: CLI & Commands -->
-  <g>
-    <rect x="20" y="40" width="656" height="64" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="20" y="40" width="4" height="64" fill="#a371f7" clip-path="url(#l2c)"/>
-    <rect x="20" y="40" width="656" height="64" rx="10" fill="none" stroke="#a371f7" stroke-width="1.3" class="l2"/>
+  <!-- Layer 2 -->
+  <g id="layer-2">
+    <path class="card" d="M26 42.5 Q180 40.5 343 42.3 Q510 43.8 660 41.8 Q666 42 666 48 Q667.2 78 665.6 106 Q665.5 112 660 112 Q500 113.2 343 111.6 Q180 110.6 26 112.3 Q20 112 20.2 106 Q18.8 76 20.3 48 Q20.4 42.4 26 42.5 Z"/>
+    <path class="ink-thin" d="M23 44 Q190 43.6 350 41.2 Q520 41.6 663 43.6 M664.4 45 Q664.6 80 667 109 M662 110.6 Q480 111 330 113 Q170 112.8 24 110.8 M21.8 109 Q21.4 74 18.9 46"/>
+    <path class="sticky" d="M35 49.2 Q60 48 85 49 Q88 49 88 52 Q88.8 57 87.9 62 Q88 65 85 65 Q60 66 35 64.9 Q32 65 32.1 62 Q31.3 57 32 52 Q32 49.1 35 49.2 Z"/>
+    <text class="t1 b" x="60" y="60.4" font-size="9.2" text-anchor="middle">LAYER 2</text>
+    <text class="hand t1 b" x="98" y="62" font-size="13">CLI &amp; Commands</text>
+    <text class="hand t2" x="652" y="61" font-size="10.5" text-anchor="end">Entrypoints · Dispatch</text>
 
-    <rect x="34" y="49" width="58" height="17" rx="8.5" fill="#231934" stroke="#8957e5" stroke-width="0.9"/>
-    <text x="63" y="60.5" text-anchor="middle" class="mono layer-tag" fill="#d2a8ff">LAYER 2</text>
-    <text x="102" y="61" class="sans layer-title">CLI &amp; Commands</text>
-    <text x="662" y="61" text-anchor="end" class="sans layer-meta">Entrypoints · Command Dispatch</text>
+    <path class="chip" d="M36 76.3 Q70 74.9 102 76 Q106 76 106 80 Q106.9 88 105.8 97 Q105.8 101 102 101 Q68 102.2 36 100.8 Q32 101 32.2 97 Q31.2 88 32 80 Q32 76.2 36 76.3 Z"/>
+    <text class="t1" x="69" y="91.8" font-size="9.6" text-anchor="middle">cli.py</text>
+    <path class="chip" d="M118 75.9 Q166 77.2 212 75.8 Q216 76 216 80 Q215.2 89 216.2 97 Q216 101.2 212 101 Q164 99.8 118 101.2 Q114 101 114 97 Q114.9 88 113.8 80 Q114 75.8 118 75.9 Z"/>
+    <text class="t1" x="165" y="91.8" font-size="9.6" text-anchor="middle">__main__.py</text>
 
-    <!-- cli.py chip -->
-    <rect x="34" y="72" width="114" height="24" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="91" y="87.5" text-anchor="middle" class="mono mod-main" fill="#d2a8ff">cli.py</text>
-
-    <!-- commands/{...}.py group -->
-    <rect x="158" y="72" width="504" height="24" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="170" y="87.5" class="mono" font-size="9.8" font-weight="600" fill="#d2a8ff">commands/</text>
-    <rect x="238" y="76" width="68" height="16" rx="4" fill="#231934" stroke="#6e40c9" stroke-width="0.8"/>
-    <text x="272" y="87" text-anchor="middle" class="mono" font-size="9.3" fill="#e6edf3">run.py</text>
-    <rect x="314" y="76" width="84" height="16" rx="4" fill="#231934" stroke="#6e40c9" stroke-width="0.8"/>
-    <text x="356" y="87" text-anchor="middle" class="mono" font-size="9.3" fill="#e6edf3">triage.py</text>
-    <rect x="406" y="76" width="76" height="16" rx="4" fill="#231934" stroke="#6e40c9" stroke-width="0.8"/>
-    <text x="444" y="87" text-anchor="middle" class="mono" font-size="9.3" fill="#e6edf3">gate.py</text>
-    <rect x="490" y="76" width="86" height="16" rx="4" fill="#231934" stroke="#6e40c9" stroke-width="0.8"/>
-    <text x="533" y="87" text-anchor="middle" class="mono" font-size="9.3" fill="#e6edf3">review.py</text>
-    <rect x="584" y="76" width="68" height="16" rx="4" fill="#231934" stroke="#6e40c9" stroke-width="0.8"/>
-    <text x="618" y="87" text-anchor="middle" class="mono" font-size="9.3" fill="#e6edf3">init.py</text>
+    <path class="chip" d="M230 76.2 Q340 74.6 440 76 Q550 77 650 75.7 Q654 76 654 80 Q655 89 653.8 97 Q654 101.2 650 101 Q540 102.4 440 101 Q330 100 230 101.2 Q226 101 226.2 97 Q225 88 226 80 Q226 76.1 230 76.2 Z"/>
+    <text class="t1 b" x="236" y="91.8" font-size="10">commands/</text>
+    <path class="inner" d="M311 80.2 Q335 79.2 359 80 Q362 80 362 83 Q362.7 88 361.9 94 Q362 97 359 97 Q335 97.9 311 96.9 Q308 97 308.1 94 Q307.3 88 308 83 Q308 80.1 311 80.2 Z"/>
+    <text class="t1" x="335" y="91.7" font-size="9.2" text-anchor="middle">run.py</text>
+    <path class="inner" d="M373 79.9 Q404 80.9 435 79.8 Q438 80 438 83 Q437.4 88 438.1 94 Q438 97.1 435 97 Q404 96.1 373 97.1 Q370 97 370 94 Q370.7 88 369.9 83 Q370 79.8 373 79.9 Z"/>
+    <text class="t1" x="404" y="91.7" font-size="9.2" text-anchor="middle">triage.py</text>
+    <path class="inner" d="M449 80.1 Q476 79 503 80.1 Q506 80 506 83 Q506.8 89 506 94 Q505.9 97 503 97 Q476 98 449 97 Q446 97 446 94 Q445.2 89 446.1 83 Q446 80 449 80.1 Z"/>
+    <text class="t1" x="476" y="91.7" font-size="9.2" text-anchor="middle">gate.py</text>
+    <path class="inner" d="M517 80 Q548 80.9 579 79.9 Q582 80 582 83 Q581.3 88 582.1 94 Q582 97 579 97.1 Q548 96.2 517 97 Q514 97 513.9 94 Q514.7 89 514 83 Q514 79.9 517 80 Z"/>
+    <text class="t1" x="548" y="91.7" font-size="9.2" text-anchor="middle">review.py</text>
+    <path class="inner" d="M593 80.2 Q618 79.1 643 80 Q646 80 646 83 Q646.7 88 645.9 94 Q646 97 643 97 Q618 97.8 593 96.9 Q590 97 590 94 Q589.3 88 590 83 Q590 80.1 593 80.2 Z"/>
+    <text class="t1" x="618" y="91.7" font-size="9.2" text-anchor="middle">init.py</text>
   </g>
 
-  <!-- Downward Arrows L2 -> L1 -->
-  <g>
-    <line x1="160" y1="104" x2="160" y2="117" stroke="#a371f7" stroke-width="1.5" class="flow"/>
-    <polygon points="160,121.5 156.5,115.5 163.5,115.5" fill="#a371f7"/>
-    <line x1="536" y1="104" x2="536" y2="117" stroke="#a371f7" stroke-width="1.5" class="flow"/>
-    <polygon points="536,121.5 532.5,115.5 539.5,115.5" fill="#a371f7"/>
-    <rect x="276" y="106" width="144" height="14" rx="7" fill="#161b22" stroke="#30363d" stroke-width="0.9"/>
-    <text x="348" y="115.8" text-anchor="middle" class="mono edge-txt">imports down only</text>
+  <!-- Connector: Layer 2 to Layer 1 -->
+  <g id="connector-2-1">
+    <path class="ink" d="M140.4 115 Q138.8 121 140 129 M135 123.6 Q137.8 126 140 129.2 Q142 125.8 145.2 123.4"/>
+    <path class="ink" d="M539.7 115 Q541.2 122 540 129 M534.8 123.4 Q537.9 125.8 540 129.2 Q542.3 126 545 123.7"/>
+    <path class="label" d="M282 114.7 Q343 113.4 404 114.5 Q408 114.5 408 118 Q408.7 122 407.9 126 Q408 129.5 404 129.4 Q343 130.5 282 129.5 Q278 129.5 278.1 126 Q277.3 122 278 118 Q278 114.6 282 114.7 Z"/>
+    <text class="hand t1" x="343" y="125.5" font-size="10" text-anchor="middle">imports down only</text>
+    <path class="red" d="M424.2 128.6 Q425 122 424 115.6 M420.2 119.8 Q422.4 118 424 115.4 Q425.8 118 428.2 119.6 M417.4 117.6 Q424 121.4 431 127"/>
   </g>
 
-  <!-- Layer 1: Deterministic Engines & Blueprint -->
-  <g>
-    <rect x="20" y="122" width="656" height="98" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="20" y="122" width="4" height="98" fill="#58a6ff" clip-path="url(#l1c)"/>
-    <rect x="20" y="122" width="656" height="98" rx="10" fill="none" stroke="#58a6ff" stroke-width="1.3" class="l1"/>
+  <!-- Layer 1 -->
+  <g id="layer-1">
+    <path class="card" d="M26 131.8 Q190 133.6 343 132 Q500 130.4 660 132.3 Q666 132 665.8 138 Q664.8 184 666.2 228 Q666 234 660 233.8 Q510 232.6 343 234.2 Q170 235.4 26 233.7 Q20 234 20 228 Q21.4 182 19.8 138 Q20 131.7 26 131.8 Z"/>
+    <path class="ink-thin" d="M23 133.4 Q180 131.4 338 133.2 Q510 133.2 663 130.9 M667 135 Q666.6 186 664.6 231 M663 235 Q500 234.8 350 232.8 Q180 233 23 235 M18.8 231 Q19.2 180 21.4 135"/>
+    <path class="chip" d="M35 139 Q60 140 85 138.9 Q88 139 88 142 Q87.3 147 88.1 152 Q88 155 85 155.1 Q60 154 35 155 Q32 155 31.9 152 Q32.7 147 32 142 Q32 138.9 35 139 Z"/>
+    <text class="t1 b" x="60" y="150.4" font-size="9.2" text-anchor="middle">LAYER 1</text>
+    <text class="hand t1 b" x="98" y="152" font-size="13">Deterministic Engines &amp; Blueprint</text>
+    <text class="hand t2" x="652" y="151" font-size="10.5" text-anchor="end">Blueprint · Intake · Checks</text>
 
-    <rect x="34" y="131" width="58" height="17" rx="8.5" fill="#13233a" stroke="#1f6feb" stroke-width="0.9"/>
-    <text x="63" y="142.5" text-anchor="middle" class="mono layer-tag" fill="#79c0ff">LAYER 1</text>
-    <text x="102" y="143" class="sans layer-title">Deterministic Engines &amp; Blueprint</text>
-    <text x="662" y="143" text-anchor="end" class="sans layer-meta">State Machine · Intake · Guards · Checks</text>
+    <path class="chip" d="M36 160.2 Q150 158.6 264 160 Q268 160 268 164 Q269 178 267.8 192 Q268 196 264 196 Q150 197.4 36 195.8 Q32 196 32.2 192 Q31 178 32 164 Q32 160.1 36 160.2 Z"/>
+    <text class="t1 b" x="42" y="174.6" font-size="10">pipeline/</text>
+    <text class="t2" x="106" y="174.6" font-size="9.5">{runner, state, guards}</text>
+    <text class="t2" x="106" y="188.6" font-size="9.5">{hydrate, handoff, usage}</text>
+    <path class="chip" d="M283 159.9 Q370 161.3 457 159.8 Q461 160 461 164 Q460 178 461.2 192 Q461 196.1 457 196 Q370 194.8 283 196.2 Q279 196 279 192 Q280 177 278.8 164 Q279 159.8 283 159.9 Z"/>
+    <text class="t1 b" x="289" y="174.6" font-size="10">intake/</text>
+    <text class="t2" x="289" y="188.6" font-size="9.5">{github, brief, sanitize}</text>
+    <path class="chip" d="M476 160.1 Q560 158.8 650 160.2 Q654 160 654 164 Q655.1 179 654 192 Q653.9 196 650 195.9 Q565 197.3 476 196 Q472 196 472 192 Q470.9 178 472.1 164 Q472 160 476 160.1 Z"/>
+    <text class="t1 b" x="482" y="174.6" font-size="10">checks/</text>
+    <text class="t2" x="482" y="188.6" font-size="9.5">{engine, diff, hygiene}</text>
 
-    <!-- Row 1: Subpackages -->
-    <rect x="34" y="155" width="206" height="26" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="137" y="171.5" text-anchor="middle" class="mono" font-size="9.4"><tspan font-weight="650" fill="#79c0ff">pipeline/</tspan><tspan fill="#c9d1d9">{runner, state, guards}</tspan></text>
-
-    <rect x="248" y="155" width="208" height="26" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="352" y="171.5" text-anchor="middle" class="mono" font-size="9.4"><tspan font-weight="650" fill="#79c0ff">intake/</tspan><tspan fill="#c9d1d9">{github, brief, sanitize}</tspan></text>
-
-    <rect x="464" y="155" width="198" height="26" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="563" y="171.5" text-anchor="middle" class="mono" font-size="9.4"><tspan font-weight="650" fill="#79c0ff">checks/</tspan><tspan fill="#c9d1d9">{engine, diff, hygiene}</tspan></text>
-
-    <!-- Row 2: Flat Layer 1 Engines -->
-    <rect x="34" y="187" width="206" height="24" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="137" y="202.5" text-anchor="middle" class="mono" font-size="9.5"><tspan font-weight="650" fill="#e6edf3">verify</tspan><tspan fill="#8b949e"> · receipt contract</tspan></text>
-
-    <rect x="248" y="187" width="208" height="24" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="352" y="202.5" text-anchor="middle" class="mono" font-size="9.5"><tspan font-weight="650" fill="#e6edf3">agent_runner</tspan><tspan fill="#8b949e"> · CLI adapters</tspan></text>
-
-    <rect x="464" y="187" width="198" height="24" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="563" y="202.5" text-anchor="middle" class="mono" font-size="9.5"><tspan font-weight="650" fill="#e6edf3">formatting</tspan><tspan fill="#8b949e"> · CLI output</tspan></text>
+    <path class="chip" d="M36 203 Q132 204.3 228 202.9 Q232 203 232 207 Q231.2 214 232.1 222 Q232 226 228 226.1 Q132 224.9 36 226 Q32 226 31.9 222 Q32.8 214 32 207 Q32 202.9 36 203 Z"/>
+    <text class="t1" x="132" y="218" font-size="9.5" text-anchor="middle">verify<tspan class="t2"> · receipt contract</tspan></text>
+    <path class="chip" d="M247 203.2 Q343 201.8 439 203 Q443 203 443 207 Q443.9 215 442.9 222 Q443 226 439 226 Q343 227.2 247 225.9 Q243 226 243.1 222 Q242.1 214 243 207 Q243 203.1 247 203.2 Z"/>
+    <text class="t1" x="343" y="218" font-size="9.5" text-anchor="middle">agent_runner<tspan class="t2"> · CLI adapters</tspan></text>
+    <path class="chip" d="M458 202.9 Q556 204.1 650 203 Q654 203 654 207 Q653.1 214 654.1 222 Q654 226.1 650 226 Q552 225 458 226.2 Q454 226 454 222 Q454.9 215 453.9 207 Q454 202.8 458 202.9 Z"/>
+    <text class="t1" x="554" y="218" font-size="9.5" text-anchor="middle">formatting<tspan class="t2"> · CLI output</tspan></text>
   </g>
 
-  <!-- Downward Arrows L1 -> L0 -->
-  <g>
-    <line x1="160" y1="220" x2="160" y2="233" stroke="#58a6ff" stroke-width="1.5" class="flow"/>
-    <polygon points="160,237.5 156.5,231.5 163.5,231.5" fill="#58a6ff"/>
-    <line x1="536" y1="220" x2="536" y2="233" stroke="#58a6ff" stroke-width="1.5" class="flow"/>
-    <polygon points="536,237.5 532.5,231.5 539.5,231.5" fill="#58a6ff"/>
-    <rect x="256" y="222" width="184" height="14" rx="7" fill="#161b22" stroke="#30363d" stroke-width="0.9"/>
-    <text x="348" y="231.8" text-anchor="middle" class="mono edge-txt">strictly acyclic · 0 cycles</text>
+  <!-- Connector: Layer 1 to Layer 0 -->
+  <g id="connector-1-0">
+    <path class="ink" d="M139.7 237 Q141.1 244 140 251 M134.8 245.4 Q138 247.7 140 251.2 Q142.4 248 145 245.7"/>
+    <path class="ink" d="M540.3 237 Q538.9 243 540 251 M535 245.7 Q537.7 248 540 251.2 Q542.1 247.8 545.2 245.4"/>
+    <path class="label" d="M257 236.4 Q343 237.6 429 236.5 Q433 236.5 433 240 Q432.3 244 433.1 248 Q433 251.5 429 251.6 Q343 250.5 257 251.5 Q253 251.5 252.9 248 Q253.7 244 253 240 Q253 236.3 257 236.4 Z"/>
+    <text class="hand t1" x="343" y="247.5" font-size="10" text-anchor="middle">strictly acyclic · 0 cycles</text>
   </g>
 
-  <!-- Layer 0: Zero-Dep Core -->
-  <g>
-    <rect x="20" y="238" width="656" height="64" rx="10" fill="#101f19" stroke="#238636" stroke-width="1"/>
-    <rect x="20" y="238" width="4" height="64" fill="#3fb950" clip-path="url(#l0c)"/>
-    <rect x="20" y="238" width="656" height="64" rx="10" fill="none" stroke="#3fb950" stroke-width="1.3" class="l0"/>
+  <!-- Layer 0 -->
+  <g id="layer-0">
+    <path class="mint" d="M26 254.3 Q170 252.6 343 254.1 Q520 255.5 660 253.8 Q666 254 666 260 Q667 284 665.7 308 Q665.8 314 660 314 Q500 315.2 343 313.7 Q190 312.8 26 314.2 Q20 314 20.2 308 Q19 284 20.2 260 Q20.2 254.3 26 254.3 Z"/>
+    <path class="green-thin" d="M23 255.8 Q180 255.6 345 253 Q510 253.2 663 255.4 M664.4 257 Q664.8 286 667 311 M662 312.6 Q490 313 340 315 Q180 314.8 24 312.8 M21.8 311 Q21.4 282 18.9 257"/>
+    <path class="core" d="M35 260.2 Q60 259.1 85 260 Q88 260 88 263 Q88.8 268 87.9 273 Q88 276 85 276 Q60 277 35 275.9 Q32 276 32.1 273 Q31.3 268 32 263 Q32 260.1 35 260.2 Z"/>
+    <text class="tg b" x="60" y="271.4" font-size="9.2" text-anchor="middle">LAYER 0</text>
+    <text class="hand t1 b" x="98" y="273" font-size="13">Zero-Dep Core</text>
+    <text class="hand tg" x="652" y="272" font-size="10.5" text-anchor="end">Python 3.10+ stdlib only</text>
 
-    <rect x="34" y="247" width="58" height="17" rx="8.5" fill="#12261e" stroke="#2ea043" stroke-width="0.9"/>
-    <text x="63" y="258.5" text-anchor="middle" class="mono layer-tag" fill="#56d364">LAYER 0</text>
-    <text x="102" y="259" class="sans layer-title">Zero-Dep Core</text>
-    <text x="662" y="259" text-anchor="end" class="sans layer-meta">Python 3.10+ stdlib only</text>
-
-    <!-- 4 Core Modules -->
-    <rect x="34" y="270" width="150" height="24" rx="6" fill="#0d1117" stroke="#238636" stroke-width="0.9"/>
-    <text x="109" y="285.5" text-anchor="middle" class="mono" font-size="9.6"><tspan font-weight="650" fill="#56d364">models.py</tspan><tspan fill="#8b949e"> · types</tspan></text>
-
-    <rect x="194" y="270" width="150" height="24" rx="6" fill="#0d1117" stroke="#238636" stroke-width="0.9"/>
-    <text x="269" y="285.5" text-anchor="middle" class="mono" font-size="9.6"><tspan font-weight="650" fill="#56d364">git_ops.py</tspan><tspan fill="#8b949e"> · git</tspan></text>
-
-    <rect x="354" y="270" width="149" height="24" rx="6" fill="#0d1117" stroke="#238636" stroke-width="0.9"/>
-    <text x="428.5" y="285.5" text-anchor="middle" class="mono" font-size="9.6"><tspan font-weight="650" fill="#56d364">config.py</tspan><tspan fill="#8b949e"> · YAML</tspan></text>
-
-    <rect x="513" y="270" width="149" height="24" rx="6" fill="#0d1117" stroke="#238636" stroke-width="0.9"/>
-    <text x="587.5" y="285.5" text-anchor="middle" class="mono" font-size="9.6"><tspan font-weight="650" fill="#56d364">prompts.py</tspan><tspan fill="#8b949e"> · spec</tspan></text>
+    <path class="core" d="M36 282.2 Q106 280.8 176 282 Q180 282 180 286 Q180.9 293 179.9 301 Q180 305 176 305 Q106 306.2 36 304.9 Q32 305 32.1 301 Q31.1 293 32 286 Q32 282.1 36 282.2 Z"/>
+    <text class="t1" x="106" y="297" font-size="9.6" text-anchor="middle">models.py<tspan class="t2"> · types</tspan></text>
+    <path class="core" d="M194 281.9 Q264 283.2 334 281.8 Q338 282 338 286 Q337.1 294 338.1 301 Q338 305.1 334 305 Q264 303.9 194 305.1 Q190 305 190 301 Q190.9 293 189.9 286 Q190 281.8 194 281.9 Z"/>
+    <text class="t1" x="264" y="297" font-size="9.6" text-anchor="middle">git_ops.py<tspan class="t2"> · git</tspan></text>
+    <path class="core" d="M352 282.1 Q420 280.9 492 282.2 Q496 282 496 286 Q497 294 496 301 Q495.9 305 492 304.9 Q424 306.3 352 305 Q348 305 348 301 Q347.1 294 348.1 286 Q348 282 352 282.1 Z"/>
+    <text class="t1" x="422" y="297" font-size="9.6" text-anchor="middle">config.py<tspan class="t2"> · YAML</tspan></text>
+    <path class="core" d="M510 282 Q582 283.1 650 281.9 Q654 282 654 286 Q653.2 293 654.1 301 Q654 305 650 305.1 Q578 304 510 305 Q506 305 505.9 301 Q506.9 294 506 286 Q506 281.9 510 282 Z"/>
+    <text class="t1" x="580" y="297" font-size="9.6" text-anchor="middle">prompts.py<tspan class="t2"> · spec</tspan></text>
   </g>
 
-  <!-- Right Side Callout Pills (y = 40..302, 4 cards x 58px + 3 gaps x 10px = 262px) -->
-  <g>
-    <!-- Callout 1 -->
-    <rect x="692" y="40" width="208" height="58" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <circle cx="708" cy="60" r="3.8" fill="#a371f7"/>
-    <text x="718" y="63.5" class="sans side-title">AST-Enforced Acyclic DAG</text>
-    <text x="704" y="83" class="mono side-sub">tests/test_architecture.py</text>
+  <!-- Side note 1: AST-enforced DAG -->
+  <g id="note-dag">
+    <path class="card" d="M689 42.2 Q790 40.6 895 42 Q900 42 900 47 Q901.2 72 899.8 97 Q900 102 895 102 Q792 103.5 689 101.8 Q684 102 684.2 97 Q682.9 72 684 47 Q684 42.1 689 42.2 Z"/>
+    <path class="ink-thin" d="M686 43.6 Q760 43.4 830 41.2 M886 97.4 Q893.6 97.4 894.8 89.6 M889.6 97.2 Q894.4 96.4 894.6 92.6"/>
+    <path class="ink" d="M872.6 58.4 Q870 62 867.6 65.6 M875.6 58.4 Q878.2 62 880.4 65.6"/>
+    <circle class="card" cx="874" cy="56" r="2.7"/>
+    <circle class="card" cx="866" cy="68" r="2.7"/>
+    <circle class="card" cx="882" cy="68" r="2.7"/>
+    <text class="hand t1 b" x="698" y="67" font-size="12.5">AST-Enforced DAG</text>
+    <text class="t2" x="698" y="85" font-size="9.5">tests/test_architecture.py</text>
+  </g>
 
-    <!-- Callout 2 -->
-    <rect x="692" y="108" width="208" height="58" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <circle cx="708" cy="128" r="3.8" fill="#3fb950"/>
-    <text x="718" y="131.5" class="sans side-title">0 Third-Party Deps</text>
-    <text x="704" y="151" class="sans side-sub">Pure Python 3.10+ stdlib verified</text>
+  <!-- Side note 2: zero third-party deps -->
+  <g id="note-deps">
+    <path class="mint" d="M689 112.6 Q794 114.2 895 112.5 Q900 112.7 900 117.7 Q898.9 142 900.2 167.7 Q900 172.8 895 172.7 Q790 171.3 689 172.9 Q684 172.7 684 167.7 Q685.1 143 683.8 117.7 Q684 112.5 689 112.6 Z"/>
+    <path class="green-thin" d="M750 171.6 Q826 174 897 171.4 M685.4 116 Q684.2 138 685.6 158"/>
+    <path class="green" d="M868 136.4 Q871.2 139.4 873.2 143 Q877.4 134.4 885.6 128.4"/>
+    <text class="hand t1 b" x="698" y="137.7" font-size="12.5">0 Third-Party Deps</text>
+    <text class="t2" x="698" y="155.7" font-size="9.5">Pure Python 3.10+ stdlib</text>
+  </g>
 
-    <!-- Callout 3 -->
-    <rect x="692" y="176" width="208" height="58" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <circle cx="708" cy="196" r="3.8" fill="#d29922"/>
-    <text x="718" y="199.5" class="sans side-title">6-File Bundled Agent Skill</text>
-    <text x="704" y="219" class="mono side-sub">SKILL.md + 5 playbooks</text>
+  <!-- Side note 3: bundled skill -->
+  <g id="note-skill">
+    <path class="sticky" d="M686 183.5 Q792 181.9 898 183.2 Q900 183.3 900 185.5 Q901 208 899.8 230 Q893 236 887 243.2 Q788 244.8 686 243.1 Q684 243.3 684.1 241 Q682.9 213 684 185.5 Q684 183.4 686 183.5 Z"/>
+    <path class="amber" d="M887 243.2 Q888.6 236.6 887.4 231.2 Q893.6 231.8 899.8 230"/>
+    <path class="tape" d="M768.6 179.6 Q792 178.6 815.4 177.2 L814.2 180.2 L816 183 L814.8 185.8 L816.2 188.4 Q792 189.4 769.4 190.8 L770.6 188 L768.8 185.2 L770.2 182.4 Z"/>
+    <path class="amber" d="M779 187.2 Q782 184.4 784.6 181.6 M790 186.8 Q793 184 795.6 181 M801 186.2 Q804 183.4 806.6 180.4"/>
+    <text class="hand t1 b" x="698" y="208.3" font-size="12.5">6-File Bundled Skill</text>
+    <text class="t2" x="698" y="226.3" font-size="9.5">SKILL.md + 5 playbooks</text>
+  </g>
 
-    <!-- Callout 4 -->
-    <rect x="692" y="244" width="208" height="58" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <circle cx="708" cy="264" r="3.8" fill="#39c5cf"/>
-    <text x="718" y="267.5" class="sans side-title">Off-Repo Atomic Checkpoints</text>
-    <text x="704" y="287" class="sans side-sub">Worktrees · receipts · <tspan class="mono">--resume</tspan></text>
+  <!-- Side note 4: off-repo checkpoints -->
+  <g id="note-checkpoints">
+    <path class="card dash" d="M689 254 Q788 255.4 895 253.9 Q900 254 900 259 Q899 284 900.2 309 Q900 314.1 895 314 Q796 312.6 689 314.2 Q684 314 684 309 Q685.2 284 683.8 259 Q684 253.9 689 254 Z"/>
+    <path class="ink" d="M884.4 269.4 Q879.6 263.6 873 267 Q867.8 271 870.6 276.6 Q875.4 282 882.4 278 M880 270 Q882.6 270.2 885 269.8 Q885.4 267 885.2 264.4"/>
+    <text class="hand t1 b" x="698" y="279" font-size="12.5">Off-Repo Checkpoints</text>
+    <text class="t2" x="698" y="297" font-size="9.5">Worktrees · receipts · --resume</text>
   </g>
 
   <!-- Footer -->
-  <line x1="20" y1="314" x2="900" y2="314" stroke="#21262d" stroke-width="1"/>
-  <text x="460" y="330" text-anchor="middle" class="sans footer"><tspan class="footer-em">No upward imports</tspan>&#160;&#160;·&#160;&#160;<tspan class="footer-em">No circular dependencies</tspan>&#160;&#160;·&#160;&#160;<tspan class="footer-em">No function-body internal imports</tspan>&#160;&#160;·&#160;&#160;Single-source wheel packaging</text>
+  <path class="guide" d="M20 324.2 Q240 322.8 460 324.2 Q690 325.4 900 323.6"/>
+  <text class="hand t2" x="460" y="339" font-size="10" text-anchor="middle">No upward imports · No circular deps · No function-body internal imports · Single-source wheel</text>
 </svg>

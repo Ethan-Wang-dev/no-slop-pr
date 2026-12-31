@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from no_slop_pr.models import TRUST_NOTE, CheckResult, Finding, VerifyResult
+from no_slop_pr.models import TRUST_NOTE, CheckResult, Finding, RunState, VerifyResult
 
 
 def _format_finding(prefix: str, f: Finding) -> str:
@@ -79,4 +79,60 @@ def format_triage_human(
     if warnings:
         lines.extend(["WARNINGS:", *(f"  ! [{f.code}] {f.message}" for f in warnings)])
     lines.append(f"note: {TRUST_NOTE}")
+    return "\n".join(lines)
+
+
+def format_run_plan_human(plan: dict[str, Any]) -> str:
+    """Render a `no-slop-pr run --dry-run` blueprint plan for humans."""
+    lines = [
+        f"no-slop-pr run: DRY-RUN (run_id={plan['run_id']}, resume_from={plan['phase']})",
+        f"task: {plan['title']} (source={plan['source']}, trust={plan['trust']})",
+        f"repo: {plan['repo_root']} (base={plan['base_ref']} @ {plan['base_sha'][:12]})",
+        f"isolation: branch={plan['branch_name']} | worktree={plan['worktree_dir']}",
+        f"state_dir: {plan['state_dir']}",
+        (
+            f"agents: coder={plan['coder_agent']}:{plan['coder_model'] or '(default)'} | "
+            f"reviewer={plan['reviewer_agent']}:{plan['reviewer_model'] or '(default)'} | "
+            f"triage={plan['triage_agent']}:{plan['triage_model'] or '(default)'}"
+        ),
+        f"limits: max_rounds={plan['max_rounds']}, timeout={plan['timeout']}s, cmd_timeout={plan['cmd_timeout']}s, profile={plan['profile']}, mode={plan['mode']}",
+        "phases:",
+        *(f"  - {step}" for step in plan["phases"]),
+    ]
+    if plan.get("sanitization_notes"):
+        lines.append(f"sanitization: {'; '.join(plan['sanitization_notes'])}")
+    lines.append("note: dry-run only; no worktree created and no agents executed.")
+    return "\n".join(lines)
+
+
+def format_run_result_human(state: RunState, *, state_dir: str) -> str:
+    """Render the final outcome of a `no-slop-pr run` execution."""
+    lines = [
+        f"no-slop-pr run: {state.phase.upper()} (run_id={state.run_id})",
+        f"task: {state.brief.title} (source={state.brief.source}, trust={state.brief.trust})",
+        f"repo: {state.repo_root} (base={state.base_ref} @ {state.base_sha[:12]})",
+    ]
+    if state.branch_name and state.worktree_path:
+        lines.append(f"worktree: {state.worktree_path} (branch={state.branch_name})")
+    lines.append(f"state_dir: {state_dir}")
+    if state.repro_command:
+        lines.append(f"repro: {state.repro_command} (red_exit={state.repro_red_exit_code})")
+    if state.attempts:
+        lines.append("attempts:")
+        for att in state.attempts:
+            reasons = f" | blocked: {'; '.join(att.blocking_reasons[:3])}" if att.blocking_reasons else ""
+            lines.append(
+                f"  - round {att.round_num}: repro={att.repro_exit_code} test={att.test_exit_code} "
+                f"check={att.check_verdict or '-'} review={att.review_verdict or '-'}{reasons}"
+            )
+    if state.review_receipt_path:
+        lines.append(f"review_receipt: {state.review_receipt_path}")
+    if state.pr_draft_path:
+        lines.append(f"pr_draft: {state.pr_draft_path}")
+    if state.stop_reason:
+        lines.append(f"stop_reason: {state.stop_reason}")
+    if state.phase == "completed" and state.branch_name and state.worktree_path:
+        lines.append(
+            f"next: Not pushed. Inspect branch {state.branch_name} in {state.worktree_path} and PR draft before pushing."
+        )
     return "\n".join(lines)

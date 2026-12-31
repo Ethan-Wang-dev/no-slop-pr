@@ -19,6 +19,8 @@ packages = [
   "no_slop_pr",
   "no_slop_pr.checks",
   "no_slop_pr.commands",
+  "no_slop_pr.intake",
+  "no_slop_pr.pipeline",
   "no_slop_pr._skill_data",
   "no_slop_pr._skill_data.references",
   "no_slop_pr._hook_data",

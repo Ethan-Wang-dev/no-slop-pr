@@ -12,6 +12,31 @@ class AgentError(RuntimeError):
     """Raised when an external agent CLI command cannot produce a trustworthy verdict (exit 2)."""
 
 
+class IntakeError(ValueError):
+    """Raised when a TaskBrief or GitHub issue cannot be loaded or validated (exit 2)."""
+
+
+class PipelineError(RuntimeError):
+    """Raised when the `no-slop-pr run` blueprint pipeline hits a configuration or state error (exit 2)."""
+
+
+VALID_BRIEF_SOURCES = ("brief", "github_issue")
+VALID_TRUST_LEVELS = ("trusted", "untrusted")
+VALID_RUN_PHASES = (
+    "init",
+    "triaged",
+    "isolated",
+    "reproduced",
+    "fixing",
+    "verified",
+    "completed",
+    "dropped",
+    "failed",
+    "escalated",
+)
+TERMINAL_RUN_PHASES = frozenset({"completed", "dropped", "failed", "escalated"})
+
+
 @dataclass(frozen=True)
 class Finding:
     code: str
@@ -130,3 +155,220 @@ class VerifyResult(GateResult):
         if self.check_result is not None:
             payload["check"] = self.check_result.to_dict()
         return payload
+
+
+def _req_str(data: dict[str, Any], key: str, ctx: str, *, allow_empty: bool = False) -> str:
+    val = data.get(key)
+    if not isinstance(val, str) or (not allow_empty and not val.strip()):
+        raise ValueError(f"{ctx}: field {key!r} must be a {'non-empty ' if not allow_empty else ''}string")
+    return val
+
+
+def _opt_str(data: dict[str, Any], key: str, ctx: str) -> str | None:
+    val = data.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError(f"{ctx}: field {key!r} must be a string or null")
+    return val
+
+
+def _opt_int(data: dict[str, Any], key: str, ctx: str) -> int | None:
+    val = data.get(key)
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{ctx}: field {key!r} must be an integer or null")
+    return val
+
+
+def _str_list(data: dict[str, Any], key: str, ctx: str) -> list[str]:
+    val = data.get(key, [])
+    if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+        raise ValueError(f"{ctx}: field {key!r} must be a list of strings")
+    return list(val)
+
+
+@dataclass
+class TaskBrief:
+    source: str
+    trust: str
+    title: str
+    body: str
+    issue_url: str | None = None
+    issue_author: str | None = None
+    repro_hint: str | None = None
+    test_cmd: str | None = None
+    repro_cmd: str | None = None
+    constraints: list[str] = field(default_factory=list)
+    raw_metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.source not in VALID_BRIEF_SOURCES:
+            raise ValueError(f"TaskBrief.source must be one of {VALID_BRIEF_SOURCES}, got {self.source!r}")
+        if self.trust not in VALID_TRUST_LEVELS:
+            raise ValueError(f"TaskBrief.trust must be one of {VALID_TRUST_LEVELS}, got {self.trust!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "trust": self.trust,
+            "title": self.title,
+            "body": self.body,
+            "issue_url": self.issue_url,
+            "issue_author": self.issue_author,
+            "repro_hint": self.repro_hint,
+            "test_cmd": self.test_cmd,
+            "repro_cmd": self.repro_cmd,
+            "constraints": list(self.constraints),
+            "raw_metadata": dict(self.raw_metadata),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TaskBrief:
+        if not isinstance(data, dict):
+            raise ValueError("TaskBrief JSON must be an object")
+        meta = data.get("raw_metadata", {})
+        if not isinstance(meta, dict):
+            raise ValueError("TaskBrief: field 'raw_metadata' must be an object")
+        return cls(
+            source=_req_str(data, "source", "TaskBrief"),
+            trust=_req_str(data, "trust", "TaskBrief"),
+            title=_req_str(data, "title", "TaskBrief"),
+            body=_req_str(data, "body", "TaskBrief"),
+            issue_url=_opt_str(data, "issue_url", "TaskBrief"),
+            issue_author=_opt_str(data, "issue_author", "TaskBrief"),
+            repro_hint=_opt_str(data, "repro_hint", "TaskBrief"),
+            test_cmd=_opt_str(data, "test_cmd", "TaskBrief"),
+            repro_cmd=_opt_str(data, "repro_cmd", "TaskBrief"),
+            constraints=_str_list(data, "constraints", "TaskBrief"),
+            raw_metadata=dict(meta),
+        )
+
+
+@dataclass
+class AttemptRecord:
+    round_num: int
+    repro_exit_code: int | None = None
+    test_exit_code: int | None = None
+    check_verdict: str | None = None
+    review_verdict: str | None = None
+    blocking_reasons: list[str] = field(default_factory=list)
+    head_sha: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "round_num": self.round_num,
+            "repro_exit_code": self.repro_exit_code,
+            "test_exit_code": self.test_exit_code,
+            "check_verdict": self.check_verdict,
+            "review_verdict": self.review_verdict,
+            "blocking_reasons": list(self.blocking_reasons),
+            "head_sha": self.head_sha,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> AttemptRecord:
+        if not isinstance(data, dict):
+            raise ValueError("AttemptRecord JSON must be an object")
+        rn = data.get("round_num")
+        if isinstance(rn, bool) or not isinstance(rn, int) or rn < 1:
+            raise ValueError("AttemptRecord: field 'round_num' must be a positive integer")
+        return cls(
+            round_num=rn,
+            repro_exit_code=_opt_int(data, "repro_exit_code", "AttemptRecord"),
+            test_exit_code=_opt_int(data, "test_exit_code", "AttemptRecord"),
+            check_verdict=_opt_str(data, "check_verdict", "AttemptRecord"),
+            review_verdict=_opt_str(data, "review_verdict", "AttemptRecord"),
+            blocking_reasons=_str_list(data, "blocking_reasons", "AttemptRecord"),
+            head_sha=_opt_str(data, "head_sha", "AttemptRecord"),
+        )
+
+
+@dataclass
+class RunState:
+    run_id: str
+    repo_root: str
+    base_ref: str
+    base_sha: str
+    brief: TaskBrief
+    schema_version: int = 1
+    worktree_path: str | None = None
+    branch_name: str | None = None
+    phase: str = "init"
+    triage_receipt_path: str | None = None
+    repro_command: str | None = None
+    repro_files: dict[str, str] = field(default_factory=dict)
+    repro_red_exit_code: int | None = None
+    repro_red_output_tail: str = ""
+    attempts: list[AttemptRecord] = field(default_factory=list)
+    review_receipt_path: str | None = None
+    pr_draft_path: str | None = None
+    stop_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.schema_version != 1:
+            raise ValueError(f"Unsupported RunState schema_version: {self.schema_version!r}")
+        if self.phase not in VALID_RUN_PHASES:
+            raise ValueError(f"RunState.phase must be one of {VALID_RUN_PHASES}, got {self.phase!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "run_id": self.run_id,
+            "repo_root": self.repo_root,
+            "base_ref": self.base_ref,
+            "base_sha": self.base_sha,
+            "worktree_path": self.worktree_path,
+            "branch_name": self.branch_name,
+            "phase": self.phase,
+            "brief": self.brief.to_dict(),
+            "triage_receipt_path": self.triage_receipt_path,
+            "repro_command": self.repro_command,
+            "repro_files": dict(self.repro_files),
+            "repro_red_exit_code": self.repro_red_exit_code,
+            "repro_red_output_tail": self.repro_red_output_tail,
+            "attempts": [a.to_dict() for a in self.attempts],
+            "review_receipt_path": self.review_receipt_path,
+            "pr_draft_path": self.pr_draft_path,
+            "stop_reason": self.stop_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RunState:
+        if not isinstance(data, dict):
+            raise ValueError("RunState JSON must be an object")
+        sv = data.get("schema_version")
+        if isinstance(sv, bool) or sv != 1:
+            raise ValueError(f"Unsupported RunState schema_version: {sv!r}")
+        raw_brief = data.get("brief")
+        if not isinstance(raw_brief, dict):
+            raise ValueError("RunState: field 'brief' must be an object")
+        raw_repro_files = data.get("repro_files", {})
+        if not isinstance(raw_repro_files, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in raw_repro_files.items()
+        ):
+            raise ValueError("RunState: field 'repro_files' must be a string-to-string mapping")
+        raw_attempts = data.get("attempts", [])
+        if not isinstance(raw_attempts, list):
+            raise ValueError("RunState: field 'attempts' must be a list")
+        return cls(
+            schema_version=sv,
+            run_id=_req_str(data, "run_id", "RunState"),
+            repo_root=_req_str(data, "repo_root", "RunState"),
+            base_ref=_req_str(data, "base_ref", "RunState"),
+            base_sha=_req_str(data, "base_sha", "RunState"),
+            worktree_path=_opt_str(data, "worktree_path", "RunState"),
+            branch_name=_opt_str(data, "branch_name", "RunState"),
+            phase=_req_str(data, "phase", "RunState"),
+            brief=TaskBrief.from_dict(raw_brief),
+            triage_receipt_path=_opt_str(data, "triage_receipt_path", "RunState"),
+            repro_command=_opt_str(data, "repro_command", "RunState"),
+            repro_files=dict(raw_repro_files),
+            repro_red_exit_code=_opt_int(data, "repro_red_exit_code", "RunState"),
+            repro_red_output_tail=_req_str(data, "repro_red_output_tail", "RunState", allow_empty=True),
+            attempts=[AttemptRecord.from_dict(a) for a in raw_attempts],
+            review_receipt_path=_opt_str(data, "review_receipt_path", "RunState"),
+            pr_draft_path=_opt_str(data, "pr_draft_path", "RunState"),
+            stop_reason=_opt_str(data, "stop_reason", "RunState"),
+        )

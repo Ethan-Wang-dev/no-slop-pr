@@ -32,6 +32,8 @@ LAYER_1_ROOTS = frozenset({
     "no_slop_pr.verify",
     "no_slop_pr.agent_runner",
     "no_slop_pr.formatting",
+    "no_slop_pr.intake",
+    "no_slop_pr.pipeline",
 })
 LAYER_2_ROOTS = frozenset({
     "no_slop_pr.cli",
@@ -179,6 +181,12 @@ class TestArchitectureFitness(unittest.TestCase):
         self.assertNotIn("no_slop_pr.commands.review", self.graph["no_slop_pr.commands.triage"])
         self.assertNotIn("no_slop_pr.commands.triage", self.graph["no_slop_pr.commands.review"])
         self.assertNotIn("no_slop_pr.agent_runner", self.graph["no_slop_pr.formatting"])
+        self.assertEqual(_layer_of("no_slop_pr.commands.run"), 2)
+        for mod in self.modules:
+            if mod == "no_slop_pr.intake" or mod.startswith("no_slop_pr.intake."):
+                self.assertEqual(_layer_of(mod), 1)
+            if mod == "no_slop_pr.pipeline" or mod.startswith("no_slop_pr.pipeline."):
+                self.assertEqual(_layer_of(mod), 1)
 
     def test_all_src_modules_classify_as_prod(self) -> None:
         misclassified = [
@@ -204,6 +212,8 @@ class TestSingleSourcePackaging(unittest.TestCase):
         for expected in (
             '"no_slop_pr.checks"',
             '"no_slop_pr.commands"',
+            '"no_slop_pr.intake"',
+            '"no_slop_pr.pipeline"',
             '"no_slop_pr._skill_data"',
             '"no_slop_pr._skill_data.references"',
             '"no_slop_pr._hook_data"',

@@ -10,6 +10,7 @@ from no_slop_pr.agent_runner import AGENT_CHOICES
 from no_slop_pr.commands.gate import run_check_command, run_verify_command
 from no_slop_pr.commands.init import DEFAULT_SKILL_DIR, run_init_command
 from no_slop_pr.commands.review import run_review_command
+from no_slop_pr.commands.run import run_pipeline_command
 from no_slop_pr.commands.triage import TRIAGE_MODES, run_triage_command
 from no_slop_pr.config import VALID_PROFILES
 
@@ -18,6 +19,7 @@ _DISPATCH: dict[str, Callable[[argparse.Namespace], int]] = {
     "check": run_check_command,
     "verify": run_verify_command,
     "review": run_review_command,
+    "run": run_pipeline_command,
     "init": run_init_command,
 }
 
@@ -95,6 +97,42 @@ def build_parser() -> argparse.ArgumentParser:
     ip.add_argument("--skill-dir", default=None, help=f"Target directory for --skill (default: {DEFAULT_SKILL_DIR} inside repo)")
     ip.add_argument("--agent", action="store_true", help="Print a copy-pasteable AGENTS.md / CLAUDE.md workflow block")
     ip.add_argument("--force", action="store_true", help="Overwrite existing config, hook, or skill files")
+
+    bp = sub.add_parser("run", help="Run local blueprint Bug-to-PR closed-loop pipeline (stops before git push)")
+    bp.add_argument("--brief", default=None, help="Local TaskBrief file (.md or .json)")
+    bp.add_argument("--issue", default=None, help="GitHub Issue URL (https://github.com/<owner>/<repo>/issues/<n>); always treated as untrusted")
+    bp.add_argument("--resume", default=None, help="Resume an interrupted run from checkpoint directory or state.json")
+    bp.add_argument("--repo", default=".", help="Path inside git repository (default: .)")
+    bp.add_argument("--base", default=None, help="Base git ref (default: auto-detect, preferring origin/main)")
+    bp.add_argument("--profile", choices=VALID_PROFILES, default="oss-pr", help="Built-in gate profile (default: oss-pr)")
+    bp.add_argument("--mode", choices=TRIAGE_MODES, default="contributor", help="Triage audience mode (default: contributor)")
+    bp.add_argument("--config", default=None, help="Explicit path to .no-slop-pr.yml")
+    bp.add_argument("--no-config", action="store_true", help="Ignore base-branch .no-slop-pr.yml")
+    bp.add_argument("--coder-agent", choices=AGENT_CHOICES, default="auto", help="Coding agent CLI adapter (claude, codex, gemini, custom, or auto)")
+    bp.add_argument("--coder-cmd", default=None, help="Command for --coder-agent custom (shlex-split, supports {prompt_file})")
+    bp.add_argument("--coder-model", default=None, help="Model id for the coding agent (must differ from --reviewer-model unless --allow-same-model)")
+    bp.add_argument("--reviewer-agent", choices=AGENT_CHOICES, default="auto", help="Reviewer agent CLI adapter (claude, codex, gemini, custom, or auto)")
+    bp.add_argument("--reviewer-cmd", default=None, help="Command for --reviewer-agent custom (shlex-split, supports {prompt_file})")
+    bp.add_argument("--reviewer-model", default=None, help="Model id for the independent reviewer (must differ from --coder-model unless --allow-same-model)")
+    bp.add_argument("--triage-agent", choices=AGENT_CHOICES, default=None, help="Triage agent CLI adapter (defaults to --reviewer-agent)")
+    bp.add_argument("--triage-cmd", default=None, help="Command for --triage-agent custom (defaults to --reviewer-cmd)")
+    bp.add_argument("--triage-model", default=None, help="Model id for triage (defaults to --reviewer-model)")
+    bp.add_argument("--allow-same-model", action="store_true", help="Allow identical coder/reviewer model ids for local debugging only")
+    bp.add_argument("--repro-cmd", default=None, help="Explicit reproduction command (must fail on base before fix)")
+    bp.add_argument("--test-cmd", default=None, help="Regression test command run after fix (must pass)")
+    bp.add_argument("--max-rounds", type=int, default=2, help="Maximum bounded fix/review rounds (default: 2, max: 3)")
+    bp.add_argument("--timeout", type=int, default=360, help="Per-agent step timeout in seconds (default: 360)")
+    bp.add_argument("--cmd-timeout", type=int, default=180, help="Per local shell command timeout in seconds (default: 180)")
+    bp.add_argument("--state-dir", default=None, help="Off-repo directory for checkpoints and artifacts")
+    bp.add_argument("--worktree-dir", default=None, help="Off-repo directory for isolated git worktree (default: <state-dir>/worktree)")
+    bp.add_argument("--branch", default=None, help="Feature branch name for isolated worktree")
+    bp.add_argument("--skip-triage", action="store_true", help="Skip pre-code triage for already-triaged tasks")
+    bp.add_argument("--dry-run", action="store_true", help="Validate inputs and print blueprint plan without creating a worktree or running agents")
+    bp.add_argument("--allow-repro-edit", action="store_true", help="Allow Fix step to modify locked reproduction test files")
+    bp.add_argument("--verify-baseline", action="store_true", help="Run --test-cmd before Repro/Fix to assert a clean baseline")
+    bp.add_argument("--keep-worktree", action=argparse.BooleanOptionalAction, default=True, help="Keep isolated worktree on completion/escalation (default: true)")
+    bp.add_argument("--cleanup-on-drop", action=argparse.BooleanOptionalAction, default=True, help="Clean up worktree if triage returns DROP (default: true)")
+    bp.add_argument("--json", action="store_true", help="Emit JSON output")
     return parser
 
 

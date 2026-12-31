@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import os
 import subprocess
+from typing import Sequence
 
 
 class GitError(RuntimeError):
@@ -214,3 +215,155 @@ def worktree_snapshot(repo_root: str) -> dict[str, str]:
 def diff_worktree_snapshots(before: dict[str, str], after: dict[str, str]) -> list[str]:
     """Return sorted `git status` entries that changed, appeared, or disappeared between snapshots."""
     return sorted({k for k in after if before.get(k) != after[k]} | (before.keys() - after.keys()))
+
+
+def resolve_commit_sha(repo: str | os.PathLike[str], ref: str) -> str:
+    """Resolve `ref` to its full commit SHA, raising `GitError` if invalid or missing."""
+    cleaned = ref.strip()
+    if not cleaned or cleaned.startswith("-"):
+        raise GitError(f"Invalid git ref: {ref!r}")
+    return _git_ok(
+        os.fspath(repo),
+        ["rev-parse", "--verify", "--quiet", f"{cleaned}^{{commit}}"],
+        f"Unable to resolve commit ref {ref!r}",
+    ).strip()
+
+
+def create_worktree(
+    repo: str | os.PathLike[str],
+    worktree_path: str | os.PathLike[str],
+    branch_name: str,
+    base_ref: str,
+) -> None:
+    """Create an isolated git worktree strictly outside `repo` on a new branch off `base_ref`."""
+    real_repo = get_repo_root(os.fspath(repo))
+    wt_str = os.fspath(worktree_path)
+    real_wt = os.path.realpath(wt_str)
+    if is_inside_repo(real_repo, real_wt):
+        raise GitError(f"Worktree path must be outside the repository root: {wt_str}")
+    cleaned_branch = branch_name.strip()
+    if not cleaned_branch or cleaned_branch.startswith("-"):
+        raise GitError(f"Invalid branch name: {branch_name!r}")
+    rc_fmt, _, err_fmt = run_git(real_repo, ["check-ref-format", "--branch", cleaned_branch])
+    if rc_fmt != 0:
+        raise GitError(f"Invalid branch name {branch_name!r}: {err_fmt.strip()}")
+    if os.path.lexists(real_wt):
+        raise GitError(f"Worktree path already exists: {wt_str}")
+    base_sha = resolve_commit_sha(real_repo, base_ref)
+    parent = os.path.dirname(real_wt)
+    if parent:
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except OSError as exc:
+            raise GitError(f"Unable to create parent directory for worktree {wt_str}: {exc}") from exc
+    _git_ok(
+        real_repo,
+        ["worktree", "add", "-b", cleaned_branch, "--", real_wt, base_sha],
+        f"Failed to create git worktree at {wt_str}",
+        require_nonempty=False,
+    )
+
+
+def remove_worktree(
+    repo: str | os.PathLike[str],
+    worktree_path: str | os.PathLike[str],
+    *,
+    force: bool = False,
+) -> None:
+    """Remove an existing git worktree created for `repo`."""
+    real_repo = get_repo_root(os.fspath(repo))
+    real_wt = os.path.realpath(os.fspath(worktree_path))
+    args = ["worktree", "remove", *(["--force"] if force else []), "--", real_wt]
+    _git_ok(real_repo, args, f"Failed to remove git worktree {worktree_path}", require_nonempty=False)
+
+
+def commit_all_in_worktree(
+    worktree: str | os.PathLike[str],
+    message: str,
+    *,
+    base_sha: str | None = None,
+) -> str:
+    """Stage all changes in `worktree` and create a clean commit (no AI trailers), returning HEAD SHA."""
+    wt = os.fspath(worktree)
+    msg = message.strip()
+    if not msg:
+        raise GitError("Commit message must be non-empty")
+    if base_sha is not None:
+        head_now = get_head_sha(wt)
+        if head_now.lower() != base_sha.strip().lower():
+            _git_ok(wt, ["reset", "--soft", base_sha.strip()], "Failed to reset worktree branch to base_sha", require_nonempty=False)
+    _git_ok(wt, ["add", "-A"], "Failed to stage changes in worktree", require_nonempty=False)
+    rc_diff, _, _ = run_git(wt, ["diff", "--cached", "--quiet"])
+    if rc_diff == 0:
+        raise GitError("No changes to commit in worktree")
+    identity_args: list[str] = []
+    if run_git(wt, ["config", "user.name"])[0] != 0:
+        identity_args.extend(["-c", "user.name=no-slop-pr"])
+    if run_git(wt, ["config", "user.email"])[0] != 0:
+        identity_args.extend(["-c", "user.email=no-slop-pr@localhost"])
+    _git_ok(
+        wt,
+        [*identity_args, "-c", "commit.gpgsign=false", "commit", "-m", msg],
+        "Failed to commit changes in worktree",
+        require_nonempty=False,
+    )
+    return get_head_sha(wt)
+
+
+def hash_files(root: str | os.PathLike[str], rel_paths: Sequence[str]) -> dict[str, str]:
+    """Return `{posix_rel_path: sha256_hex}` (or `'<missing>'` if absent) for files strictly inside `root`."""
+    real_root = os.path.realpath(os.fspath(root))
+    digests: dict[str, str] = {}
+    for raw_rel in rel_paths:
+        norm = raw_rel.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if not norm or norm.startswith("/") or ".." in norm.split("/"):
+            raise GitError(f"Invalid relative path for hashing: {raw_rel!r}")
+        full = os.path.join(real_root, norm)
+        if not os.path.lexists(full):
+            digests[norm] = "<missing>"
+            continue
+        real_full = os.path.realpath(full)
+        if not is_inside_repo(real_root, real_full) or not os.path.isfile(real_full):
+            digests[norm] = "<missing>"
+            continue
+        try:
+            with open(real_full, "rb") as fh:
+                digests[norm] = hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            digests[norm] = "<missing>"
+    return digests
+
+
+def list_worktree_changed_paths(worktree: str | os.PathLike[str], base_sha: str) -> list[str]:
+    """Return sorted repo-relative POSIX paths modified, added, deleted, or untracked relative to `base_sha`."""
+    wt = os.fspath(worktree)
+    paths: set[str] = set()
+    out_diff = _git_ok(
+        wt,
+        ["diff", "--name-only", "-z", base_sha],
+        f"Failed to list worktree diff against {base_sha}",
+        require_nonempty=False,
+    )
+    for tok in out_diff.split("\x00"):
+        if tok:
+            paths.add(tok.replace("\\", "/"))
+    out_status = _git_ok(
+        wt,
+        ["status", "--porcelain", "-z", "--untracked-files=all"],
+        "Failed to inspect worktree status",
+        require_nonempty=False,
+    )
+    tokens = iter(out_status.split("\x00"))
+    for entry in tokens:
+        if len(entry) < 4:
+            continue
+        rel = entry[3:].replace("\\", "/")
+        if rel:
+            paths.add(rel)
+        if "R" in entry[:2] or "C" in entry[:2]:
+            old = next(tokens, None)
+            if old:
+                paths.add(old.replace("\\", "/"))
+    return sorted(paths)

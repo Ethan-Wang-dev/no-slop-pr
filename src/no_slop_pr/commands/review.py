@@ -16,7 +16,6 @@ from typing import Any
 
 from no_slop_pr.agent_runner import (
     TRUST_NOTE,
-    recover_json_prefix,
     require_tmp_outside,
     resolve_agent,
     run_readonly_agent,
@@ -301,28 +300,13 @@ def _misplaced_semantic_rule(item: Any) -> str | None:
     return None
 
 
-def _select_review_object(text: str) -> tuple[dict[str, Any], bool]:
-    """Return `(review object, semantic_items tail dropped)`; fail closed on conflicting objects."""
-    recovered = recover_json_prefix(text, _REQUIRED_FIELDS, "semantic_items")
-    try:
-        selected = select_json_object(text, _REQUIRED_FIELDS)
-    except AgentError:
-        if recovered is None:
-            raise
-        return recovered, True
-    if recovered is not None:
-        raise AgentError("Agent output contains conflicting review objects")
-    return selected, False
-
-
 def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bool, list[dict[str, Any]]]:
-    """Return `(legacy review, raw semantic_items, key present, misplaced/tail errors)`.
+    """Return `(legacy review, raw semantic_items, key present, misplaced errors)`.
 
-    `semantic_items` is carried through unvalidated, so a bad value or syntax error in the
-    trailing `semantic_items` payload never raises. `REV-*` entries in `findings` are dropped
-    from the legacy review and reported as misplaced.
+    Malformed JSON fails closed with `AgentError`. In valid JSON, `semantic_items` is carried
+    through unvalidated and `REV-*` entries in `findings` are dropped as misplaced.
     """
-    data, tail_dropped = _select_review_object(text)
+    data = select_json_object(text, _REQUIRED_FIELDS)
     if not isinstance(data["verdict"], str) or data["verdict"] not in VERDICT_TO_RECEIPT:
         raise ReviewError(f"Agent verdict must be one of {', '.join(VERDICT_TO_RECEIPT)}, got {data['verdict']!r}")
     if not isinstance(data["caller_reachability"], str) or data["caller_reachability"] not in REACHABILITY_VALUES:
@@ -344,9 +328,6 @@ def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bo
         findings.append({k: item[k] for k in ("file", "reason", "fix")})
     clean = {k: data[k] for k in _REQUIRED_FIELDS}
     clean["findings"] = findings
-    if tail_dropped:
-        misplaced_errors.append({"index": None, "rule_id": None, "error": "semantic_items_json_error"})
-        return clean, None, True, misplaced_errors
     return clean, data.get("semantic_items"), "semantic_items" in data, misplaced_errors
 
 

@@ -1277,10 +1277,7 @@ def build_semantic_review(
         for entry in misplaced_errors
     ]
     findings: list[SemanticFinding] = []
-    tail_failed = any(entry["error"] == "semantic_items_json_error" for entry in parse_errors)
-    if tail_failed:
-        pass
-    elif not has_key:
+    if not has_key:
         parse_errors.append(_parse_error(None, None, "missing_semantic_items"))
     elif not isinstance(raw_semantic_items, list):
         parse_errors.append(_parse_error(None, None, "not_a_list"))

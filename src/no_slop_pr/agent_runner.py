@@ -35,9 +35,6 @@ GIT_HOOK_ENV_VARS: frozenset[str] = GIT_ENV_STRIP
 
 _FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _ISSUE_URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", re.ASCII)
-_JSON_WS_RE = re.compile(r"[ \t\n\r]*")
-_OBJECT_START_RE = re.compile(r'\{(?=[ \t\n\r]*")')
-_UNDECODED = object()
 
 
 @dataclass(frozen=True)
@@ -500,26 +497,28 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
-def _extract_raw_json_candidates(raw: str) -> tuple[list[Any], str]:
-    fences = _FENCE_RE.findall(raw)
-    start, end = raw.find("{"), raw.rfind("}")
-    parsed: list[Any] = []
-    last_err = ""
-    for cand in [raw, *reversed(fences), *([raw[start:end + 1]] if 0 <= start < end else [])]:
+def _loads(text: str) -> Any:
+    try:
+        return json.loads(text, object_pairs_hook=_unique_object)
+    except RecursionError as exc:
+        raise ValueError("JSON nested too deeply") from exc
+
+
+def _parse_message(raw: str) -> list[Any]:
+    """Whole text, else the one outermost {...} span, else ```json fences (last first)."""
+    for cand in (raw, raw[raw.find("{"):raw.rfind("}") + 1]):
         try:
-            parsed.append(json.loads(cand, object_pairs_hook=_unique_object))
-        except (ValueError, RecursionError) as exc:
-            last_err = str(exc)
-    if not parsed and "\n" in raw:
-        # Not splitlines(): U+2028/U+2029/U+0085 are legal inside JSON strings.
-        for line in reversed(raw.split("\n")):
-            s = line.strip()
-            if s.startswith("{") and s.endswith("}"):
-                try:
-                    parsed.append(json.loads(s, object_pairs_hook=_unique_object))
-                except (ValueError, RecursionError) as exc:
-                    last_err = str(exc)
-    return parsed, last_err
+            return [_loads(cand)]
+        except ValueError:
+            pass
+    parts = _FENCE_RE.split(raw)  # [outside, fence, outside, fence, ..., outside]
+    for chunk in "\n".join(parts[::2]).split("{")[1:]:
+        name, closed, _ = chunk.partition("}")
+        if not closed or not name.isidentifier():  # only {placeholder} is prose
+            raise ValueError("malformed or ambiguous JSON outside ```json fences")
+    if len(parts) == 1:
+        raise ValueError("no JSON object found")
+    return [_loads(fence) for fence in reversed(parts[1::2])]  # any bad fence raises
 
 
 def _unwrap_envelope_texts(obj: Any) -> list[str]:
@@ -539,115 +538,44 @@ def _unwrap_envelope_texts(obj: Any) -> list[str]:
 
 
 def extract_json_objects(text: str) -> list[Any]:
-    """Extract parsed JSON candidates from whole stdout, ```json blocks (last first), JSONL, or CLI envelopes."""
+    """Parse one agent message from raw stdout, a CLI envelope, or a JSONL event stream."""
     raw = text.strip()
     if not raw:
         raise AgentError("Agent returned empty output; expected a JSON object")
-    parsed, last_err = _extract_raw_json_candidates(raw)
-    if not parsed:
-        raise AgentError(f"Agent output is not valid JSON ({last_err}); output starts with {raw[:120]!r}")
+    try:
+        # Not splitlines(): U+2028/U+2029/U+0085 are legal inside JSON strings.
+        events = [_loads(line) for line in raw.split("\n") if line.strip()]
+    except ValueError:
+        events = []
+    if len(events) > 1 and all(isinstance(e, dict) and isinstance(e.get("type"), str) for e in events):
+        if texts := [t for e in events for t in _unwrap_envelope_texts(e)]:
+            raw = texts[-1]  # final message only; never fall back to an earlier one
+    try:
+        parsed = _parse_message(raw)
+    except ValueError as exc:
+        raise AgentError(f"Agent output is not valid JSON ({exc}); output starts with {raw[:120]!r}") from exc
     expanded = list(parsed)
     for obj in parsed:
         for inner in _unwrap_envelope_texts(obj):
-            nested, _ = _extract_raw_json_candidates(inner)
-            expanded.extend(nested)
+            try:
+                expanded.extend(_parse_message(inner))
+            except ValueError:
+                pass  # envelope alone lacks the required fields, so select_json_object raises
     return expanded
 
 
 def select_json_object(text: str, required_fields: Sequence[str]) -> dict[str, Any]:
-    """Pick the first parsed JSON object containing all `required_fields` (or report missing fields)."""
+    """Pick the single parsed JSON object matching `required_fields`, failing closed on conflicts."""
     parsed = extract_json_objects(text)
-    data = next((d for d in parsed if isinstance(d, dict) and all(k in d for k in required_fields)), parsed[0])
+    hits = [d for d in parsed if isinstance(d, dict) and any(k in d for k in required_fields)]
+    if any(d != hits[0] for d in hits[1:]):
+        raise AgentError("Agent output contains conflicting JSON objects")
+    data = hits[0] if hits else parsed[0]
     if not isinstance(data, dict):
         raise AgentError(f"Agent JSON must be an object, got {type(data).__name__}")
     if missing := [k for k in required_fields if k not in data]:
         raise AgentError(f"Agent JSON missing required field(s): {', '.join(missing)}")
     return data
-
-
-def _skip_ws(text: str, pos: int) -> int:
-    match = _JSON_WS_RE.match(text, pos)
-    return match.end() if match else pos
-
-
-def _members_before_key(text: str, pos: int, tail_key: str) -> tuple[dict[str, Any], bool]:
-    """Decode top-level object members from just after `{`; return `(members, tail_key reached)`."""
-    decoder = json.JSONDecoder(object_pairs_hook=_unique_object)
-    members: dict[str, Any] = {}
-    try:
-        while True:
-            key, pos = decoder.raw_decode(text, _skip_ws(text, pos))
-            pos = _skip_ws(text, pos)
-            if not isinstance(key, str) or text[pos:pos + 1] != ":":
-                return members, False
-            if key in members:
-                return members, False
-            if key == tail_key:
-                return members, True
-            members[key] = _UNDECODED  # Stays set if the value below fails to decode.
-            members[key], pos = decoder.raw_decode(text, _skip_ws(text, pos + 1))
-            pos = _skip_ws(text, pos)
-            if text[pos:pos + 1] != ",":
-                return members, False
-            pos += 1
-    except (ValueError, RecursionError):
-        return members, False
-
-
-def _envelope_texts(raw: str) -> list[str]:
-    """Return agent text inside parsed CLI envelopes (dict, list of events, or JSONL), latest first."""
-    texts: list[str] = []
-    for parsed in _extract_raw_json_candidates(raw)[0]:
-        entries = reversed(parsed) if isinstance(parsed, list) else (parsed,)
-        for entry in entries:
-            texts.extend(_unwrap_envelope_texts(entry))
-    return texts
-
-
-def recover_json_prefix(
-    text: str, required_fields: Sequence[str], tail_key: str, conflict_key: str = "verdict"
-) -> dict[str, Any] | None:
-    """Recover object members decoded before a malformed `tail_key` value, or `None`.
-
-    Only the first broken review object is recoverable. A broken tail cannot be told apart from
-    sibling output, so a complete review object, a different or missing `conflict_key` value, or a
-    `conflict_key` outside every detected object is a conflict.
-    """
-    decoder = json.JSONDecoder(object_pairs_hook=_unique_object)
-    name = re.escape(conflict_key)
-    # Quoted key, or a bare key where JSON5 allows one (after `{`, `,`, a comment, or a newline).
-    key_re = re.compile(rf"""(?:["']{name}["']|(?:^|[{{,]|\*/)[ \t]*{name})\s*:""", re.MULTILINE)
-    has_complete = False
-    uncovered_keys = 0
-    broken: list[tuple[dict[str, Any], bool]] = []
-    for candidate in dict.fromkeys([text, *_envelope_texts(text)]):
-        pos = gap = 0
-        while match := _OBJECT_START_RE.search(candidate, pos):
-            try:
-                # Valid objects are skipped whole, so text quoted in their strings is never scanned.
-                obj, pos = decoder.raw_decode(candidate, match.start())
-                has_complete = has_complete or all(field in obj for field in required_fields)
-                uncovered_keys += len(key_re.findall(candidate, gap, match.start()))
-                gap = pos
-            except (ValueError, RecursionError):
-                pos = match.end()
-                members, reached = _members_before_key(candidate, pos, tail_key)
-                if reached or any(field in members for field in required_fields):
-                    broken.append((members, reached and all(field in members for field in required_fields)))
-        uncovered_keys += len(key_re.findall(candidate, gap))
-    if (has_complete or broken) and uncovered_keys > len(broken):
-        raise AgentError("Agent output contains conflicting review objects")
-    if not broken:
-        return None
-    first, recoverable = broken[0]
-    expected = first.get(conflict_key)
-    if (
-        has_complete
-        or (len(broken) > 1 and not isinstance(expected, str))
-        or any(members.get(conflict_key) != expected for members, _ in broken)
-    ):
-        raise AgentError("Agent output contains conflicting review objects")
-    return first if recoverable else None
 
 
 def validate_string_list_fields(data: dict[str, Any], fields: Sequence[str]) -> None:

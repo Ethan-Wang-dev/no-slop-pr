@@ -23,7 +23,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr 工作流程：01 发现与写前筛选（no-slop-pr triage 加 Agent Skill：只挖真 Bug、7 问止损门、可达性与分级，不过则在写代码前直接放弃）-> 02 最小修复与硬闸门（no-slop-pr check 零 Token 底线：diff 预算、测试与 sleep、密钥与泄露，不通过则本地修复）-> 03 跨模型审查（no-slop-pr review，Agent CLI：Claude、Codex 或 Gemini，4 项判断检查与绑定 HEAD 的回执，不通过则先修或放弃）-> PASS 干净的 PR，同时服务外部贡献者（上游 PR）与仓库维护者（自查 PR）" src="assets/demo-light.svg" width="860">
+  <img alt="no-slop-pr v0.4.0 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、反作弊与受保护路径拦截）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
 </picture>
 
 <sub>给 AI Agent：直接读取 <a href="llms.txt"><code>llms.txt</code></a> 获取完整参数、配置键、退出码与信任边界，或安装内置 <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>。</sub>
@@ -145,6 +145,14 @@ no-slop-pr review --skip-check --base origin/main --author-model <your-model>
 | **PR 本身** | 靠 `check` 在 `git push` 前守住最小 diff、诚实测试和零泄露的零 Token 底线 |
 | **外部贡献者** | 靠 `review` 在提上 GitHub 前拦住冷门前提和过度设计；这套做法沉淀自 9 个开源仓（合计 657k★）的 [80 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)（2026-12-30 核验） |
 | **仓库维护者** | 外部队列更干净；还能用 `--mode maintainer` 自查自己的代码库，提前揪出没注意到的竞态、静默失败与资源泄露 |
+
+## 开源维护者的真实评价
+
+<div align="center">
+<img alt="使用 no-slop-pr 工作流合入的真实开源 PR 上，来自 Playwright、Puppeteer、claude-mem、Multica、Orca、EverOS、LayerFS、dsh-purge 和 OpenIdea 维护者的真实公开评论墙" src="assets/maintainer-wall-of-love.webp" width="900">
+
+<sub>以上均为使用 <code>no-slop-pr</code> 工作流提交并合入的真实开源 PR 上，来自 GitHub 的维护者公开原话。</sub>
+</div>
 
 ## 端到端工作流：Blueprint 流水线、Skill 与独立 CLI
 
@@ -371,6 +379,18 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 | `duriantaco/skylos` | 本地 CLI 与 PR 闸门 | 多语言 AST 扫描器，检查死代码、被删或被跳过的测试、安全漏洞、幻觉依赖包与密钥 |
 | `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent 规范手册 / TS Oxlint 规则 | 过滤泛泛的 AI 界面与文案（`miqdadbadjuber`），或低信噪比 TS/JS AST 模式（`dmmulroy`） |
 | **`no-slop-pr`** | **端到端 Code CLI + Agent Skill（贡献者、维护者与日常研发通用）** | 写前 `triage`、6 文件内置 Agent Skill、本地 Blueprint 闭环 `run`（隔离 worktree、SHA-256 复现先红锁、Issue 背书门控、有界跨模型修复与审查）、零依赖静态底线（`check`）与绑定 `HEAD` 的跨模型 `review` |
+
+## 技术架构
+
+`no-slop-pr` 采用严格的三层无环 DAG（`Layer 2 -> Layer 1 -> Layer 0`），由 [tests/test_architecture.py](tests/test_architecture.py) 通过 AST 自动校验：零循环依赖、零逆向导入、零函数体内部导入、零第三方运行时依赖。
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+  <img alt="no-slop-pr v0.4.0 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、6 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
+</picture>
+</div>
 
 ## 来源与真实自测
 

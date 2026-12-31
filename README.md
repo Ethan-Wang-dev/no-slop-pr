@@ -23,7 +23,7 @@ A zero-dependency **Code CLI + Agent Skill** toolkit (`v0.4.0`) for shipping min
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="How no-slop-pr works: 01 Discover and Triage (no-slop-pr triage plus Agent Skill: real bugs only, 7-question kill-gate, reachability and tier; fails to drop before coding) -> 02 Minimal Fix and Check (no-slop-pr check, 0-token floor: diff budget, tests and sleeps, secrets and leaks; fails to fix locally) -> 03 Cross-Model Review (no-slop-pr review, agent CLI: Claude, Codex or Gemini, 4 judgment checks and HEAD-bound receipt; fails to fix first or drop) -> PASS Clean PR for contributors (upstream PR) and maintainers (self-audit PR)" src="assets/demo-light.svg" width="860">
+  <img alt="no-slop-pr v0.4.0 Blueprint Bug-to-PR closed-loop factory: accepts --issue (GitHub URL, sanitized and endorsement-gated) or --brief (bug.md for local dev and self-audit); runs 1. Triage (7-Q kill-switch and endorsement gate; DROP early with 0 worktree) -> 2. Isolate and Repro (off-repo worktree, fail-to-pass Red with SHA-256 lock) -> 3. Minimal Fix (fresh short session, Red to Green, any coding CLI) -> 4. 0-Token Check (base config lock, anti-cheat, protected paths) -> 5. Blind Review (heterogeneous model, verify receipt, SHIP), with fresh-session bounded retry (at most 2 rounds, else escalate to human) looping FAIL and FIX FIRST back to Minimal Fix, and producing a Verified Branch + pr-draft.md while stopping before git push with checkpoint --resume" src="assets/demo-light.svg" width="900">
 </picture>
 
 <sub>For AI agents: read <a href="llms.txt"><code>llms.txt</code></a> for exact flags, config keys, exit codes, and trust boundaries, or install the bundled <a href="skills/no-slop-pr/SKILL.md">Agent Skill</a>.</sub>
@@ -145,6 +145,14 @@ Across real open-source repositories, AI-generated PRs rarely fail on syntax. Th
 | **The PR** | Minimal diff, focused deterministic tests, zero leaks — `check` enforces the zero-token floor before `git push` |
 | **Contributors** | Catches niche preconditions, unreachable hardening, and over-built fixes via `review` before hitting GitHub. Built from [80 merged external code PRs](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests) across 9 open-source repos (657k★ combined), checked 2026-12-30 |
 | **Maintainers** | Cleaner incoming queue, plus `--mode maintainer` to self-audit your own codebase for unnoticed races, silent failures, and leaks |
+
+## What Maintainers Actually Wrote
+
+<div align="center">
+<img alt="Maintainer review quotes from real merged open-source PRs shipped through no-slop-pr across Playwright, Puppeteer, claude-mem, Multica, Orca, EverOS, LayerFS, dsh-purge, and OpenIdea" src="assets/maintainer-wall-of-love.webp" width="900">
+
+<sub>Verbatim public GitHub maintainer comments on real open-source PRs shipped with the <code>no-slop-pr</code> workflow.</sub>
+</div>
 
 ## End-to-End Workflow: Blueprint Runner, Skill & Standalone CLI
 
@@ -371,6 +379,18 @@ Malformed output, empty output, or missing fields exit `2`. If the reviewer CLI 
 | `duriantaco/skylos` | Local CLI & PR gate | Multi-language AST scanner for dead code, deleted/skipped tests, security issues, hallucinated packages, and secrets |
 | `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent rulebook / TS Oxlint rules | Filters generic AI UI/copy (`miqdadbadjuber`) or low-signal TS/JS AST patterns (`dmmulroy`) |
 | **`no-slop-pr`** | **End-to-end Code CLI + Agent Skill (contributors, maintainers & local dev)** | Pre-code bug `triage`, 6-file bundled Agent Skill, local Blueprint closed-loop `run` (worktree, SHA-256 Repro-First Red lock, endorsement gate, bounded cross-model fix/review), zero-dep static floor (`check`), and `HEAD`-bound cross-model `review` |
+
+## Architecture
+
+`no-slop-pr` is organized as a strict 3-layer acyclic DAG (`Layer 2 -> Layer 1 -> Layer 0`) enforced via AST inspection in [tests/test_architecture.py](tests/test_architecture.py) — zero circular imports, zero upward edges, zero function-body internal imports, and zero third-party runtime dependencies.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+  <img alt="no-slop-pr v0.4.0 3-layer acyclic DAG architecture: Layer 2 (CLI and Commands: cli.py and commands/{run, triage, gate, review, init}.py) imports down into Layer 1 (Deterministic Engines and Blueprint: pipeline/{runner, state, guards}, intake/{github, brief, sanitize}, checks/{engine, diff, hygiene}, verify, agent_runner, formatting) and Layer 0 (Zero-Dep Core: models.py, git_ops.py, config.py, prompts.py), backed by AST-enforced acyclicity, zero third-party dependencies, the 6-file bundled Agent Skill, and off-repo atomic checkpoints" src="assets/architecture-light.svg" width="900">
+</picture>
+</div>
 
 ## Origin & Real Dogfood
 

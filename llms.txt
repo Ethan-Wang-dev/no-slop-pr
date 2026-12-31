@@ -336,6 +336,11 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
 - [hooks/pre-push.example](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/hooks/pre-push.example): Safe POSIX git pre-push hook template
 - [LICENSE](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/LICENSE): MIT License
 
+### Visual Assets (`assets/`)
+- [assets/demo-dark.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/demo-dark.svg) / [assets/demo-light.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/demo-light.svg): v0.4.0 Blueprint Bug-to-PR closed-loop factory diagram (dark/light GitHub-native SVGs)
+- [assets/architecture-dark.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/architecture-dark.svg) / [assets/architecture-light.svg](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/architecture-light.svg): 3-layer acyclic DAG architecture diagram matching `tests/test_architecture.py` (dark/light SVGs)
+- [assets/maintainer-wall-of-love.webp](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/assets/maintainer-wall-of-love.webp): Public GitHub maintainer review wall from merged open-source PRs
+
 ### Bundled Agent Skill (`skills/no-slop-pr/`)
 - [skills/no-slop-pr/SKILL.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/skills/no-slop-pr/SKILL.md): Unified Agent Skill entrypoint (`run` Blueprint + standalone CLI gates)
 - [skills/no-slop-pr/references/bug-discovery-and-triage.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/skills/no-slop-pr/references/bug-discovery-and-triage.md): 5-step risk tree, Maintainer Self-Audit Playbook, caller proof, 7-question kill-switch, L1/L2/L3 sizing, and Issue Endorsement Gate

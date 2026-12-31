@@ -21,7 +21,7 @@ _CI_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$", re.IGNORECASE
 _DOC_EXT_RE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 _DOC_DIR_RE = re.compile(r"(?:^|/)docs?/", re.IGNORECASE)
 _TEST_FILE_RE = re.compile(r"(?:^|/)__tests__/|(?:\.|_)(?:test|spec)\.[^/.]+$|_test\.[^/.]+$|(?:^|/)test_[^/]+\.py$", re.IGNORECASE)
-_TEST_DIR_RE = re.compile(r"(?:^|/)tests?/", re.IGNORECASE)
+_TEST_DIR_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|testdata)/|^(?:testing|spec)/", re.IGNORECASE)
 
 
 def classify_file(path: str) -> str:
@@ -34,11 +34,13 @@ def classify_file(path: str) -> str:
         return "test"
     if base == "cmakelists.txt" or (base.startswith("requirements") and base.endswith(".txt")):
         return "prod"
-    if _DOC_EXT_RE.search(norm):
-        return "doc"
-    if _TEST_DIR_RE.search(norm):
+    test_m = _TEST_DIR_RE.search(norm)
+    doc_dir_m = _DOC_DIR_RE.search(norm)
+    if test_m and (doc_dir_m is None or test_m.start() < doc_dir_m.start()):
         return "test"
-    return "doc" if _DOC_DIR_RE.search(norm) else "prod"
+    if _DOC_EXT_RE.search(norm) or doc_dir_m:
+        return "doc"
+    return "prod"
 
 
 def is_ignored(path: str, ignore_paths: tuple[str, ...]) -> bool:

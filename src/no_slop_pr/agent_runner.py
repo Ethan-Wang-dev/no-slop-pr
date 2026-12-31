@@ -20,6 +20,17 @@ from no_slop_pr.prompts import GEMINI_INSTRUCTION
 from no_slop_pr.verify import extract_model_family
 
 PROMPT_FILE_TOKEN = "{prompt_file}"
+SENSITIVE_ENV_VARS: frozenset[str] = frozenset({
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "NPM_TOKEN",
+    "PYPI_API_TOKEN",
+})
 
 _FENCE_RE = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _ISSUE_URL_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/\d+$", re.ASCII)
@@ -48,7 +59,7 @@ ADAPTERS: dict[str, Adapter] = {
         "claude",
         "claude",
         lambda m, _inst=None: [
-            "claude", "-p", "--permission-mode", "plan", "--no-session-persistence",
+            "claude", "-p", "--output-format", "json", "--permission-mode", "plan", "--no-session-persistence",
             "--disallowedTools", "Edit,Write,NotebookEdit,Bash", *(["--model", m] if m else []),
         ],
     ),
@@ -56,13 +67,16 @@ ADAPTERS: dict[str, Adapter] = {
         "codex",
         "codex",
         "openai",
-        lambda m, _inst=None: ["codex", "exec", "--sandbox", "read-only", *(["-m", m] if m else []), "-"],
+        lambda m, _inst=None: ["codex", "exec", "--json", "--sandbox", "read-only", *(["-m", m] if m else []), "-"],
     ),
     "gemini": Adapter(
         "gemini",
         "gemini",
         "gemini",
-        lambda m, inst=None: ["gemini", *(["-m", m] if m else []), "-p", inst if inst is not None else GEMINI_INSTRUCTION],
+        lambda m, inst=None: [
+            "gemini", "--output-format", "json", *(["-m", m] if m else []), "-p",
+            inst if inst is not None else GEMINI_INSTRUCTION,
+        ],
     ),
 }
 CODING_ADAPTERS: dict[str, Adapter] = {
@@ -71,7 +85,7 @@ CODING_ADAPTERS: dict[str, Adapter] = {
         "claude",
         "claude",
         lambda m, _inst=None: [
-            "claude", "-p", "--no-session-persistence", "--permission-mode", "acceptEdits",
+            "claude", "-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "acceptEdits",
             *(["--model", m] if m else []),
         ],
     ),
@@ -79,13 +93,16 @@ CODING_ADAPTERS: dict[str, Adapter] = {
         "codex",
         "codex",
         "openai",
-        lambda m, _inst=None: ["codex", "exec", "--full-auto", *(["-m", m] if m else []), "-"],
+        lambda m, _inst=None: ["codex", "exec", "--json", "--full-auto", *(["-m", m] if m else []), "-"],
     ),
     "gemini": Adapter(
         "gemini",
         "gemini",
         "gemini",
-        lambda m, _inst=None: ["gemini", "-p", "", "--approval-mode", "auto_edit", *(["-m", m] if m else [])],
+        lambda m, _inst=None: [
+            "gemini", "--output-format", "json", "-p", "", "--approval-mode", "auto_edit",
+            *(["-m", m] if m else []),
+        ],
     ),
 }
 AGENT_CHOICES = ("auto", *ADAPTERS, "custom")
@@ -242,9 +259,14 @@ def run_process_captured(
     timeout: int,
     stdin_text: str = "",
     env_overrides: dict[str, str] | None = None,
+    strip_sensitive_env: bool = False,
 ) -> AgentExecResult:
     """Run a subprocess in its own process group, cleanly killing children on timeout or interrupt."""
     env = dict(os.environ)
+    if strip_sensitive_env:
+        for key in list(env):
+            if key.upper() in SENSITIVE_ENV_VARS:
+                env.pop(key, None)
     env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     if env_overrides:
         env.update(env_overrides)
@@ -306,13 +328,25 @@ def run_process_captured(
         raise
 
 
-def run_local_command(command: str, cwd: str, timeout: int) -> AgentExecResult:
+def run_local_command(
+    command: str,
+    cwd: str,
+    timeout: int,
+    *,
+    strip_sensitive_env: bool = False,
+) -> AgentExecResult:
     """Execute a local verification/repro shell command inside `cwd` with process-group timeout cleanup."""
     cleaned = command.strip()
     if not cleaned:
         raise AgentError("Local command must be non-empty")
     argv = ["/bin/sh", "-c", cleaned] if os.name == "posix" else ["cmd", "/c", cleaned]
-    return run_process_captured(argv, cwd=cwd, timeout=timeout, stdin_text="")
+    return run_process_captured(
+        argv,
+        cwd=cwd,
+        timeout=timeout,
+        stdin_text="",
+        strip_sensitive_env=strip_sensitive_env,
+    )
 
 
 def run_coding_agent(
@@ -321,6 +355,8 @@ def run_coding_agent(
     prompt: str,
     worktree_path: str,
     timeout: int,
+    *,
+    env_overrides: dict[str, str] | None = None,
 ) -> AgentExecResult:
     """Run a controlled read-write coding agent inside an isolated worktree, returning structured results."""
     if adapter == "custom" and any(PROMPT_FILE_TOKEN in tok for tok in argv):
@@ -333,27 +369,53 @@ def run_coding_agent(
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(prompt)
             replaced = [tok.replace(PROMPT_FILE_TOKEN, path) for tok in argv]
-            return run_process_captured(replaced, cwd=worktree_path, timeout=timeout, stdin_text="")
+            return run_process_captured(
+                replaced,
+                cwd=worktree_path,
+                timeout=timeout,
+                stdin_text="",
+                env_overrides=env_overrides,
+            )
         finally:
             try:
                 os.unlink(path)
             except OSError:
                 pass
-    return run_process_captured(argv, cwd=worktree_path, timeout=timeout, stdin_text=prompt)
+    return run_process_captured(
+        argv,
+        cwd=worktree_path,
+        timeout=timeout,
+        stdin_text=prompt,
+        env_overrides=env_overrides,
+    )
 
 
-def run_agent(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+def _run_agent_captured(argv: list[str], prompt: str, cwd: str, timeout: int) -> AgentExecResult:
     res = run_process_captured(argv, cwd=cwd, timeout=timeout, stdin_text=prompt)
     if res.timed_out:
-        raise AgentError(f"Agent CLI {argv[0]!r} timed out after {timeout}s")
+        raise AgentError(
+            f"Agent CLI {argv[0]!r} timed out after {timeout}s",
+            stdout=res.stdout,
+            stderr=res.stderr,
+            duration_s=res.duration_s,
+        )
     if res.exit_code != 0:
         err_tail, out_tail = _tail(res.stderr), _tail(res.stdout)  # some CLIs (e.g. "Not logged in") report errors on stdout
         parts = [*([f"stderr: {err_tail}"] if err_tail else []), *([f"stdout: {out_tail}"] if out_tail and len(err_tail) < 200 else [])]
-        raise AgentError(f"Agent CLI {argv[0]!r} exited with code {res.exit_code}: {' | '.join(parts) or '(no output)'}")
-    return res.stdout
+        raise AgentError(
+            f"Agent CLI {argv[0]!r} exited with code {res.exit_code}: {' | '.join(parts) or '(no output)'}",
+            stdout=res.stdout,
+            stderr=res.stderr,
+            duration_s=res.duration_s,
+        )
+    return res
 
 
-def run_agent_with_prompt_file(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+def run_agent(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+    return _run_agent_captured(argv, prompt, cwd, timeout).stdout
+
+
+def _run_agent_with_prompt_file_captured(argv: list[str], prompt: str, cwd: str, timeout: int) -> AgentExecResult:
     """Replace `{prompt_file}` in argv tokens with a 0600 temp file holding the prompt (stdin is empty); always deleted."""
     require_tmp_outside(cwd, f"set TMPDIR to a directory outside the repo to use {PROMPT_FILE_TOKEN}")
     try:
@@ -363,12 +425,43 @@ def run_agent_with_prompt_file(argv: list[str], prompt: str, cwd: str, timeout: 
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(prompt)
-        return run_agent([tok.replace(PROMPT_FILE_TOKEN, path) for tok in argv], "", cwd, timeout)
+        return _run_agent_captured([tok.replace(PROMPT_FILE_TOKEN, path) for tok in argv], "", cwd, timeout)
     finally:
         try:
             os.unlink(path)
         except OSError:
             pass
+
+
+def run_agent_with_prompt_file(argv: list[str], prompt: str, cwd: str, timeout: int) -> str:
+    """Replace `{prompt_file}` in argv tokens with a 0600 temp file holding the prompt (stdin is empty); always deleted."""
+    return _run_agent_with_prompt_file_captured(argv, prompt, cwd, timeout).stdout
+
+
+def run_readonly_agent_captured(
+    adapter: str,
+    argv: list[str],
+    prompt: str,
+    repo_root: str,
+    timeout: int,
+    *,
+    operation: str = "run",
+) -> AgentExecResult:
+    """Execute an agent CLI read-only returning full stdout/stderr/duration, aborting on worktree mutation."""
+    before = worktree_snapshot(repo_root)
+    if adapter == "custom" and any(PROMPT_FILE_TOKEN in tok for tok in argv):
+        res = _run_agent_with_prompt_file_captured(argv, prompt, repo_root, timeout)
+    else:
+        res = _run_agent_captured(argv, prompt, repo_root, timeout)
+    after = worktree_snapshot(repo_root)
+    if changed := diff_worktree_snapshots(before, after):
+        raise AgentError(
+            f"Agent modified or created files during a read-only {operation}: {', '.join(changed[:4])}",
+            stdout=res.stdout,
+            stderr=res.stderr,
+            duration_s=res.duration_s,
+        )
+    return res
 
 
 def run_readonly_agent(
@@ -381,33 +474,60 @@ def run_readonly_agent(
     operation: str = "run",
 ) -> str:
     """Execute an agent CLI read-only, aborting if tracked/untracked worktree state changes."""
-    before = worktree_snapshot(repo_root)
-    if adapter == "custom" and any(PROMPT_FILE_TOKEN in tok for tok in argv):
-        output = run_agent_with_prompt_file(argv, prompt, repo_root, timeout)
-    else:
-        output = run_agent(argv, prompt, repo_root, timeout)
-    after = worktree_snapshot(repo_root)
-    if changed := diff_worktree_snapshots(before, after):
-        raise AgentError(f"Agent modified or created files during a read-only {operation}: {', '.join(changed[:4])}")
-    return output
+    return run_readonly_agent_captured(adapter, argv, prompt, repo_root, timeout, operation=operation).stdout
 
 
-def extract_json_objects(text: str) -> list[Any]:
-    """Extract parsed JSON candidates from whole stdout, ```json blocks (last first), or first '{' .. last '}'."""
-    raw = text.strip()
-    if not raw:
-        raise AgentError("Agent returned empty output; expected a JSON object")
+def _extract_raw_json_candidates(raw: str) -> tuple[list[Any], str]:
     fences = _FENCE_RE.findall(raw)
     start, end = raw.find("{"), raw.rfind("}")
-    parsed, last_err = [], ""
+    parsed: list[Any] = []
+    last_err = ""
     for cand in [raw, *reversed(fences), *([raw[start:end + 1]] if 0 <= start < end else [])]:
         try:
             parsed.append(json.loads(cand))
         except json.JSONDecodeError as exc:
             last_err = str(exc)
+    if not parsed and "\n" in raw:
+        for line in reversed(raw.splitlines()):
+            s = line.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    parsed.append(json.loads(s))
+                except json.JSONDecodeError as exc:
+                    last_err = str(exc)
+    return parsed, last_err
+
+
+def _unwrap_envelope_texts(obj: Any) -> list[str]:
+    if not isinstance(obj, dict):
+        return []
+    texts: list[str] = []
+    for key in ("result", "response"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            texts.append(val.strip())
+    item = obj.get("item")
+    if isinstance(item, dict):
+        txt = item.get("text")
+        if isinstance(txt, str) and txt.strip():
+            texts.append(txt.strip())
+    return texts
+
+
+def extract_json_objects(text: str) -> list[Any]:
+    """Extract parsed JSON candidates from whole stdout, ```json blocks (last first), JSONL, or CLI envelopes."""
+    raw = text.strip()
+    if not raw:
+        raise AgentError("Agent returned empty output; expected a JSON object")
+    parsed, last_err = _extract_raw_json_candidates(raw)
     if not parsed:
         raise AgentError(f"Agent output is not valid JSON ({last_err}); output starts with {raw[:120]!r}")
-    return parsed
+    expanded = list(parsed)
+    for obj in parsed:
+        for inner in _unwrap_envelope_texts(obj):
+            nested, _ = _extract_raw_json_candidates(inner)
+            expanded.extend(nested)
+    return expanded
 
 
 def select_json_object(text: str, required_fields: Sequence[str]) -> dict[str, Any]:

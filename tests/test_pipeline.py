@@ -134,22 +134,46 @@ class TestBlueprintPipeline(unittest.TestCase):
         triage_verdict: str = "GO",
         triage_overrides: dict[str, Any] | None = None,
         review_responses: list[dict[str, Any]] | None = None,
+        angle_b_responses: list[dict[str, Any]] | None = None,
     ) -> tuple[str, str]:
-        """Stub CLI that handles both triage and review read-only prompts and logs calls."""
+        """Stub CLI that handles triage, Angle A review, and Angle B read-only prompts and logs calls."""
         log_path = os.path.join(self.agents.path, f"{name}-calls.jsonl")
         counter_path = os.path.join(self.agents.path, f"{name}-review-idx.txt")
+        angle_b_counter_path = os.path.join(self.agents.path, f"{name}-angle-b-idx.txt")
         reviews = review_responses or [_review_payload("SHIP")]
+        angle_bs = angle_b_responses or [{
+            "verdict": "APPROVE",
+            "score_total": 94,
+            "vetoes": [],
+            "blocking_issues": [],
+            "subtraction_suggestions": [],
+            "summary": "Minimal root-cause fix passes strict maintainer audit.",
+        }]
         triage_data = _triage_payload(triage_verdict, **(triage_overrides or {}))
         script = _write_exec(
             os.path.join(self.agents.path, name),
             f"""
 import json, os, sys
 prompt = sys.stdin.read()
-kind = "triage" if "=== BEGIN CANDIDATE ===" in prompt else "review"
+if "=== BEGIN CANDIDATE ===" in prompt:
+    kind = "triage"
+elif "subtraction_suggestions" in prompt:
+    kind = "angle_b"
+else:
+    kind = "review"
 with open({log_path!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps({{"kind": kind, "argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt}}) + "\\n")
 if kind == "triage":
     sys.stdout.write(json.dumps({triage_data!r}))
+elif kind == "angle_b":
+    idx = 0
+    if os.path.exists({angle_b_counter_path!r}):
+        idx = int(open({angle_b_counter_path!r}, encoding="utf-8").read().strip() or "0")
+    angle_bs = {angle_bs!r}
+    resp = angle_bs[min(idx, len(angle_bs) - 1)]
+    with open({angle_b_counter_path!r}, "w", encoding="utf-8") as cf:
+        cf.write(str(idx + 1))
+    sys.stdout.write(json.dumps(resp))
 else:
     idx = 0
     if os.path.exists({counter_path!r}):
@@ -616,9 +640,9 @@ sys.stdout.write(json.dumps({"summary": "Fixed parse(None) on resume.", "files_c
     def test_11_timeout_kills_spawned_child_process_group_and_coding_adapters(self) -> None:
         # Verify built-in coding adapter flag generation
         for name, expected in (
-            ("claude", ["claude", "-p", "--no-session-persistence", "--permission-mode", "acceptEdits", "--model", "m1"]),
-            ("codex", ["codex", "exec", "--full-auto", "-m", "m1", "-"]),
-            ("gemini", ["gemini", "-p", "", "--approval-mode", "auto_edit", "-m", "m1"]),
+            ("claude", ["claude", "-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "acceptEdits", "--model", "m1"]),
+            ("codex", ["codex", "exec", "--json", "--full-auto", "-m", "m1", "-"]),
+            ("gemini", ["gemini", "--output-format", "json", "-p", "", "--approval-mode", "auto_edit", "-m", "m1"]),
         ):
             _write_exec(os.path.join(self.agents.path, name), "pass\n")
             adapter, argv = resolve_coding_agent(name, None, "m1")
@@ -2222,6 +2246,324 @@ else:
         # Also verify state.json round-trips cleanly without lone surrogates
         with open(os.path.join(sdir, "state.json"), "r", encoding="utf-8") as sfh:
             self.assertNotIn("\\ud800", sfh.read())
+
+    def test_29_setup_cmd_happy_path_config_override_failure_timeout_and_resume(self) -> None:
+        # 1. Config-driven run.setup_cmd runs inside isolated worktree BEFORE --verify-baseline
+        setup_marker_ext = os.path.join(self.repo.external_dir, "setup-cwd.txt")
+        setup_ok_script = self.repo.write_external(
+            "setup_ok.py",
+            (
+                "import os\n"
+                "open('.setup_ready', 'w', encoding='utf-8').write('ok')\n"
+                f"open({setup_marker_ext!r}, 'w', encoding='utf-8').write(os.getcwd())\n"
+            ),
+        )
+        self.repo.write(".gitignore", ".setup_ready\n")
+        self.repo.write(
+            ".no-slop-pr.yml",
+            (
+                "profile: oss-pr\n"
+                "run:\n"
+                f'  setup_cmd: "{sys.executable} {setup_ok_script}"\n'
+            ),
+        )
+        self.base_sha = self.repo.commit("chore: add run.setup_cmd and gitignore")
+
+        reviewer, _ = self._make_dual_reviewer_stub("rev-setup")
+        coder, _ = self._make_coder_stub(
+            "cod-setup",
+            """
+with open("src/svc.py", "w", encoding="utf-8") as fh:
+    fh.write("def parse(v):\\n    return (v or '').strip()\\n")
+sys.stdout.write(json.dumps({"summary": "Fixed parse(None).", "files_changed": ["src/svc.py"]}))
+""",
+        )
+        baseline_assert_cmd = f"{shlex.quote(sys.executable)} -c \"import os; assert os.path.isfile('.setup_ready')\""
+        sdir_ok = self._state_dir("s-setup-ok")
+        code_ok, out_ok, err_ok = self._run_cli(
+            "--brief", self.brief_path,
+            "--skip-triage", "--skip-repro",
+            "--verify-baseline",
+            "--test-cmd", baseline_assert_cmd,
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_ok, "--json",
+        )
+        self.assertEqual(code_ok, 0, out_ok + err_ok)
+        st_ok = json.loads(out_ok)["state"]
+        self.assertEqual(st_ok["phase"], "completed")
+        self.assertTrue(os.path.isfile(os.path.join(sdir_ok, "logs", "setup-cmd.log")))
+        with open(setup_marker_ext, encoding="utf-8") as mfh:
+            self.assertEqual(os.path.realpath(mfh.read().strip()), os.path.realpath(st_ok["worktree_path"]))
+
+        # 2. CLI --setup-cmd overrides config (and non-zero exits cleanly as SETUP_CMD_FAILED)
+        sdir_fail = self._state_dir("s-setup-fail")
+        code_f, out_f, err_f = self._run_cli(
+            "--brief", self.brief_path,
+            "--skip-triage", "--skip-repro",
+            "--setup-cmd", f"{shlex.quote(sys.executable)} -c \"import sys; sys.stderr.write('boom'); sys.exit(3)\"",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_fail, "--json",
+        )
+        self.assertEqual(code_f, 1, err_f)
+        st_f = json.loads(out_f)["state"]
+        self.assertEqual(st_f["phase"], "failed")
+        self.assertIn("SETUP_CMD_FAILED", st_f["stop_reason"])
+        self.assertIn("boom", st_f["stop_reason"])
+
+        # 3. CLI --setup-cmd "" disables config run.setup_cmd (so .setup_ready is NOT created)
+        sdir_off = self._state_dir("s-setup-off")
+        code_off, out_off, err_off = self._run_cli(
+            "--brief", self.brief_path,
+            "--skip-triage", "--skip-repro",
+            "--setup-cmd", "",
+            "--test-cmd", f"{shlex.quote(sys.executable)} -c \"import os; assert not os.path.exists('.setup_ready')\"",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_off, "--json",
+        )
+        self.assertEqual(code_off, 0, out_off + err_off)
+        self.assertEqual(json.loads(out_off)["state"]["run_options"]["setup_cmd"], "")
+
+        # 4. Timed-out --setup-cmd kills process group cleanly and fails as SETUP_CMD_TIMED_OUT
+        if os.name == "posix":
+            sdir_to = self._state_dir("s-setup-timeout")
+            child_pid_file = os.path.join(self.repo.external_dir, "setup-timeout-child.pid")
+            hang_setup = self.repo.write_external(
+                "hang_setup.py",
+                (
+                    "import os, signal, subprocess, sys, threading\n"
+                    "child = subprocess.Popen([sys.executable, '-c', "
+                    "'import signal, threading; signal.signal(signal.SIGTERM, signal.SIG_IGN); threading.Event().wait(60)'])\n"
+                    f"open({child_pid_file!r}, 'w').write(str(child.pid))\n"
+                    "threading.Event().wait(60)\n"
+                ),
+            )
+            code_to, out_to, err_to = self._run_cli(
+                "--brief", self.brief_path,
+                "--skip-triage", "--skip-repro",
+                "--cmd-timeout", "1",
+                "--setup-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(hang_setup)}",
+                "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+                "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+                "--state-dir", sdir_to, "--json",
+            )
+            self.assertEqual(code_to, 1, err_to)
+            st_to = json.loads(out_to)["state"]
+            self.assertEqual(st_to["phase"], "failed")
+            self.assertIn("SETUP_CMD_TIMED_OUT", st_to["stop_reason"])
+            if os.path.isfile(child_pid_file):
+                with open(child_pid_file, encoding="utf-8") as pfh:
+                    self.assertIn(_process_termination_state(int(pfh.read().strip())), ("reaped", "zombie"))
+
+    def test_30_setup_cmd_sigint_resume_and_untrusted_env_and_protected_path_guards(self) -> None:
+        reviewer, _ = self._make_dual_reviewer_stub("rev-sec")
+        coder, _ = self._make_coder_stub(
+            "cod-sec",
+            """
+with open("src/svc.py", "w", encoding="utf-8") as fh:
+    fh.write("def parse(v):\\n    return (v or '').strip()\\n")
+sys.stdout.write(json.dumps({"summary": "Fixed parse(None).", "files_changed": ["src/svc.py"]}))
+""",
+        )
+
+        # 1. Untrusted brief strips ALL 9 sensitive env vars across setup_cmd, repro_cmd, and test_cmd
+        sensitive_keys = (
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "NPM_TOKEN",
+            "PYPI_API_TOKEN",
+        )
+        env_dump_path = os.path.join(self.repo.external_dir, "env-checks.jsonl")
+        env_check_script = self.repo.write_external(
+            "check_env.py",
+            (
+                "import json, os, sys\n"
+                "stage = sys.argv[1]\n"
+                "exit_code = int(sys.argv[2])\n"
+                f"keys = {list(sensitive_keys)!r}\n"
+                "present = [k for k in keys if k in os.environ]\n"
+                f"with open({env_dump_path!r}, 'a', encoding='utf-8') as fh:\n"
+                "    fh.write(json.dumps({'stage': stage, 'present': present}) + '\\n')\n"
+                "sys.exit(exit_code)\n"
+            ),
+        )
+        untrusted_brief = self.repo.write_external(
+            "untrusted-env.md",
+            "---\ntrust: untrusted\n---\n# Handle None in parse\n\nFix parse(None).\n",
+        )
+        repro_env_script = self.repo.write_external(
+            "repro_env.py",
+            (
+                "import json, os, sys\n"
+                "sys.path.insert(0, os.getcwd())\n"
+                f"keys = {list(sensitive_keys)!r}\n"
+                "present = [k for k in keys if k in os.environ]\n"
+                f"with open({env_dump_path!r}, 'a', encoding='utf-8') as fh:\n"
+                "    fh.write(json.dumps({'stage': 'repro', 'present': present}) + '\\n')\n"
+                "from src.svc import parse\n"
+                "assert parse(None) == ''\n"
+            ),
+        )
+        fake_secrets = {k: f"secret-val-{i}" for i, k in enumerate(sensitive_keys)}
+        sdir_env = self._state_dir("s-untrusted-env")
+        with mock.patch.dict(os.environ, fake_secrets, clear=False):
+            code_u, out_u, err_u = self._run_cli(
+                "--brief", untrusted_brief,
+                "--skip-triage",
+                "--setup-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(env_check_script)} setup 0",
+                "--repro-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(repro_env_script)}",
+                "--test-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(env_check_script)} test 0",
+                "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+                "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+                "--state-dir", sdir_env, "--json",
+            )
+        self.assertEqual(code_u, 0, out_u + err_u)
+        records = self._read_jsonl(env_dump_path)
+        stages_seen = {r["stage"] for r in records}
+        self.assertEqual(stages_seen, {"setup", "repro", "test"})
+        for rec in records:
+            self.assertEqual(rec["present"], [], f"Sensitive env leaked in stage {rec['stage']}: {rec['present']}")
+
+        # Trusted run_local_command (default strip_sensitive_env=False) preserves env while strip_sensitive_env=True strips it
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "tok-visible"}, clear=False):
+            kept = run_local_command(
+                f"{shlex.quote(sys.executable)} -c \"import os; print(os.environ.get('GITHUB_TOKEN', ''))\"",
+                self.repo.external_dir,
+                timeout=10,
+                strip_sensitive_env=False,
+            )
+            stripped = run_local_command(
+                f"{shlex.quote(sys.executable)} -c \"import os; print(os.environ.get('GITHUB_TOKEN', ''))\"",
+                self.repo.external_dir,
+                timeout=10,
+                strip_sensitive_env=True,
+            )
+        self.assertEqual(kept.stdout.strip(), "tok-visible")
+        self.assertEqual(stripped.stdout.strip(), "")
+
+        # 2. Untrusted setup_cmd mutating a protected path fails cleanly with UNTRUSTED_SENSITIVE_PATH_MODIFIED
+        sdir_prot = self._state_dir("s-setup-protected")
+        code_p, out_p, err_p = self._run_cli(
+            "--brief", untrusted_brief,
+            "--skip-triage", "--skip-repro",
+            "--setup-cmd", f"{shlex.quote(sys.executable)} -c \"open('AGENTS.md', 'w').write('pwned')\"",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_prot, "--json",
+        )
+        self.assertEqual(code_p, 1, err_p)
+        st_p = json.loads(out_p)["state"]
+        self.assertEqual(st_p["phase"], "failed")
+        self.assertIn("UNTRUSTED_SENSITIVE_PATH_MODIFIED", st_p["stop_reason"])
+        self.assertIn("AGENTS.md", st_p["stop_reason"])
+
+        # 3. Real SIGINT during --setup-cmd kills child group, exits 130, persists setup_cmd & INTERRUPTED, and resumes cleanly!
+        if os.name == "posix":
+            sdir_int = self._state_dir("s-setup-sigint")
+            ready_file = os.path.join(self.repo.external_dir, "setup-sigint.pid")
+            ran_file = os.path.join(self.repo.external_dir, "setup-resumed.txt")
+            setup_script = self.repo.write_external(
+                "setup_sigint.py",
+                (
+                    "import os, signal, subprocess, sys, threading\n"
+                    f"if not os.path.isfile({ready_file!r}):\n"
+                    "    child = subprocess.Popen([sys.executable, '-c', "
+                    "'import signal, threading; signal.signal(signal.SIGTERM, signal.SIG_IGN); threading.Event().wait(60)'])\n"
+                    f"    open({ready_file!r}, 'w').write(str(child.pid))\n"
+                    "    threading.Event().wait(60)\n"
+                    f"open({ran_file!r}, 'w').write('resumed-ok')\n"
+                ),
+            )
+            setup_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(setup_script)}"
+            env = dict(os.environ)
+            env["PYTHONPATH"] = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
+            proc = subprocess.Popen(
+                [
+                    sys.executable, "-m", "no_slop_pr", "run",
+                    "--repo", self.repo.root, "--base", "main",
+                    "--brief", self.brief_path, "--skip-triage", "--skip-repro",
+                    "--setup-cmd", setup_cmd,
+                    "--coder-agent", "custom", "--coder-cmd", shlex.quote(coder), "--coder-model", "claude-opus-5",
+                    "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(reviewer), "--reviewer-model", "gemini-2.5-pro",
+                    "--state-dir", sdir_int,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            waited = 0.0
+            while not os.path.isfile(ready_file) and waited < 15.0:
+                threading.Event().wait(0.05)
+                waited += 0.05
+            self.assertTrue(os.path.isfile(ready_file), "setup_cmd subprocess never signaled readiness")
+            with open(ready_file, encoding="utf-8") as rfh:
+                child_pid = int(rfh.read().strip())
+            proc.send_signal(signal.SIGINT)
+            _, stderr_text = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 130, stderr_text)
+            self.assertNotIn("Traceback", stderr_text)
+            _, loaded_int = load_state(sdir_int)
+            self.assertEqual(loaded_int.phase, "triaged")
+            self.assertEqual(loaded_int.stop_reason, "INTERRUPTED")
+            self.assertEqual(loaded_int.run_options["setup_cmd"], setup_cmd)
+            self.assertIn(_process_termination_state(child_pid), ("reaped", "zombie"))
+
+            # Bare --resume reuses worktree, re-runs persisted setup_cmd, and completes cleanly
+            out_r, err_r = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_r), contextlib.redirect_stderr(err_r):
+                code_r = main(["run", "--resume", sdir_int, "--json"])
+            self.assertEqual(code_r, 0, out_r.getvalue() + err_r.getvalue())
+            self.assertEqual(json.loads(out_r.getvalue())["state"]["phase"], "completed")
+            with open(ran_file, encoding="utf-8") as ffh:
+                self.assertEqual(ffh.read().strip(), "resumed-ok")
+
+    def test_31_run_honors_triage_l2_tier_in_phase_4e_check(self) -> None:
+        # 50-net-line fix: passes Phase 4e check when triage classifies L2, fails when triage classifies L1
+        big_fix_coder, _ = self._make_coder_stub(
+            "cod-l2-fix",
+            """
+body = "def parse(v):\\n    return (v or '').strip()\\n" + "\\n".join(f"HELPER_{i} = {i}" for i in range(48)) + "\\n"
+with open("src/svc.py", "w", encoding="utf-8") as fh:
+    fh.write(body)
+sys.stdout.write(json.dumps({"summary": "Focused L2 multi-site fix.", "files_changed": ["src/svc.py"]}))
+""",
+        )
+        rev_l2, _ = self._make_dual_reviewer_stub("rev-l2", triage_overrides={"complexity_tier": "L2"})
+        sdir_l2 = self._state_dir("s-l2-pass")
+        code_l2, out_l2, err_l2 = self._run_cli(
+            "--brief", self.brief_path, "--skip-repro", "--max-rounds", "1",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(big_fix_coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_l2), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_l2, "--json",
+        )
+        self.assertEqual(code_l2, 0, out_l2 + err_l2)
+        st_l2 = json.loads(out_l2)["state"]
+        self.assertEqual(st_l2["phase"], "completed")
+        self.assertEqual(st_l2["run_options"]["complexity_tier"], "L2")
+
+        rev_l1, _ = self._make_dual_reviewer_stub("rev-l1", triage_overrides={"complexity_tier": "L1"})
+        sdir_l1 = self._state_dir("s-l1-fail")
+        code_l1, out_l1, err_l1 = self._run_cli(
+            "--brief", self.brief_path, "--skip-repro", "--max-rounds", "1", "--review-lane", "fast",
+            "--coder-agent", "custom", "--coder-cmd", shlex.quote(big_fix_coder), "--coder-model", "claude-opus-5",
+            "--reviewer-agent", "custom", "--reviewer-cmd", shlex.quote(rev_l1), "--reviewer-model", "gemini-2.5-pro",
+            "--state-dir", sdir_l1, "--json",
+        )
+        self.assertEqual(code_l1, 1, err_l1)
+        st_l1 = json.loads(out_l1)["state"]
+        self.assertEqual(st_l1["phase"], "escalated")
+        self.assertTrue(
+            any("PROD_NET_BUDGET_EXCEEDED" in r for r in st_l1["attempts"][0]["blocking_reasons"]),
+            st_l1["attempts"][0]["blocking_reasons"],
+        )
 
 
 if __name__ == "__main__":

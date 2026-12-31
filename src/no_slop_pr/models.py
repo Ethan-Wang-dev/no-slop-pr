@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import math
 from typing import Any
 
 TRUST_NOTE = "External CLI output is self-declared by the reviewer model, not cryptographically attested."
@@ -10,6 +11,21 @@ TRUST_NOTE = "External CLI output is self-declared by the reviewer model, not cr
 
 class AgentError(RuntimeError):
     """Raised when an external agent CLI command cannot produce a trustworthy verdict (exit 2)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: Any = None,
+        stdout: str = "",
+        stderr: str = "",
+        duration_s: float = 0.0,
+    ) -> None:
+        super().__init__(message)
+        self.usage = usage
+        self.stdout = stdout
+        self.stderr = stderr
+        self.duration_s = duration_s
 
 
 class IntakeError(ValueError):
@@ -35,6 +51,7 @@ VALID_RUN_PHASES = (
     "escalated",
 )
 TERMINAL_RUN_PHASES = frozenset({"completed", "dropped", "failed", "escalated"})
+RESUMABLE_CHECKPOINT_PHASES = frozenset({"init", "triaged", "isolated", "reproduced", "fixing", "verified"})
 
 
 @dataclass(frozen=True)
@@ -182,6 +199,22 @@ def _opt_int(data: dict[str, Any], key: str, ctx: str) -> int | None:
     return val
 
 
+def _opt_float(data: dict[str, Any], key: str, ctx: str) -> float | None:
+    val = data.get(key)
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or math.isnan(val) or math.isinf(val):
+        raise ValueError(f"{ctx}: field {key!r} must be a finite number or null")
+    return float(val)
+
+
+def _req_nonneg_int(data: dict[str, Any], key: str, ctx: str, *, default: int = 0) -> int:
+    val = data.get(key, default)
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise ValueError(f"{ctx}: field {key!r} must be a non-negative integer")
+    return val
+
+
 def _str_list(data: dict[str, Any], key: str, ctx: str) -> list[str]:
     val = data.get(key, [])
     if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
@@ -256,6 +289,11 @@ class AttemptRecord:
     blocking_reasons: list[str] = field(default_factory=list)
     head_sha: str | None = None
     coder_summary: str | None = None
+    coder_model_used: str | None = None
+    review_lane_used: str | None = None
+    review_angle_b_verdict: str | None = None
+    review_angle_b_score: int | None = None
+    review_angle_b_receipt_path: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -269,6 +307,16 @@ class AttemptRecord:
         }
         if self.coder_summary is not None:
             d["coder_summary"] = self.coder_summary
+        if self.coder_model_used is not None:
+            d["coder_model_used"] = self.coder_model_used
+        if self.review_lane_used is not None:
+            d["review_lane_used"] = self.review_lane_used
+        if self.review_angle_b_verdict is not None:
+            d["review_angle_b_verdict"] = self.review_angle_b_verdict
+        if self.review_angle_b_score is not None:
+            d["review_angle_b_score"] = self.review_angle_b_score
+        if self.review_angle_b_receipt_path is not None:
+            d["review_angle_b_receipt_path"] = self.review_angle_b_receipt_path
         return d
 
     @classmethod
@@ -287,6 +335,73 @@ class AttemptRecord:
             blocking_reasons=_str_list(data, "blocking_reasons", "AttemptRecord"),
             head_sha=_opt_str(data, "head_sha", "AttemptRecord"),
             coder_summary=_opt_str(data, "coder_summary", "AttemptRecord"),
+            coder_model_used=_opt_str(data, "coder_model_used", "AttemptRecord"),
+            review_lane_used=_opt_str(data, "review_lane_used", "AttemptRecord"),
+            review_angle_b_verdict=_opt_str(data, "review_angle_b_verdict", "AttemptRecord"),
+            review_angle_b_score=_opt_int(data, "review_angle_b_score", "AttemptRecord"),
+            review_angle_b_receipt_path=_opt_str(data, "review_angle_b_receipt_path", "AttemptRecord"),
+        )
+
+
+@dataclass
+class StageUsage:
+    stage: str
+    round_num: int = 0
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
+    total_tokens: int = 0
+    cost_usd: float | None = None
+    duration_s: float = 0.0
+    estimated: bool = False
+    source: str = "estimated"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage": self.stage,
+            "round_num": self.round_num,
+            "model": self.model,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "total_tokens": self.total_tokens,
+            "cost_usd": self.cost_usd,
+            "duration_s": self.duration_s,
+            "estimated": self.estimated,
+            "source": self.source,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> StageUsage:
+        if not isinstance(data, dict):
+            raise ValueError("StageUsage JSON must be an object")
+        est = data.get("estimated", False)
+        if not isinstance(est, bool):
+            raise ValueError("StageUsage: field 'estimated' must be a boolean")
+        cost = _opt_float(data, "cost_usd", "StageUsage")
+        if cost is not None and cost < 0:
+            raise ValueError("StageUsage: field 'cost_usd' must be non-negative or null")
+        dur = _opt_float(data, "duration_s", "StageUsage")
+        if dur is None:
+            dur = 0.0
+        elif dur < 0:
+            raise ValueError("StageUsage: field 'duration_s' must be non-negative")
+        return cls(
+            stage=_req_str(data, "stage", "StageUsage"),
+            round_num=_req_nonneg_int(data, "round_num", "StageUsage", default=0),
+            model=_req_str(data, "model", "StageUsage", allow_empty=True) if "model" in data else "",
+            input_tokens=_req_nonneg_int(data, "input_tokens", "StageUsage", default=0),
+            output_tokens=_req_nonneg_int(data, "output_tokens", "StageUsage", default=0),
+            cache_write_tokens=_req_nonneg_int(data, "cache_write_tokens", "StageUsage", default=0),
+            cache_read_tokens=_req_nonneg_int(data, "cache_read_tokens", "StageUsage", default=0),
+            total_tokens=_req_nonneg_int(data, "total_tokens", "StageUsage", default=0),
+            cost_usd=cost,
+            duration_s=dur,
+            estimated=est,
+            source=_req_str(data, "source", "StageUsage") if "source" in data else "estimated",
         )
 
 
@@ -301,6 +416,7 @@ class RunState:
     worktree_path: str | None = None
     branch_name: str | None = None
     phase: str = "init"
+    last_completed_phase: str | None = None
     triage_receipt_path: str | None = None
     repro_command: str | None = None
     repro_files: dict[str, str] = field(default_factory=dict)
@@ -308,16 +424,30 @@ class RunState:
     repro_red_output_tail: str = ""
     attempts: list[AttemptRecord] = field(default_factory=list)
     review_receipt_path: str | None = None
+    review_angle_b_receipt_path: str | None = None
+    review_lane_used: str | None = None
     pr_draft_path: str | None = None
     stop_reason: str | None = None
     coder_summary: str | None = None
+    hydration_stats: dict[str, Any] | None = None
+    usage_ledger: list[StageUsage] = field(default_factory=list)
     run_options: dict[str, Any] = field(default_factory=dict)
+    pending_round: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != 1:
             raise ValueError(f"Unsupported RunState schema_version: {self.schema_version!r}")
         if self.phase not in VALID_RUN_PHASES:
             raise ValueError(f"RunState.phase must be one of {VALID_RUN_PHASES}, got {self.phase!r}")
+        if self.last_completed_phase is not None and self.last_completed_phase not in RESUMABLE_CHECKPOINT_PHASES:
+            raise ValueError(
+                f"RunState.last_completed_phase must be one of {sorted(RESUMABLE_CHECKPOINT_PHASES)} or null, "
+                f"got {self.last_completed_phase!r}"
+            )
+        if self.review_lane_used is not None and self.review_lane_used not in ("fast", "dual"):
+            raise ValueError(
+                f"RunState.review_lane_used must be 'fast', 'dual', or null, got {self.review_lane_used!r}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -329,6 +459,7 @@ class RunState:
             "worktree_path": self.worktree_path,
             "branch_name": self.branch_name,
             "phase": self.phase,
+            "last_completed_phase": self.last_completed_phase,
             "brief": self.brief.to_dict(),
             "triage_receipt_path": self.triage_receipt_path,
             "repro_command": self.repro_command,
@@ -337,9 +468,14 @@ class RunState:
             "repro_red_output_tail": self.repro_red_output_tail,
             "attempts": [a.to_dict() for a in self.attempts],
             "review_receipt_path": self.review_receipt_path,
+            "review_angle_b_receipt_path": self.review_angle_b_receipt_path,
+            "review_lane_used": self.review_lane_used,
             "pr_draft_path": self.pr_draft_path,
             "stop_reason": self.stop_reason,
+            "hydration_stats": dict(self.hydration_stats) if self.hydration_stats is not None else None,
+            "usage_ledger": [u.to_dict() for u in self.usage_ledger],
             "run_options": dict(self.run_options),
+            "pending_round": dict(self.pending_round) if self.pending_round is not None else None,
         }
         if self.coder_summary is not None:
             d["coder_summary"] = self.coder_summary
@@ -363,9 +499,18 @@ class RunState:
         raw_attempts = data.get("attempts", [])
         if not isinstance(raw_attempts, list):
             raise ValueError("RunState: field 'attempts' must be a list")
+        raw_hydration = data.get("hydration_stats")
+        if raw_hydration is not None and not isinstance(raw_hydration, dict):
+            raise ValueError("RunState: field 'hydration_stats' must be an object or null")
+        raw_usage = data.get("usage_ledger", [])
+        if not isinstance(raw_usage, list):
+            raise ValueError("RunState: field 'usage_ledger' must be a list")
         raw_opts = data.get("run_options", {})
         if not isinstance(raw_opts, dict):
             raise ValueError("RunState: field 'run_options' must be an object")
+        raw_pending = data.get("pending_round")
+        if raw_pending is not None and not isinstance(raw_pending, dict):
+            raise ValueError("RunState: field 'pending_round' must be an object or null")
         for opt_str_key in (
             "config_path",
             "config_sha256",
@@ -378,11 +523,32 @@ class RunState:
             "triage_agent",
             "triage_cmd",
             "triage_model",
+            "setup_cmd",
+            "complexity_tier",
+            "review_lane",
+            "angle_b_agent",
+            "angle_b_cmd",
+            "angle_b_model",
+            "coder_retry_agent",
+            "coder_retry_cmd",
+            "coder_retry_model",
         ):
             if opt_str_key in raw_opts:
                 _opt_str(raw_opts, opt_str_key, "RunState.run_options")
         if "no_config" in raw_opts and raw_opts["no_config"] is not None and not isinstance(raw_opts["no_config"], bool):
             raise ValueError("RunState.run_options: field 'no_config' must be a boolean or null")
+        if "hydrate_max_bytes" in raw_opts:
+            hmb = _opt_int(raw_opts, "hydrate_max_bytes", "RunState.run_options")
+            if hmb is not None and hmb < 0:
+                raise ValueError("RunState.run_options: field 'hydrate_max_bytes' must be non-negative or null")
+        if "max_tokens" in raw_opts:
+            mt = _opt_int(raw_opts, "max_tokens", "RunState.run_options")
+            if mt is not None and mt <= 0:
+                raise ValueError("RunState.run_options: field 'max_tokens' must be positive or null")
+        if "max_cost_usd" in raw_opts:
+            mc = _opt_float(raw_opts, "max_cost_usd", "RunState.run_options")
+            if mc is not None and mc <= 0:
+                raise ValueError("RunState.run_options: field 'max_cost_usd' must be positive or null")
         return cls(
             schema_version=sv,
             run_id=_req_str(data, "run_id", "RunState"),
@@ -392,6 +558,7 @@ class RunState:
             worktree_path=_opt_str(data, "worktree_path", "RunState"),
             branch_name=_opt_str(data, "branch_name", "RunState"),
             phase=_req_str(data, "phase", "RunState"),
+            last_completed_phase=_opt_str(data, "last_completed_phase", "RunState"),
             brief=TaskBrief.from_dict(raw_brief),
             triage_receipt_path=_opt_str(data, "triage_receipt_path", "RunState"),
             repro_command=_opt_str(data, "repro_command", "RunState"),
@@ -400,8 +567,13 @@ class RunState:
             repro_red_output_tail=_req_str(data, "repro_red_output_tail", "RunState", allow_empty=True),
             attempts=[AttemptRecord.from_dict(a) for a in raw_attempts],
             review_receipt_path=_opt_str(data, "review_receipt_path", "RunState"),
+            review_angle_b_receipt_path=_opt_str(data, "review_angle_b_receipt_path", "RunState"),
+            review_lane_used=_opt_str(data, "review_lane_used", "RunState"),
             pr_draft_path=_opt_str(data, "pr_draft_path", "RunState"),
             stop_reason=_opt_str(data, "stop_reason", "RunState"),
             coder_summary=_opt_str(data, "coder_summary", "RunState"),
+            hydration_stats=dict(raw_hydration) if raw_hydration is not None else None,
+            usage_ledger=[StageUsage.from_dict(u) for u in raw_usage],
             run_options=dict(raw_opts),
+            pending_round=dict(raw_pending) if raw_pending is not None else None,
         )

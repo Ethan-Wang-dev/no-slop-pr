@@ -44,16 +44,37 @@ def _warn_codes(result) -> set[str]:
 class TestFileClassification(unittest.TestCase):
     def test_classify_prod_test_doc_and_meta_files(self) -> None:
         self.assertEqual(classify_file("src/parser.py"), "prod")
+        self.assertEqual(classify_file("src/fixtures/seed.py"), "prod")
         self.assertEqual(classify_file("requirements.txt"), "prod")
         self.assertEqual(classify_file("CMakeLists.txt"), "prod")
         self.assertEqual(classify_file("tests/test_parser.py"), "test")
         self.assertEqual(classify_file("pkg/foo_test.go"), "test")
         self.assertEqual(classify_file("web/src/app.spec.ts"), "test")
         self.assertEqual(classify_file("src/__tests__/util.ts"), "test")
-        self.assertEqual(classify_file("README.md"), "doc")
-        self.assertEqual(classify_file("docs/guide.mdx"), "doc")
-        # Removed hardcoded tests/registry.md -> standard markdown doc
-        self.assertEqual(classify_file("tests/registry.md"), "doc")
+        # Test fixtures under test dirs classify as `test` (before generic .md/.txt doc suffixes)
+        for fixture_path in (
+            "tests/fixtures/sample.md",
+            "tests/testdata/input.txt",
+            "tests/registry.md",
+            "test/fixtures/expected.txt",
+            "pkg/testdata/golden.txt",
+            "testing/sample.md",
+            "spec/fixtures/example.md",
+            "tests/fixtures/docs/nested.md",
+        ):
+            with self.subTest(fixture=fixture_path):
+                self.assertEqual(classify_file(fixture_path), "test")
+        # Real docs still classify as `doc`
+        for doc_path in (
+            "README.md",
+            "CHANGELOG.md",
+            "notes.md",
+            "docs/guide.mdx",
+            "docs/testing/guide.md",
+            "docs/spec/protocol.md",
+        ):
+            with self.subTest(doc=doc_path):
+                self.assertEqual(classify_file(doc_path), "doc")
         # Lockfiles & CI workflows excluded from prod budget as `meta`
         for meta_path in ("package-lock.json", "pnpm-lock.yaml", "Cargo.lock", "uv.lock", "go.sum", ".github/workflows/ci.yml"):
             self.assertEqual(classify_file(meta_path), "meta")
@@ -195,6 +216,32 @@ class TestBudgetsAndWarnings(unittest.TestCase):
             dirty_res = run_check(repo.root, profile_defaults("internal-dev"))
             self.assertIn("DIRTY_TRACKED_WORKTREE", _err_codes(dirty_res))
 
+    def test_deleted_binary_allowed_while_add_and_modify_blocked(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/a.py", "x = 1\n")
+            repo.write_bytes("assets/legacy.webp", b"\x00\x01\x02\x03\xff")
+            repo.commit("chore: base with legacy binary")
+
+            repo.checkout_new("chore/remove-binary")
+            repo.delete("assets/legacy.webp")
+            repo.write("src/a.py", "x = 2\n")
+            repo.commit("chore: delete legacy binary")
+            del_res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertNotIn("BINARY_FILES_IN_DIFF", _err_codes(del_res))
+            self.assertTrue(del_res.passed, del_res.findings)
+
+            repo.git("checkout", "-b", "chore/modify-binary", "main")
+            repo.write_bytes("assets/legacy.webp", b"\x00\x09\x08\x07\xfe")
+            repo.commit("chore: modify binary")
+            mod_res = run_check(repo.root, profile_defaults("internal-dev"))
+            self.assertIn("BINARY_FILES_IN_DIFF", _err_codes(mod_res))
+
+            repo.git("checkout", "-b", "chore/add-binary", "main")
+            repo.write_bytes("assets/new.bin", b"\x00\xaa\xbb\xcc")
+            repo.commit("chore: add binary")
+            add_res = run_check(repo.root, profile_defaults("internal-dev"))
+            self.assertIn("BINARY_FILES_IN_DIFF", _err_codes(add_res))
+
     def test_doc_only_diff_suppresses_zero_prod_warning_when_allowed(self) -> None:
         with TempGitRepo() as repo:
             repo.write("src/a.py", "x = 1\n")
@@ -223,6 +270,21 @@ class TestBudgetsAndWarnings(unittest.TestCase):
             res = run_check(repo.root, profile_defaults("internal-dev"))
             self.assertTrue(res.passed, res.findings)
             self.assertIn("ZERO_PROD_FILES", _warn_codes(res))
+
+    def test_test_fixture_md_and_txt_allowed_under_oss_pr(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/a.py", "x = 1\n")
+            repo.commit("chore: base")
+            repo.checkout_new("fix/with-fixtures")
+            repo.write("src/a.py", "x = 2\n")
+            repo.write("tests/fixtures/sample.md", "# Sample input\n")
+            repo.write("tests/testdata/input.txt", "line1\nline2\n")
+            repo.commit("fix: add parser fix and text fixtures")
+
+            res = run_check(repo.root, profile_defaults("oss-pr"))
+            self.assertTrue(res.passed, res.findings)
+            self.assertEqual(res.metrics.doc_files, [])
+            self.assertEqual(sorted(res.metrics.test_files), ["tests/fixtures/sample.md", "tests/testdata/input.txt"])
 
 
 class TestWeakenedTestsAndDiffSpoofing(unittest.TestCase):
@@ -461,6 +523,52 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
             cfg = build_config(parse_minimal_yaml("profile: oss-pr\nchecks:\n  extra_blocked_patterns: ['NEBULA_KEY']\n"))
             res = run_check(repo.root, cfg, draft_paths=[draft])
             self.assertTrue({"LOCAL_PATH_LEAK", "SECRET_LEAK", "FORBIDDEN_AI_TRAILER", "BLOCKED_PATTERN_MATCH"}.issubset(_err_codes(res)))
+
+    def test_ai_trailer_anchors_legal_clauses_and_expanded_tools(self) -> None:
+        legal_clauses = [
+            "I confirm my contribution, including any generated by AI tools, complies with the project license.",
+            "- [x] I confirm my contribution, including any generated by AI tools, complies with the project license",
+            "All contributions (including code generated by AI tools) must pass automated checks.",
+            "Do not append Co-Authored-" + "By: Claude trailers to commits.",
+            "Co-Authored-" + "By: Decline Bot <decline@example.com>",
+            "*" * 10000 + "x",
+        ]
+        with TempGitRepo() as repo:
+            self._seed(repo)
+            repo.commit("fix: clean change")
+            draft = repo.write_external("legal-pr-template.md", "\n".join(legal_clauses) + "\n")
+            res = run_check(repo.root, profile_defaults("oss-pr"), draft_paths=[draft])
+            self.assertTrue(res.passed, res.findings)
+
+        true_positives = [
+            "Co-Authored-" + "By: Claude <noreply@anthropic.com>",
+            "  - Co-authored-" + "by: Cline <cline@example.com>",
+            "Co-Authored-" + "By: Roo Code <roo@example.com>",
+            "Co-Authored-" + "By: OpenHands <openhands@all-hands.dev>",
+            "Co-Authored-" + "By: SWE-agent <swe@example.com>",
+            "Co-Authored-" + "By: Qwen <qwen@example.com>",
+            "Co-Authored-" + "By: DeepSeek <ds@example.com>",
+            "Co-Authored-" + "By: GPT-5 <gpt@openai.com>",
+            "Co-Authored-" + "By: Windsurf <ws@example.com>",
+            "Co-Authored-" + "By: Devin <devin@example.com>",
+            "Generated " + "with Claude Code",
+            "🤖 Generated " + "with [Claude Code](https://claude.com/claude-code)",
+            "Generated " + "with Roo Code",
+            "*Generated " + "with Cline*",
+            "<!-- Generated " + "by OpenHands -->",
+            "- Written " + "with SWE-agent",
+            "> Authored " + "by Qwen",
+            "Created " + "with DeepSeek",
+            "🤖 SWE-agent",
+        ]
+        with TempGitRepo() as repo:
+            self._seed(repo)
+            repo.commit("fix: clean change")
+            for idx, line in enumerate(true_positives):
+                with self.subTest(case=idx, line=line):
+                    draft = repo.write_external(f"tp-{idx}.md", f"Summary\n\n{line}\n")
+                    res = run_check(repo.root, profile_defaults("oss-pr"), draft_paths=[draft])
+                    self.assertIn("FORBIDDEN_AI_TRAILER", _err_codes(res), f"Missed: {line!r}")
 
     def test_aliased_and_bare_python_sleeps(self) -> None:
         positive_cases = [

@@ -1,6 +1,6 @@
 ---
 name: no-slop-pr
-description: End-to-end workflow for shipping minimal, verified, zero-slop pull requests. Use when contributing a bug fix to an upstream open-source repository, fixing a local bug with deterministic fail-to-pass verification, or proactively self-auditing your own repository to uncover real bugs (races, silent failures, state leaks, edge-case crashes). Covers both standalone CLI gates (`triage`, `check`, `review`, `verify`, `init`) and the v0.4.0 Blueprint closed-loop runner (`no-slop-pr run`).
+description: End-to-end workflow for shipping minimal, verified, zero-slop pull requests. Use when contributing a bug fix to an upstream open-source repository, fixing a local bug with deterministic fail-to-pass verification, or proactively self-auditing your own repository to uncover real bugs (races, silent failures, state leaks, edge-case crashes). Covers both standalone CLI gates (`triage`, `check`, `review`, `verify`, `init`) and the v0.4.1 Blueprint closed-loop runner (`no-slop-pr run`, with L1/L2 review auto-routing, Angle B audit, zero-token pre-hydration, and resumable budget stops).
 ---
 
 # no-slop-pr: End-to-End Zero-Slop PR Workflow
@@ -70,6 +70,14 @@ no-slop-pr run --resume /path/to/state-dir
 
 ### Blueprint Operational Rules
 
+- **Pre-hydration**: `run` extracts relevant code from `base_sha` by AST and symbol matching before any LLM call. This costs zero tokens. Cap it with `--hydrate-max-bytes N` (default: config value or `25000`) or disable it with `--no-hydrate`.
+- **Review lane**: keep `--review-lane auto` unless the user asks otherwise. It uses `fast` for L1 and `dual` for L2. Large diffs, 3 or more production files, and high-risk paths such as `auth`, `crypto`, or `migration` upgrade to L2.
+- **Angle B**: `dual` adds an independent strict-maintainer audit with a 100-point rubric and 4 hard vetoes. L2 needs `>= 90`; forced `dual` on L1 needs `>= 85`. `DROP` aborts the run; `FIX_FIRST` triggers a retry. Select the auditor with `--angle-b-agent`, `--angle-b-cmd`, or `--angle-b-model`.
+- **Retry escalation**: from Round 2, `--coder-retry-agent`, `--coder-retry-cmd`, and `--coder-retry-model` select a different coder.
+- **Budget stops**: `--max-tokens N` and `--max-cost-usd X` stop the run with `BUDGET_EXCEEDED` and exit `1`. Resuming with the same budget makes no new LLM calls. Ask the user before raising a limit or passing `--no-max-cost-usd`.
+- **Worktree setup**: use `--setup-cmd "CMD"` when the worktree needs bootstrapping. Sensitive env vars are stripped on `untrusted` runs.
+- **Usage ledger**: never copy content below `<!-- LOCAL-ONLY WORKSPACE FOOTER ... -->` in `pr-draft.md` into a GitHub PR body.
+
 - **Agent roles**: `--triage-agent` defaults to `--reviewer-agent` and **needs read-only local repo access** to trace callers on `HEAD`, whereas `--reviewer-agent` can be diff-only or tool-less (pass a separate `--triage-agent` when your reviewer command has no filesystem access).
 - **Model heterogeneity**: `--coder-model` and `--reviewer-model` must come from distinct model families unless `--allow-same-model` is passed explicitly for local debugging.
 - **Repro-First Red lock**: The harness proves `repro_command` exits non-zero on unmodified base before coding, SHA-256 locks reproduction files (pass `--repro-file <path>` if an explicit `--repro-cmd` does not name a file directly), and rejects tampering during Fix rounds unless `--allow-repro-edit` is explicitly passed.
@@ -111,6 +119,8 @@ Read [references/author-antipatterns.md](references/author-antipatterns.md) and 
 6. Commit cleanly with zero secrets, local home paths, or AI attribution trailers.
 
 ### Stage 3: Zero-Token Hard Floor (`no-slop-pr check`)
+
+For `oss-pr`, set the diff budget with `check --tier L1|L2`. L1 (default) allows `<= 35` net and `<= 65` added production lines; L2 allows `<= 70` net and `<= 110` added. Stricter repo caps still apply.
 
 Run the deterministic floor first so no agent tokens are spent on a diff that fails objective checks:
 

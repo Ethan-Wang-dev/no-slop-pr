@@ -290,6 +290,103 @@ class TestBriefAndGithubIntake(unittest.TestCase):
                 )
             self.assertEqual(read_repo_contracts(repo.root), {"AGENTS.md": "Local trusted agent instructions."})
 
+    def test_github_issue_fetches_latest_comments_and_late_maintainer_endorsement(self) -> None:
+        # 45 comments -> last_page=3 (5 comments: #41..#45), backfills page=2 (#21..#40), keeps most recent 20 (#26..#45)
+        all_comments = [
+            {
+                "user": {"login": "maintainer" if i == 42 else f"user{i}"},
+                "author_association": "COLLABORATOR" if i == 42 else "NONE",
+                "body": f"Issue comment #{i}" + (" — confirmed, PR welcome!" if i == 42 else ""),
+                "created_at": f"2026-06-01T00:{i:02d}:00Z",
+            }
+            for i in range(1, 46)
+        ]
+        seen_45: list[str] = []
+
+        def fetch_45(api_url: str, _headers: dict[str, str]) -> Any:
+            seen_45.append(api_url)
+            if api_url.endswith("/issues/200"):
+                return {
+                    "title": "Active thread bug",
+                    "body": "Initial report",
+                    "author_association": "NONE",
+                    "comments": 45,
+                    "user": {"login": "reporter"},
+                }
+            if "page=3" in api_url:
+                return all_comments[40:45]
+            if "page=2" in api_url:
+                return all_comments[20:40]
+            return all_comments[:20]
+
+        brief = fetch_github_issue("https://github.com/org/demo/issues/200", fetcher=fetch_45)
+        self.assertEqual(
+            seen_45,
+            [
+                "https://api.github.com/repos/org/demo/issues/200",
+                "https://api.github.com/repos/org/demo/issues/200/comments?per_page=20&page=3",
+                "https://api.github.com/repos/org/demo/issues/200/comments?per_page=20&page=2",
+            ],
+        )
+        self.assertEqual(brief.raw_metadata["comments_fetched"], 20)
+        self.assertTrue(brief.raw_metadata["maintainer_endorsed"])
+        self.assertTrue(is_issue_endorsed(brief))
+        self.assertIn("Issue comment #42 — confirmed, PR welcome!", brief.body)
+        self.assertIn("Issue comment #45", brief.body)
+        self.assertIn("Issue comment #26", brief.body)
+        self.assertNotIn("Issue comment #25", brief.body)
+        self.assertNotIn("Issue comment #1\n", brief.body)
+
+        # Exact multiple (40 comments) -> fetches only page=2 (no extra page=1 call)
+        seen_40: list[str] = []
+
+        def fetch_40(api_url: str, _headers: dict[str, str]) -> Any:
+            seen_40.append(api_url)
+            if api_url.endswith("/issues/201"):
+                return {
+                    "title": "Forty comments",
+                    "body": "Body",
+                    "author_association": "NONE",
+                    "comments": 40,
+                    "user": {"login": "reporter"},
+                }
+            return all_comments[20:40]
+
+        brief_40 = fetch_github_issue("https://github.com/org/demo/issues/201", fetcher=fetch_40)
+        self.assertEqual(
+            seen_40,
+            [
+                "https://api.github.com/repos/org/demo/issues/201",
+                "https://api.github.com/repos/org/demo/issues/201/comments?per_page=20&page=2",
+            ],
+        )
+        self.assertEqual(brief_40.raw_metadata["comments_fetched"], 20)
+
+        # <=20 comments -> zero extra calls, keeps exact ?per_page=20 URL
+        seen_12: list[str] = []
+
+        def fetch_12(api_url: str, _headers: dict[str, str]) -> Any:
+            seen_12.append(api_url)
+            if api_url.endswith("/issues/202"):
+                return {
+                    "title": "Twelve comments",
+                    "body": "Body",
+                    "author_association": "NONE",
+                    "comments": 12,
+                    "user": {"login": "reporter"},
+                }
+            return all_comments[:12]
+
+        brief_12 = fetch_github_issue("https://github.com/org/demo/issues/202", fetcher=fetch_12)
+        self.assertEqual(
+            seen_12,
+            [
+                "https://api.github.com/repos/org/demo/issues/202",
+                "https://api.github.com/repos/org/demo/issues/202/comments?per_page=20",
+            ],
+        )
+        self.assertEqual(brief_12.raw_metadata["comments_fetched"], 12)
+
 
 class TestWorktreeCheckpointAndGuards(unittest.TestCase):
     def test_worktree_lifecycle_hash_files_and_state_roundtrip(self) -> None:

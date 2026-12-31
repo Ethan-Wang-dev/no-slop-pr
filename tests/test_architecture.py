@@ -187,6 +187,13 @@ class TestArchitectureFitness(unittest.TestCase):
                 self.assertEqual(_layer_of(mod), 1)
             if mod == "no_slop_pr.pipeline" or mod.startswith("no_slop_pr.pipeline."):
                 self.assertEqual(_layer_of(mod), 1)
+        for required_l1 in (
+            "no_slop_pr.pipeline.hydrate",
+            "no_slop_pr.pipeline.handoff",
+            "no_slop_pr.pipeline.usage",
+        ):
+            self.assertIn(required_l1, self.modules)
+            self.assertEqual(_layer_of(required_l1), 1)
 
     def test_all_src_modules_classify_as_prod(self) -> None:
         misclassified = [

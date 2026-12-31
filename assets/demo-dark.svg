@@ -1,262 +1,243 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" width="920" height="380" role="img" aria-labelledby="title desc">
-  <title id="title">no-slop-pr v0.4.0 — Blueprint Bug-to-PR Closed-Loop Factory</title>
-  <desc id="desc">v0.4.0 Blueprint Bug-to-PR closed-loop pipeline: accepts --issue (GitHub URL, sanitized and endorsement-gated) or --brief (bug.md for local dev and maintainer self-audit); executes five stages: 1. Triage (7-Q kill-switch and endorsement gate, drops bad ideas early with zero worktree), 2. Isolate and Repro (off-repo worktree, fail-to-pass Red with SHA-256 lock), 3. Minimal Fix (fresh short session, Red to Green, any coding CLI), 4. 0-Token Check (base config lock, anti-cheat, protected paths), and 5. Blind Review (heterogeneous model, verify receipt, SHIP). Stages 4 and 5 loop back on FAIL or FIX FIRST to Stage 3 via fresh-session bounded retry (at most 2 rounds) or escalate to human. SHIP produces a verified local branch and pr-draft.md, stopping before git push with checkpoint resume support.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 400" width="920" height="400" role="img" aria-labelledby="title desc">
+  <title id="title">no-slop-pr v0.4.1 — Bug-to-PR Closed-Loop Factory</title>
+  <desc id="desc">Whiteboard sketch of the no-slop-pr pipeline. An issue or a brief enters Triage, then Repro Lock, Minimal Fix, 0-Token Check and Blind Review. Triage can drop early. A failed check or a fix-first verdict loops back to Minimal Fix for at most 2 rounds, else escalates to a human. A SHIP verdict yields a verified branch plus pr-draft.md.</desc>
   <defs>
-    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
-      <circle cx="1" cy="1" r="0.85" fill="#21262d"/>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1" fill="#2E2D29"/>
     </pattern>
-    <radialGradient id="glow" cx="50%" cy="0%" r="76%" fx="50%" fy="0%">
-      <stop offset="0%" stop-color="#58a6ff" stop-opacity="0.10"/>
-      <stop offset="52%" stop-color="#a371f7" stop-opacity="0.045"/>
-      <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="s1"><rect x="20" y="94" width="164" height="132" rx="11"/></clipPath>
-    <clipPath id="s2"><rect x="199" y="94" width="164" height="132" rx="11"/></clipPath>
-    <clipPath id="s3"><rect x="378" y="94" width="164" height="132" rx="11"/></clipPath>
-    <clipPath id="s4"><rect x="557" y="94" width="164" height="132" rx="11"/></clipPath>
-    <clipPath id="s5"><rect x="736" y="94" width="164" height="132" rx="11"/></clipPath>
-    <clipPath id="outclip"><rect x="20" y="294" width="880" height="38" rx="10"/></clipPath>
   </defs>
-  <style>
-    .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .eyebrow { font-size: 10px; font-weight: 600; letter-spacing: 1.7px; fill: #8b949e; }
-    .eyebrow-brand { letter-spacing: 0.4px; fill: #e6edf3; }
-    .pill-cmd { font-size: 10.2px; font-weight: 600; }
-    .pill-sub { font-size: 10px; font-weight: 450; fill: #8b949e; }
-    .stage-title { font-size: 12px; font-weight: 650; fill: #e6edf3; }
-    .stage-tag { font-size: 9.2px; font-weight: 600; letter-spacing: 0.4px; }
-    .stage-num { font-size: 9.5px; font-weight: 650; }
-    .item { font-size: 10.2px; font-weight: 450; fill: #c9d1d9; }
-    .item-mono { font-size: 9.6px; font-weight: 550; }
-    .micro { font-size: 9px; font-weight: 650; letter-spacing: 0.3px; }
-    .retry-txt { font-size: 9.8px; font-weight: 550; fill: #ffb86c; }
-    .out-title { font-size: 11.8px; font-weight: 650; fill: #e6edf3; }
-    .out-mono { font-size: 10.8px; font-weight: 600; fill: #56d364; }
-    .out-meta { font-size: 10px; font-weight: 500; fill: #8b949e; }
-    .footer { font-size: 10.6px; font-weight: 450; fill: #8b949e; }
-    .footer-em { font-weight: 600; fill: #c9d1d9; }
-    .flow { stroke-dasharray: 4 5; animation: dash 1.5s linear infinite; }
-    .flow-slow { stroke-dasharray: 4 4; animation: dash 2.1s linear infinite; }
-    .g1 { animation: pulse 10s ease-in-out infinite; animation-delay: 0s; }
-    .g2 { animation: pulse 10s ease-in-out infinite; animation-delay: 2s; }
-    .g3 { animation: pulse 10s ease-in-out infinite; animation-delay: 4s; }
-    .g4 { animation: pulse 10s ease-in-out infinite; animation-delay: 6s; }
-    .g5 { animation: pulse 10s ease-in-out infinite; animation-delay: 8s; }
-    @keyframes dash { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
-    @keyframes pulse { 0%, 100% { stroke-opacity: 0.25; } 10%, 18% { stroke-opacity: 0.92; } 28% { stroke-opacity: 0.25; } }
-    @media (prefers-reduced-motion: reduce) {
-      .flow, .flow-slow, .g1, .g2, .g3, .g4, .g5 { animation: none !important; }
-      .g1, .g2, .g3, .g4, .g5 { stroke-opacity: 0.55; }
-    }
-  </style>
 
   <!-- Canvas -->
-  <rect x="1" y="1" width="918" height="378" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-  <rect x="2" y="2" width="916" height="376" rx="13" fill="url(#grid)" opacity="0.7"/>
-  <rect x="2" y="2" width="916" height="376" rx="13" fill="url(#glow)"/>
+  <rect width="920" height="400" fill="#181816"/>
+  <rect width="920" height="400" fill="url(#dots)"/>
+  <path d="M6 6.4 Q 460 4.2 914 5.8 Q 916 200 914.2 394.4 Q 458 396 5.8 394.2 Q 4 198 6 6.4 Z" fill="none" stroke="#3A3833" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <!-- Eyebrow -->
-  <text x="460" y="25" text-anchor="middle" class="sans eyebrow"><tspan class="mono eyebrow-brand">no-slop-pr v0.4.0</tspan>&#160;&#160;·&#160;&#160;BLUEPRINT BUG-TO-PR CLOSED-LOOP FACTORY</text>
+  <!-- Header underline -->
+  <path d="M182 32.6 Q 208 30.4 234 32.4 Q 260 34.4 286 32.2 Q 312 30.2 338 32.4 Q 364 34.2 390 31.8" fill="none" stroke="#FBBF24" stroke-width="1.6" stroke-linecap="round"/>
 
-  <!-- Top Intake Pills -->
-  <g>
-    <!-- Intake 1: issue URL -->
-    <rect x="20" y="38" width="366" height="34" rx="9" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="28" y="45" width="46" height="20" rx="6" fill="#2d220c" stroke="#9e6a03" stroke-width="0.9"/>
-    <text x="51" y="58.2" text-anchor="middle" class="mono micro" fill="#e3b341">ISSUE</text>
-    <text x="84" y="58.5" class="mono pill-cmd" fill="#e6edf3">--issue &lt;github-url&gt;</text>
-    <text x="376" y="58.5" text-anchor="end" class="sans pill-sub">Sanitized + Endorsement Gate</text>
-
-    <!-- Intake 2: task brief -->
-    <rect x="396" y="38" width="308" height="34" rx="9" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="404" y="45" width="46" height="20" rx="6" fill="#13233a" stroke="#1f6feb" stroke-width="0.9"/>
-    <text x="427" y="58.2" text-anchor="middle" class="mono micro" fill="#79c0ff">BRIEF</text>
-    <text x="460" y="58.5" class="mono pill-cmd" fill="#e6edf3">--brief &lt;bug.md&gt;</text>
-    <text x="694" y="58.5" text-anchor="end" class="sans pill-sub">Local Dev / Self-Audit</text>
-
-    <!-- Right Mode Pill -->
-    <rect x="714" y="38" width="186" height="34" rx="9" fill="#131922" stroke="#28313d" stroke-width="1"/>
-    <text x="807" y="53" text-anchor="middle" class="mono micro" fill="#79c0ff">no-slop-pr run</text>
-    <text x="807" y="65.5" text-anchor="middle" class="sans" font-size="9.2" fill="#8b949e">or standalone CLI + Skill</text>
+  <!-- Intake boxes -->
+  <g stroke="#EFECE6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20.6 42.6 Q 140 41 255.6 42 Q 257.2 60 255.8 76.2 Q 136 77.4 20.2 75.8 Q 19 58 20.6 42.6 Z" fill="#2A2618"/>
+    <path d="M18.4 77.4 Q 130 76.2 258 77.6" fill="none" stroke-width="0.9"/>
+    <path d="M276.4 42 Q 392 43.4 503.8 42.4 Q 502.6 60 504.2 75.8 Q 388 77 275.8 76.2 Q 277.4 58 276.4 42 Z" fill="#22211E" stroke-dasharray="6 4"/>
+    <path d="M712.4 42.4 Q 806 41 899.6 42.2 Q 901 60 899.4 76 Q 804 77.2 712 75.8 Q 710.8 58 712.4 42.4 Z" fill="#22211E"/>
+    <path d="M710 41.2 Q 800 42.6 902 40.6" fill="none" stroke-width="0.9"/>
   </g>
 
-  <!-- Intake Merge Connector into Stage 1 -->
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M546 72 L546 79 Q546 83 542 83 L106 83 Q102 83 102 87 L102 90" stroke="#30363d" stroke-width="1.5"/>
-    <path d="M546 72 L546 79 Q546 83 542 83 L106 83 Q102 83 102 87 L102 90" stroke="#d29922" stroke-width="1.5" class="flow"/>
-    <line x1="102" y1="72" x2="102" y2="90" stroke="#30363d" stroke-width="1.5"/>
-    <line x1="102" y1="72" x2="102" y2="90" stroke="#d29922" stroke-width="1.5" class="flow"/>
-    <polygon points="102,94 98,87.5 106,87.5" fill="#d29922"/>
+  <!-- Intake tags, tape, prompt mark, guide line -->
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="M30.4 51.2 Q 53 50.2 76 51 Q 76.8 59 75.8 67 Q 53 67.8 30.2 66.8 Q 29.4 59 30.4 51.2 Z" fill="#22211E" stroke="#EFECE6" stroke-width="1.1"/>
+    <path d="M286.2 51 Q 309 51.8 332 50.8 Q 331.4 59 332.2 66.8 Q 309 67.6 286 67 Q 286.8 59 286.2 51 Z" fill="#282723" stroke="#A8A29E" stroke-width="1.1"/>
+    <path d="M222 39 L246 37.2 L246.8 45 L222.8 46.8 Z" fill="#3A3833" stroke="#78716C" stroke-width="0.9"/>
+    <path d="M725 53 L731.5 59 L725 65 M734.5 65.2 Q 739 64.6 743 65.2" fill="none" stroke="#4ADE80" stroke-width="1.8"/>
+    <path d="M512 59.6 Q 606 57 704 59.4" fill="none" stroke="#78716C" stroke-width="1.3" stroke-dasharray="2 5"/>
   </g>
 
-  <!-- Stage-to-Stage Forward Flow Arrows (y = 160) -->
-  <g fill="none" stroke-linecap="round">
-    <!-- 1 -> 2 -->
-    <line x1="185" y1="160" x2="194" y2="160" stroke="#30363d" stroke-width="1.6"/>
-    <line x1="185" y1="160" x2="194" y2="160" stroke="#39c5cf" stroke-width="1.6" class="flow"/>
-    <polygon points="199,160 192.5,156.2 192.5,163.8" fill="#39c5cf"/>
-    <!-- 2 -> 3 -->
-    <line x1="364" y1="160" x2="373" y2="160" stroke="#30363d" stroke-width="1.6"/>
-    <line x1="364" y1="160" x2="373" y2="160" stroke="#58a6ff" stroke-width="1.6" class="flow"/>
-    <polygon points="378,160 371.5,156.2 371.5,163.8" fill="#58a6ff"/>
-    <!-- 3 -> 4 -->
-    <line x1="543" y1="160" x2="552" y2="160" stroke="#30363d" stroke-width="1.6"/>
-    <line x1="543" y1="160" x2="552" y2="160" stroke="#6e9eff" stroke-width="1.6" class="flow"/>
-    <polygon points="557,160 550.5,156.2 550.5,163.8" fill="#6e9eff"/>
-    <!-- 4 -> 5 -->
-    <line x1="722" y1="160" x2="731" y2="160" stroke="#30363d" stroke-width="1.6"/>
-    <line x1="722" y1="160" x2="731" y2="160" stroke="#a371f7" stroke-width="1.6" class="flow"/>
-    <polygon points="736,160 729.5,156.2 729.5,163.8" fill="#a371f7"/>
+  <!-- Merge arrows into Stage 1 -->
+  <g fill="none" stroke="#EFECE6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M118 80 Q 121.4 88 120 98"/>
+    <path d="M116.4 93.2 L120 98.8 L124.2 93.6"/>
+    <path d="M318 79.5 Q 315 89.6 288 89.6 Q 226 87.4 180 88.4 Q 160 88.6 152.4 98"/>
+    <path d="M158.4 95.8 L152 98.8 L152.6 92"/>
   </g>
 
-  <!-- Stage 1: Triage -->
-  <g>
-    <rect x="20" y="94" width="164" height="132" rx="11" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="20" y="94" width="164" height="3" fill="#d29922" clip-path="url(#s1)"/>
-    <rect x="20" y="94" width="164" height="132" rx="11" fill="none" stroke="#d29922" stroke-width="1.4" class="g1"/>
-    <rect x="31" y="106" width="66" height="18" rx="9" fill="#2d220c" stroke="#9e6a03" stroke-width="0.9"/>
-    <text x="64" y="118" text-anchor="middle" class="mono stage-tag" fill="#e3b341">PRE-CODE</text>
-    <text x="173" y="118.5" text-anchor="end" class="mono stage-num" fill="#d29922">01</text>
-    <text x="31" y="140" class="sans stage-title">1. Triage</text>
-    <line x1="31" y1="149" x2="173" y2="149" stroke="#21262d" stroke-width="1"/>
-    <circle cx="36" cy="164" r="3.2" fill="#d29922"/>
-    <text x="45" y="167.5" class="sans item">7-Q Kill-Switch</text>
-    <circle cx="36" cy="184" r="3.2" fill="#d29922"/>
-    <text x="45" y="187.5" class="sans item">Endorsement Gate</text>
-    <circle cx="36" cy="204" r="3.2" fill="#d29922"/>
-    <text x="45" y="207.5" class="sans item"><tspan class="mono item-mono" fill="#e3b341">DROP</tspan> early · 0 worktree</text>
+  <!-- Stage cards -->
+  <g stroke="#EFECE6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21 102.5 Q 100 100.8 181.5 102 Q 183.2 170 181.8 238 Q 104 239.6 20.4 237.6 Q 18.8 168 21 102.5 Z" fill="#2A2618"/>
+    <path d="M200 101.8 Q 282 103.4 361 102.2 Q 360 172 361.6 237.8 Q 278 236.6 199.2 238.4 Q 201 166 200 101.8 Z" fill="#22211E"/>
+    <path d="M379.4 102.4 Q 456 100.6 540.8 101.8 Q 542.4 168 540.6 238.2 Q 464 237 379 238 Q 377.4 174 379.4 102.4 Z" fill="#22211E"/>
+    <path d="M558.8 102 Q 640 103.6 720.2 101.8 Q 718.8 170 720.6 238 Q 636 239.4 558.4 237.8 Q 560 172 558.8 102 Z" fill="#22211E"/>
+    <path d="M738.4 102.2 Q 820 100.6 899.8 102.4 Q 901.4 174 899.6 237.8 Q 816 239.2 738 238 Q 736.6 166 738.4 102.2 Z" fill="#22211E"/>
   </g>
 
-  <!-- Stage 2: Isolate & Repro -->
-  <g>
-    <rect x="199" y="94" width="164" height="132" rx="11" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="199" y="94" width="164" height="3" fill="#39c5cf" clip-path="url(#s2)"/>
-    <rect x="199" y="94" width="164" height="132" rx="11" fill="none" stroke="#39c5cf" stroke-width="1.4" class="g2"/>
-    <rect x="210" y="106" width="64" height="18" rx="9" fill="#0f2a2e" stroke="#1b7c83" stroke-width="0.9"/>
-    <text x="242" y="118" text-anchor="middle" class="mono stage-tag" fill="#56d4dd">RED LOCK</text>
-    <text x="352" y="118.5" text-anchor="end" class="mono stage-num" fill="#39c5cf">02</text>
-    <text x="210" y="140" class="sans stage-title">2. Isolate &amp; Repro</text>
-    <line x1="210" y1="149" x2="352" y2="149" stroke="#21262d" stroke-width="1"/>
-    <circle cx="215" cy="164" r="3.2" fill="#39c5cf"/>
-    <text x="224" y="167.5" class="sans item">Off-Repo Worktree</text>
-    <circle cx="215" cy="184" r="3.2" fill="#39c5cf"/>
-    <text x="224" y="187.5" class="sans item">Fail-to-Pass Red</text>
-    <circle cx="215" cy="204" r="3.2" fill="#39c5cf"/>
-    <text x="224" y="207.5" class="sans item"><tspan class="mono item-mono" fill="#56d4dd">SHA-256</tspan> Repro Lock</text>
+  <!-- Second pen pass: crossed corners, and a full double border on Stage 4 -->
+  <g fill="none" stroke="#EFECE6" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18.5 103.8 Q 96 102.6 184 100.9 M182.9 99.8 Q 181.4 172 183.4 240.2"/>
+    <path d="M197.6 239.6 Q 284 238.2 363.6 239 M198.4 99.9 Q 199.4 168 198 240.4"/>
+    <path d="M376.8 100.9 Q 462 102.4 543 103 M542 99.8 Q 540.8 176 542.2 239.8"/>
+    <path d="M562.2 105.4 Q 638 104.2 717.2 105.2 Q 716.2 172 717.4 234.6 Q 642 235.8 561.8 234.6 Q 563.2 168 562.2 105.4 Z" stroke-width="1.2"/>
+    <path d="M736 103.4 Q 822 102 902 101 M736.8 240.2 Q 738 176 736.9 99.8"/>
   </g>
 
-  <!-- Stage 3: Minimal Fix -->
-  <g>
-    <rect x="378" y="94" width="164" height="132" rx="11" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="378" y="94" width="164" height="3" fill="#58a6ff" clip-path="url(#s3)"/>
-    <rect x="378" y="94" width="164" height="132" rx="11" fill="none" stroke="#58a6ff" stroke-width="1.4" class="g3"/>
-    <rect x="389" y="106" width="60" height="18" rx="9" fill="#13233a" stroke="#1f6feb" stroke-width="0.9"/>
-    <text x="419" y="118" text-anchor="middle" class="mono stage-tag" fill="#79c0ff">AGENTIC</text>
-    <text x="531" y="118.5" text-anchor="end" class="mono stage-num" fill="#58a6ff">03</text>
-    <text x="389" y="140" class="sans stage-title">3. Minimal Fix</text>
-    <line x1="389" y1="149" x2="531" y2="149" stroke="#21262d" stroke-width="1"/>
-    <circle cx="394" cy="164" r="3.2" fill="#58a6ff"/>
-    <text x="403" y="167.5" class="sans item">Fresh Short Session</text>
-    <circle cx="394" cy="184" r="3.2" fill="#58a6ff"/>
-    <text x="403" y="187.5" class="sans item"><tspan class="mono item-mono" fill="#79c0ff">Red -&gt; Green</tspan> Fix</text>
-    <circle cx="394" cy="204" r="3.2" fill="#58a6ff"/>
-    <text x="403" y="207.5" class="sans item">Any Coding CLI</text>
+  <!-- Stage 4 floor hatching -->
+  <path d="M570 232 L576 224 M582 232 L588 224 M594 232 L600 224 M606 232 L612 224 M618 232 L624 224 M630 232 L636 224 M642 232 L648 224 M654 232 L660 224 M666 232 L672 224 M678 232 L684 224 M690 232 L696 224 M702 232 L708 224" fill="none" stroke="#3A3833" stroke-width="0.9" stroke-linecap="round"/>
+
+  <!-- Masking tape on Stage 1 -->
+  <path d="M44 98 L77 95.6 L78 104.8 L45 107.2 Z" fill="#3A3833" stroke="#78716C" stroke-width="0.9" stroke-linejoin="round"/>
+
+  <!-- Stage tags -->
+  <g stroke="#A8A29E" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M114.4 110.2 Q 143 109.4 172 110 Q 172.8 118 171.8 126 Q 143 126.8 114.2 125.8 Q 113.4 118 114.4 110.2 Z" fill="#22211E"/>
+    <path d="M299.8 110 Q 326 110.8 351.4 109.8 Q 350.8 118 351.6 125.8 Q 326 126.6 299.4 126 Q 300.2 118 299.8 110 Z" fill="#282723"/>
+    <path d="M479.4 110.2 Q 505 109.4 531 110 Q 531.8 118 530.8 126 Q 505 126.8 479.2 125.8 Q 478.4 118 479.4 110.2 Z" fill="#282723"/>
+    <path d="M646.8 110 Q 678 110.8 710.4 109.8 Q 709.8 118 710.6 125.8 Q 678 126.6 646.4 126 Q 647.2 118 646.8 110 Z" fill="#282723"/>
+    <path d="M808.4 110.2 Q 849 109.2 890 110 Q 890.8 118 889.8 126 Q 849 127 808.2 125.8 Q 807.4 118 808.4 110.2 Z" fill="#2A2618" stroke="#FBBF24"/>
   </g>
 
-  <!-- Stage 4: 0-Token Check -->
-  <g>
-    <rect x="557" y="94" width="164" height="132" rx="11" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="557" y="94" width="164" height="3" fill="#6e9eff" clip-path="url(#s4)"/>
-    <rect x="557" y="94" width="164" height="132" rx="11" fill="none" stroke="#6e9eff" stroke-width="1.4" class="g4"/>
-    <rect x="568" y="106" width="92" height="18" rx="9" fill="#152038" stroke="#3867d6" stroke-width="0.9"/>
-    <text x="614" y="118" text-anchor="middle" class="mono stage-tag" fill="#a5d6ff">DETERMINISTIC</text>
-    <text x="710" y="118.5" text-anchor="end" class="mono stage-num" fill="#6e9eff">04</text>
-    <text x="568" y="140" class="sans stage-title">4. 0-Token Check</text>
-    <line x1="568" y1="149" x2="710" y2="149" stroke="#21262d" stroke-width="1"/>
-    <circle cx="573" cy="164" r="3.2" fill="#6e9eff"/>
-    <text x="582" y="167.5" class="sans item">Base Config Lock</text>
-    <circle cx="573" cy="184" r="3.2" fill="#6e9eff"/>
-    <text x="582" y="187.5" class="sans item">Anti-Cheat &amp; Leaks</text>
-    <circle cx="573" cy="204" r="3.2" fill="#6e9eff"/>
-    <text x="582" y="207.5" class="sans item">Protected Paths</text>
+  <!-- Title rules inside cards -->
+  <g fill="none" stroke="#3A3833" stroke-width="1.1" stroke-linecap="round">
+    <path d="M32 151.4 Q 100 149.8 170 151.2"/>
+    <path d="M211.5 151 Q 280 152.4 349.5 150.8"/>
+    <path d="M391 151.4 Q 460 150 529 151.2"/>
+    <path d="M570.5 151 Q 640 152.4 708.5 150.8"/>
+    <path d="M750 151.4 Q 820 150 888 151.2"/>
   </g>
 
-  <!-- Stage 5: Blind Review -->
-  <g>
-    <rect x="736" y="94" width="164" height="132" rx="11" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-    <rect x="736" y="94" width="164" height="3" fill="#a371f7" clip-path="url(#s5)"/>
-    <rect x="736" y="94" width="164" height="132" rx="11" fill="none" stroke="#a371f7" stroke-width="1.4" class="g5"/>
-    <rect x="747" y="106" width="84" height="18" rx="9" fill="#231934" stroke="#8957e5" stroke-width="0.9"/>
-    <text x="789" y="118" text-anchor="middle" class="mono stage-tag" fill="#d2a8ff">CROSS-MODEL</text>
-    <text x="889" y="118.5" text-anchor="end" class="mono stage-num" fill="#a371f7">05</text>
-    <text x="747" y="140" class="sans stage-title">5. Blind Review</text>
-    <line x1="747" y1="149" x2="889" y2="149" stroke="#21262d" stroke-width="1"/>
-    <circle cx="752" cy="164" r="3.2" fill="#a371f7"/>
-    <text x="761" y="167.5" class="sans item">Heterogeneous Model</text>
-    <circle cx="752" cy="184" r="3.2" fill="#a371f7"/>
-    <text x="761" y="187.5" class="sans item"><tspan class="mono item-mono" fill="#d2a8ff">verify</tspan> HEAD Receipt</text>
-    <circle cx="752" cy="204" r="3.2" fill="#a371f7"/>
-    <text x="761" y="207.5" class="sans item">Verdict: <tspan class="mono item-mono" fill="#56d364">SHIP</tspan></text>
+  <!-- Stage connectors -->
+  <g fill="none" stroke="#EFECE6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M185.6 172 Q 190 170.6 196 171.8 M191.6 167.8 L196.4 171.9 L191.4 175.6"/>
+    <path d="M364.4 172.4 Q 369.5 173.6 375.2 172.2 M370.8 168.2 L375.6 172.1 L370.6 176"/>
+    <path d="M544.4 171.6 Q 549 170.2 555.4 171.8 M551 167.6 L555.8 171.8 L550.8 175.6"/>
+    <path d="M723.4 172.2 Q 728.5 173.4 734.4 172 M730 168 L734.8 171.9 L729.8 175.8"/>
   </g>
 
-  <!-- Early Exit under Stage 1 -->
-  <g>
-    <line x1="102" y1="226" x2="102" y2="250" stroke="#f85149" stroke-width="1.4" stroke-dasharray="3 3"/>
-    <polygon points="102,254 98.5,248 105.5,248" fill="#f85149"/>
-    <rect x="26" y="256" width="152" height="24" rx="12" fill="#2c1619" stroke="#6e2b2e" stroke-width="1"/>
-    <path d="M40 265 L46 271 M46 265 L40 271" fill="none" stroke="#f85149" stroke-width="1.5" stroke-linecap="round"/>
-    <text x="54" y="271.5" class="mono" font-size="9.6" font-weight="550" fill="#ff7b72">DROP · 0 worktree</text>
+  <!-- Bullet marks -->
+  <g fill="#A8A29E">
+    <circle cx="35" cy="167.6" r="1.8"/>
+    <circle cx="35" cy="187.6" r="1.8"/>
+    <circle cx="214.5" cy="167.6" r="1.8"/>
+    <circle cx="214.5" cy="187.6" r="1.8"/>
+    <circle cx="214.5" cy="207.6" r="1.8"/>
+    <circle cx="394" cy="167.6" r="1.8"/>
+    <circle cx="394" cy="187.6" r="1.8"/>
+    <circle cx="394" cy="207.6" r="1.8"/>
+    <circle cx="573.5" cy="167.6" r="1.8"/>
+    <circle cx="573.5" cy="187.6" r="1.8"/>
+    <circle cx="573.5" cy="207.6" r="1.8"/>
+    <circle cx="753" cy="167.6" r="1.8"/>
+    <circle cx="753" cy="187.6" r="1.8"/>
+  </g>
+  <path d="M32 204.6 L38 210.8 M37.8 204.4 L32.2 211" fill="none" stroke="#F87171" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M749.4 207.8 L752 211 L757 204.2" fill="none" stroke="#4ADE80" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- DROP branch -->
+  <g stroke="#F87171" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M101 242.5 Q 99.8 254 101 264.5" fill="none" stroke-width="1.6" stroke-dasharray="4 4"/>
+    <path d="M97 260.2 L101 265.4 L105 260.4" fill="none" stroke-width="1.6"/>
+    <path d="M36 268.4 Q 102 267 168 268.2 Q 176.6 269 176.4 280 Q 176.2 291.4 168 292 Q 100 293 36 291.8 Q 27.8 291 28 280 Q 28 269 36 268.4 Z" fill="#2E1B1B" stroke-width="1.4"/>
+    <path d="M41 276 L49.5 284.6 M49.2 275.6 L41.2 285" fill="none" stroke-width="1.9"/>
   </g>
 
-  <!-- Bounded Retry Feedback Arc (Stages 4 & 5 -> Stage 3) -->
-  <g>
-    <!-- Drop legs from Stage 4 (x=639) and Stage 5 (x=780) -->
-    <line x1="639" y1="226" x2="639" y2="256" stroke="#f0883e" stroke-width="1.4" stroke-dasharray="3 3"/>
-    <line x1="780" y1="226" x2="780" y2="256" stroke="#f0883e" stroke-width="1.4" stroke-dasharray="3 3"/>
-
-    <!-- Micro status pills on drop legs -->
-    <rect x="619" y="232" width="40" height="16" rx="8" fill="#2c1619" stroke="#8e3539" stroke-width="0.9"/>
-    <text x="639" y="243" text-anchor="middle" class="mono micro" fill="#ff7b72">FAIL</text>
-
-    <rect x="747" y="232" width="66" height="16" rx="8" fill="#2c1619" stroke="#8e3539" stroke-width="0.9"/>
-    <text x="780" y="243" text-anchor="middle" class="mono micro" fill="#ff7b72">FIX FIRST</text>
-
-    <!-- Return leg from Retry Pill left edge up into Stage 3 (x=404) -->
-    <path d="M424 268 L412 268 Q404 268 404 260 L404 232" fill="none" stroke="#f0883e" stroke-width="1.5" class="flow-slow" stroke-linecap="round"/>
-    <polygon points="404,226.5 400.2,233.5 407.8,233.5" fill="#f0883e"/>
-
-    <!-- Retry Label Pill -->
-    <rect x="424" y="256" width="388" height="24" rx="12" fill="#261b12" stroke="#9e5c1f" stroke-width="1"/>
-    <text x="618" y="271.5" text-anchor="middle" class="sans retry-txt">Fresh-session bounded retry (&lt;= 2 rounds)&#160;&#160;·&#160;&#160;else escalate to human</text>
+  <!-- FAIL and FIX FIRST legs -->
+  <g stroke="#F87171" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M612 242.5 Q 613.2 255 612 267" fill="none" stroke-width="1.6" stroke-dasharray="4 4"/>
+    <path d="M608.2 262.8 L612 268 L616 263" fill="none" stroke-width="1.6"/>
+    <path d="M752 242.5 Q 750.8 255 752 267" fill="none" stroke-width="1.6" stroke-dasharray="4 4"/>
+    <path d="M748 263 L752 268 L755.8 262.8" fill="none" stroke-width="1.6"/>
+    <path d="M622.4 246.2 Q 640 245.4 658 246 Q 658.8 254 657.8 262 Q 640 262.8 622.2 261.8 Q 621.4 254 622.4 246.2 Z" fill="#2E1B1B" stroke-width="1.1"/>
+    <path d="M762.2 246 Q 794 246.8 826 245.8 Q 825.4 254 826.2 261.8 Q 794 262.6 762 262 Q 762.8 254 762.2 246 Z" fill="#2E1B1B" stroke-width="1.1"/>
   </g>
 
-  <!-- SHIP Arrow from Stage 5 to Output Banner -->
-  <g>
-    <line x1="864" y1="226" x2="864" y2="288" stroke="#238636" stroke-width="1.8"/>
-    <line x1="864" y1="226" x2="864" y2="288" stroke="#56d364" stroke-width="1.8" class="flow"/>
-    <polygon points="864,293.5 859.8,286.5 868.2,286.5" fill="#56d364"/>
-    <rect x="836" y="256" width="56" height="24" rx="12" fill="#12261e" stroke="#2ea043" stroke-width="1"/>
-    <text x="864" y="271.5" text-anchor="middle" class="mono micro" fill="#56d364">SHIP</text>
+  <!-- Bounded retry loop -->
+  <g stroke="#FBBF24" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M373 271.6 Q 596 270 819.4 271.4 Q 821.4 283 819.6 294.8 Q 590 296.4 372.6 295 Q 370.6 283 373 271.6 Z" fill="#2A2618" stroke-width="1.5"/>
+    <path d="M369 284 Q 347 284 349 268 Q 351 252.5 374 253.5 Q 395 254.5 399 243.8" fill="none" stroke-width="1.8"/>
+    <path d="M394 247.8 L399 243.2 L400.4 249.6" fill="none" stroke-width="1.8"/>
   </g>
 
-  <!-- Output Banner -->
-  <g>
-    <rect x="20" y="294" width="880" height="38" rx="10" fill="#101f19" stroke="#2ea043" stroke-width="1.1"/>
-    <rect x="20" y="294" width="4" height="38" fill="#3fb950" clip-path="url(#outclip)"/>
-    <circle cx="43" cy="313" r="9.5" fill="#12261e" stroke="#3fb950" stroke-width="1.3"/>
-    <path d="M39 313.2 L41.8 316 L47.2 310.3" fill="none" stroke="#56d364" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="62" y="317" class="sans out-title">Verified Branch + <tspan class="mono out-mono">pr-draft.md</tspan></text>
-
-    <!-- Right-side safety & resume chips -->
-    <rect x="524" y="302" width="174" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="0.9"/>
-    <text x="611" y="316.2" text-anchor="middle" class="sans out-meta">Stops before <tspan class="mono" fill="#c9d1d9">git push</tspan></text>
-
-    <rect x="708" y="302" width="176" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="0.9"/>
-    <text x="796" y="316.2" text-anchor="middle" class="sans out-meta">Checkpoint <tspan class="mono" fill="#c9d1d9">--resume</tspan></text>
+  <!-- SHIP branch -->
+  <g stroke="#4ADE80" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M868 242.5 Q 869 252 868 263" fill="none" stroke-width="1.9"/>
+    <path d="M848 265.4 Q 868 264.4 888 265.2 Q 896.4 266 896.2 277 Q 896 288.4 888 289 Q 868 289.8 848 288.8 Q 839.8 288 840 277 Q 840 266 848 265.4 Z" fill="#182920" stroke-width="1.5"/>
+    <path d="M868 291.6 Q 867 299 868 306" fill="none" stroke-width="1.9"/>
+    <path d="M863.6 301.6 L868 306.8 L872.2 301.4" fill="none" stroke-width="1.9"/>
   </g>
 
-  <!-- Footer Stats Bar -->
-  <line x1="20" y1="345" x2="900" y2="345" stroke="#21262d" stroke-width="1"/>
-  <text x="460" y="366" text-anchor="middle" class="sans footer">Built from <tspan class="footer-em">80 merged external code PRs</tspan>&#160;&#160;·&#160;&#160;<tspan class="footer-em">9 repos</tspan>&#160;&#160;·&#160;&#160;<tspan class="footer-em">657k&#9733;</tspan>&#160;&#160;·&#160;&#160;<tspan class="footer-em">Python 3.10+ stdlib</tspan>&#160;&#160;·&#160;&#160;<tspan class="footer-em">Zero dependencies</tspan></text>
+  <!-- Output banner -->
+  <g stroke="#4ADE80" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20.8 310.6 Q 460 308.9 899.4 310.2 Q 901.2 330 899.6 350 Q 456 351.5 20.4 349.8 Q 18.8 330 20.8 310.6 Z" fill="#182920" stroke-width="1.7"/>
+    <path d="M23.6 313.4 Q 462 312 896.6 313 Q 898 330 896.8 347 Q 460 348.6 23.4 347.2 Q 22 330 23.6 313.4 Z" fill="none" stroke-width="0.9"/>
+    <path d="M44 319.4 Q 55.6 319.6 55 330.4 Q 54.4 341.4 43.6 341 Q 32.8 340.4 33.2 329.8 Q 33.8 319 46 319.9" fill="none" stroke-width="1.5"/>
+    <path d="M38.6 330.4 L42.6 335.2 L50.4 324.8" fill="none" stroke-width="2.2"/>
+  </g>
+  <g fill="#282723" stroke="#A8A29E" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M572.4 319.2 Q 651 318.2 730 319 Q 731 330 729.8 341 Q 651 342 572.2 340.8 Q 571.2 330 572.4 319.2 Z"/>
+    <path d="M744.2 319 Q 816 320 888 318.8 Q 887.2 330 888.2 340.8 Q 816 341.8 744 341 Q 745 330 744.2 319 Z"/>
+  </g>
+
+  <!-- Footer rule -->
+  <path d="M20 364.4 Q 240 362.8 460 364.2 Q 680 365.4 900 363.6" fill="none" stroke="#3A3833" stroke-width="1.2" stroke-linecap="round"/>
+
+  <!-- Handwritten text -->
+  <g font-family="'Virgil', 'Segoe Print', 'Chalkboard SE', 'Bradley Hand', 'Comic Sans MS', cursive, sans-serif" fill="#EFECE6">
+    <text x="162" y="26" font-size="13" fill="#78716C">—</text>
+    <text x="182" y="26" font-size="14" font-weight="700">Bug-to-PR Closed-Loop Factory</text>
+
+    <g font-size="10.5" fill="#A8A29E">
+      <text x="88" y="70.5">Sanitized + Endorsement</text>
+      <text x="344" y="70.5">Local Dev / Self-Audit</text>
+      <text x="756" y="70.5">or CLI + Skill</text>
+    </g>
+
+    <g font-size="13.5" font-weight="700">
+      <text x="32" y="143">1. Triage</text>
+      <text x="211.5" y="143">2. Repro Lock</text>
+      <text x="391" y="143">3. Minimal Fix</text>
+      <text x="570.5" y="143">4. 0-Token Check</text>
+      <text x="750" y="143">5. Blind Review</text>
+    </g>
+
+    <text x="596" y="287" font-size="10.5" text-anchor="middle">Fresh-session bounded retry (&lt;= 2 rounds) · else escalate to human</text>
+    <text x="66" y="335" font-size="15" font-weight="700">Verified Branch + pr-draft.md</text>
+    <text x="460" y="383" font-size="11" text-anchor="middle" fill="#A8A29E">82 merged external code PRs (81 in 4 days) · 9 repos · 660.5k&#9733; · Python 3.10+ stdlib · Zero deps</text>
+  </g>
+
+  <!-- Monospace text -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" fill="#EFECE6">
+    <text x="22" y="26" font-size="13" font-weight="700">no-slop-pr v0.4.1</text>
+
+    <g font-size="10.5" font-weight="600">
+      <text x="88" y="56.5">--issue &lt;github-url&gt;</text>
+      <text x="344" y="56.5">--brief &lt;bug.md&gt;</text>
+      <text x="756" y="56.5" font-size="11" font-weight="700">no-slop-pr run</text>
+    </g>
+
+    <g font-size="9.5" font-weight="700" text-anchor="middle">
+      <text x="53" y="62.5">ISSUE</text>
+      <text x="309" y="62.5">BRIEF</text>
+      <text x="143" y="121.5">PRE-CODE</text>
+      <text x="325.5" y="121.5">ISOLATE</text>
+      <text x="505" y="121.5">AGENTIC</text>
+      <text x="678.5" y="121.5">NO TOKENS</text>
+      <text x="849" y="121.5" fill="#FBBF24">L1/L2 REVIEW</text>
+      <text x="640" y="257.5" fill="#F87171">FAIL</text>
+      <text x="794" y="257.5" fill="#F87171">FIX FIRST</text>
+    </g>
+
+    <g font-size="11" font-weight="700" fill="#A8A29E">
+      <text x="32" y="122">01</text>
+      <text x="211.5" y="122">02</text>
+      <text x="391" y="122">03</text>
+      <text x="570.5" y="122">04</text>
+      <text x="750" y="122">05</text>
+    </g>
+
+    <g font-size="10.5">
+      <text x="44" y="171">7-Q Kill-Switch</text>
+      <text x="44" y="191">Endorsement Gate</text>
+      <text x="44" y="211" font-weight="700" fill="#F87171">DROP · 0 worktree</text>
+
+      <text x="223.5" y="171">Off-Repo Worktree</text>
+      <text x="223.5" y="191">Fail-to-Pass Red</text>
+      <text x="223.5" y="211">SHA-256 Repro Lock</text>
+
+      <text x="403" y="171">Fresh Short Session</text>
+      <text x="403" y="191">Red -&gt; Green Fix</text>
+      <text x="403" y="211">Hydrated · Any CLI</text>
+
+      <text x="582.5" y="171">Base Config Lock</text>
+      <text x="582.5" y="191">Anti-Cheat &amp; Leaks</text>
+      <text x="582.5" y="211">Protected Paths</text>
+
+      <text x="762" y="171">Cross-Model Lane</text>
+      <text x="762" y="191">verify HEAD Receipt</text>
+      <text x="762" y="211" font-weight="700" fill="#4ADE80">Verdict: SHIP</text>
+
+      <text x="57" y="283.8" font-weight="700" fill="#F87171">DROP · 0 worktree</text>
+      <text x="651" y="333.6" text-anchor="middle">Stops before git push</text>
+      <text x="816" y="333.6" text-anchor="middle">Checkpoint --resume</text>
+    </g>
+
+    <text x="868" y="281" font-size="11.5" font-weight="700" text-anchor="middle" fill="#4ADE80">SHIP</text>
+  </g>
 </svg>

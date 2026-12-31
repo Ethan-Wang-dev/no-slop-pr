@@ -11,11 +11,12 @@ import tempfile
 from typing import Any
 
 from no_slop_pr.git_ops import GitError, get_current_branch, get_repo_root, is_inside_repo
-from no_slop_pr.models import TERMINAL_RUN_PHASES, PipelineError, RunState
+from no_slop_pr.models import RESUMABLE_CHECKPOINT_PHASES, TERMINAL_RUN_PHASES, PipelineError, RunState
 
 STATE_FILENAME = "state.json"
 BRIEF_FILENAME = "brief.json"
 LOGS_DIRNAME = "logs"
+HYDRATED_CONTEXT_FILENAME = "hydrated-context.md"
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
@@ -137,6 +138,36 @@ def load_state(path: str) -> tuple[str, RunState]:
     return state_dir, state
 
 
+def is_budget_exceeded_stop(state: RunState) -> bool:
+    """True when `state` paused cleanly due to a configurable token/cost budget stop."""
+    return state.phase == "escalated" and (state.stop_reason or "").startswith("BUDGET_EXCEEDED")
+
+
+def effective_resume_phase(state: RunState) -> str:
+    """Return the active checkpoint phase to resume from (resolving `BUDGET_EXCEEDED` escalations)."""
+    if not is_budget_exceeded_stop(state):
+        return state.phase
+    if state.last_completed_phase in RESUMABLE_CHECKPOINT_PHASES:
+        return state.last_completed_phase
+    # Fallback inference if last_completed_phase was omitted in an externally edited state.json
+    if (
+        state.review_receipt_path
+        and state.coder_summary
+        and state.attempts
+        and state.attempts[-1].head_sha
+    ):
+        return "verified"
+    if state.attempts:
+        return "fixing"
+    if state.worktree_path and (state.repro_command or state.run_options.get("skip_repro")):
+        return "reproduced"
+    if state.worktree_path:
+        return "isolated"
+    if state.triage_receipt_path or state.run_options.get("skip_triage"):
+        return "triaged"
+    return "init"
+
+
 def validate_resumable_state(
     state: RunState,
     *,
@@ -144,11 +175,12 @@ def validate_resumable_state(
     allow_missing_repro: bool = False,
 ) -> None:
     """Verify a loaded checkpoint belongs to the target repo and still has a valid worktree when required."""
-    if state.phase in TERMINAL_RUN_PHASES:
+    if state.phase in TERMINAL_RUN_PHASES and not is_budget_exceeded_stop(state):
         raise PipelineError(
             f"Cannot resume run {state.run_id!r} in terminal phase {state.phase!r}"
             + (f" (stop_reason={state.stop_reason})" if state.stop_reason else "")
         )
+    resume_phase = effective_resume_phase(state)
     try:
         actual_repo = get_repo_root(state.repo_root)
     except GitError as exc:
@@ -159,10 +191,10 @@ def validate_resumable_state(
             raise PipelineError(
                 f"Checkpoint repo_root ({actual_repo}) does not match --repo ({real_expected})"
             )
-    if state.phase in ("isolated", "reproduced", "fixing", "verified"):
+    if resume_phase in ("isolated", "reproduced", "fixing", "verified"):
         if not state.worktree_path or not os.path.isdir(state.worktree_path):
             raise PipelineError(
-                f"Checkpoint worktree does not exist for phase {state.phase!r}: {state.worktree_path!r}"
+                f"Checkpoint worktree does not exist for phase {resume_phase!r}: {state.worktree_path!r}"
             )
         validate_off_repo_dir(actual_repo, state.worktree_path, "Checkpoint worktree_path")
         try:
@@ -176,6 +208,6 @@ def validate_resumable_state(
             raise PipelineError(
                 f"Checkpoint worktree branch mismatch: expected {state.branch_name!r}, found {wt_branch!r}"
             )
-    if state.phase in ("reproduced", "fixing", "verified") and not allow_missing_repro:
+    if resume_phase in ("reproduced", "fixing", "verified") and not allow_missing_repro:
         if not state.repro_command or not state.repro_command.strip():
-            raise PipelineError(f"Checkpoint in phase {state.phase!r} is missing repro_command")
+            raise PipelineError(f"Checkpoint in phase {resume_phase!r} is missing repro_command")

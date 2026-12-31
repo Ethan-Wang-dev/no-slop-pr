@@ -74,7 +74,7 @@ class TestReview(unittest.TestCase):
         self.assertEqual((receipt["head_sha"], receipt["verdict"], receipt["review_source"], receipt["adapter"]), (self.sha, "SHIP", "cli", "gemini"))
         self.assertEqual(receipt["author_model"], "claude-opus-5")
         call = self.log("gemini")
-        self.assertEqual(call["argv"], ["-p", GEMINI_INSTRUCTION])
+        self.assertEqual(call["argv"], ["--output-format", "json", "-p", GEMINI_INSTRUCTION])
         self.assertIn(DIFF_MARKER, call["stdin"])
         self.assertTrue(call["stdin"].startswith(REVIEW_PROMPT))
         self.assertNotIn(DIFF_MARKER, " ".join(call["argv"]))
@@ -247,8 +247,8 @@ class TestReview(unittest.TestCase):
 
         self.stub("codex", _verdict(reviewer_model="gpt-5"))
         self.stub("claude", _verdict(reviewer_model="claude-sonnet-5"))
-        claude_ro = ["-p", "--permission-mode", "plan", "--no-session-persistence", "--disallowedTools", "Edit,Write,NotebookEdit,Bash"]
-        for agent, expected in (("codex", ["exec", "--sandbox", "read-only", "-m", "m1", "-"]), ("claude", [*claude_ro, "--model", "m1"])):
+        claude_ro = ["-p", "--output-format", "json", "--permission-mode", "plan", "--no-session-persistence", "--disallowedTools", "Edit,Write,NotebookEdit,Bash"]
+        for agent, expected in (("codex", ["exec", "--json", "--sandbox", "read-only", "-m", "m1", "-"]), ("claude", [*claude_ro, "--model", "m1"])):
             with self.subTest(agent=agent):
                 code, data = self.review_json("--agent", agent, "--model", "m1", "--author-model", "deepseek-v3", "--skip-check")
                 self.assertEqual(code, 0, data["verify"]["findings"])

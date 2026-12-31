@@ -8,7 +8,7 @@ import os
 import sys
 
 from no_slop_pr.checks import run_check
-from no_slop_pr.config import ConfigError, load_config
+from no_slop_pr.config import ConfigError, apply_tier_budget, load_config
 from no_slop_pr.formatting import format_result_human
 from no_slop_pr.git_ops import GitError, detect_base_ref, get_repo_root
 from no_slop_pr.models import CheckResult, VerifyResult
@@ -35,6 +35,8 @@ def _run_gate(args: argparse.Namespace) -> int:
     repo_root = get_repo_root(args.repo)
     base_ref = detect_base_ref(repo_root, args.base)
     cfg = load_config(repo_root, base_ref=base_ref, config_path=args.config, profile_override=args.profile, no_config=args.no_config)
+    if args.command == "check" and getattr(args, "tier", None):
+        cfg = apply_tier_budget(cfg, args.tier)
     explicit_cfg = bool(args.config)
     common = dict(base_ref=base_ref, draft_paths=args.draft, fake_timers=args.fake_timers, allow_dirty=args.allow_dirty, explicit_config=explicit_cfg)
 

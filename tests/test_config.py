@@ -9,6 +9,7 @@ from tests.helpers import TempGitRepo
 
 from no_slop_pr.config import (
     ConfigError,
+    apply_tier_budget,
     build_config,
     load_config,
     parse_minimal_yaml,
@@ -53,7 +54,17 @@ class TestConfig(unittest.TestCase):
 
     def test_render_config_yaml_and_example_roundtrip(self) -> None:
         for prof in ("oss-pr", "internal-dev"):
-            cfg = build_config(parse_minimal_yaml(render_config_yaml(prof)))
+            rendered = render_config_yaml(prof)
+            self.assertIn("\nrun:\n", rendered)
+            self.assertIn('  setup_cmd: ""\n', rendered)
+            self.assertIn("  hydrate_max_bytes: 25000\n", rendered)
+            self.assertIn("  max_tokens: null\n", rendered)
+            self.assertIn("  max_cost_usd: null\n", rendered)
+            self.assertIn("  review_lane: auto\n", rendered)
+            self.assertIn('  coder_retry_model: ""\n', rendered)
+            self.assertIn("  protected_paths:\n", rendered)
+            self.assertIn("  ignore_paths: []\n", rendered)
+            cfg = build_config(parse_minimal_yaml(rendered))
             self.assertEqual(cfg, profile_defaults(prof))
 
         repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -154,7 +165,17 @@ class TestConfig(unittest.TestCase):
 
         with self.assertRaises(ConfigError) as ctx:
             build_config(parse_minimal_yaml("run:\n  timeout: 60\n"))
-        for expected_key in ("issue_policy", "max_rounds", "protected_paths"):
+        for expected_key in (
+            "issue_policy",
+            "max_rounds",
+            "protected_paths",
+            "setup_cmd",
+            "hydrate_max_bytes",
+            "max_tokens",
+            "max_cost_usd",
+            "review_lane",
+            "coder_retry_model",
+        ):
             self.assertIn(expected_key, str(ctx.exception))
 
         yml = (
@@ -162,6 +183,12 @@ class TestConfig(unittest.TestCase):
             "run:\n"
             "  issue_policy: always-strict\n"
             "  max_rounds: 4\n"
+            "  setup_cmd: \"pip install -e .\"\n"
+            "  hydrate_max_bytes: 12000\n"
+            "  max_tokens: 50000\n"
+            "  max_cost_usd: 0.75\n"
+            "  review_lane: dual\n"
+            "  coder_retry_model: claude-opus-5\n"
             "  protected_paths:\n"
             "    - .github/workflows/\n"
             "    - deploy/**\n"
@@ -170,17 +197,89 @@ class TestConfig(unittest.TestCase):
         cfg = build_config(parse_minimal_yaml(yml))
         self.assertEqual(cfg.run.issue_policy, "always-strict")
         self.assertEqual(cfg.run.max_rounds, 4)
+        self.assertEqual(cfg.run.setup_cmd, "pip install -e .")
+        self.assertEqual(cfg.run.hydrate_max_bytes, 12000)
+        self.assertEqual(cfg.run.max_tokens, 50000)
+        self.assertAlmostEqual(cfg.run.max_cost_usd or 0.0, 0.75)
+        self.assertEqual(cfg.run.review_lane, "dual")
+        self.assertEqual(cfg.run.coder_retry_model, "claude-opus-5")
         self.assertEqual(cfg.run.protected_paths, (".github/workflows/", "deploy/**", "Makefile"))
+
+        zero_hydrate = build_config(
+            parse_minimal_yaml(
+                "run:\n  hydrate_max_bytes: 0\n  max_tokens: null\n  max_cost_usd: null\n"
+                "  review_lane: fast\n  coder_retry_model: null\n"
+            )
+        )
+        self.assertEqual(zero_hydrate.run.hydrate_max_bytes, 0)
+        self.assertIsNone(zero_hydrate.run.max_tokens)
+        self.assertIsNone(zero_hydrate.run.max_cost_usd)
+        self.assertEqual(zero_hydrate.run.review_lane, "fast")
+        self.assertEqual(zero_hydrate.run.coder_retry_model, "")
+
+        empty_setup = build_config(parse_minimal_yaml('run:\n  setup_cmd: ""\n  coder_retry_model: ""\n'))
+        self.assertEqual(empty_setup.run.setup_cmd, "")
+        self.assertEqual(empty_setup.run.coder_retry_model, "")
+        null_setup = build_config(parse_minimal_yaml("run:\n  setup_cmd: null\n"))
+        self.assertEqual(null_setup.run.setup_cmd, "")
 
         for bad in (
             "run:\n  issue_policy: invalid-mode\n",
             "run:\n  max_rounds: 0\n",
             "run:\n  max_rounds: 6\n",
             "run:\n  protected_paths: ['']\n",
+            "run:\n  setup_cmd: true\n",
+            "run:\n  setup_cmd: 123\n",
+            "run:\n  hydrate_max_bytes: -1\n",
+            "run:\n  hydrate_max_bytes: true\n",
+            "run:\n  max_tokens: 0\n",
+            "run:\n  max_tokens: -10\n",
+            "run:\n  max_cost_usd: 0\n",
+            "run:\n  max_cost_usd: -0.5\n",
+            "run:\n  max_cost_usd: true\n",
+            "run:\n  review_lane: triple\n",
+            "run:\n  review_lane: true\n",
+            "run:\n  coder_retry_model: '-bad-flag'\n",
+            "run:\n  coder_retry_model: 'model with spaces'\n",
+            "run:\n  coder_retry_model: 123\n",
         ):
             with self.subTest(bad=bad):
                 with self.assertRaises(ConfigError):
                     build_config(parse_minimal_yaml(bad))
+
+    def test_apply_tier_budget_l1_l2_and_stricter_repo_config(self) -> None:
+        oss = profile_defaults("oss-pr")
+        self.assertEqual(apply_tier_budget(oss, None), oss)
+        self.assertEqual(apply_tier_budget(oss, "L1"), oss)
+
+        oss_l2 = apply_tier_budget(oss, "L2")
+        self.assertEqual(oss_l2.budget.max_prod_net_lines, 70)
+        self.assertEqual(oss_l2.budget.max_prod_added_lines, 110)
+        self.assertEqual(oss_l2.budget.max_test_net_lines, 90)
+        self.assertFalse(oss_l2.budget.allow_doc_changes)
+        self.assertTrue(oss_l2.budget.require_prod_files)
+
+        # Starter rendered config still lifts cleanly to L2
+        rendered_cfg = build_config(parse_minimal_yaml(render_config_yaml("oss-pr")))
+        rendered_l2 = apply_tier_budget(rendered_cfg, "L2")
+        self.assertEqual((rendered_l2.budget.max_prod_net_lines, rendered_l2.budget.max_prod_added_lines), (70, 110))
+
+        # Stricter repo caps (<35 / <65) are preserved under L2
+        strict = build_config(parse_minimal_yaml("profile: oss-pr\nbudget:\n  max_prod_net_lines: 20\n  max_prod_added_lines: 40\n"))
+        strict_l2 = apply_tier_budget(strict, "L2")
+        self.assertEqual((strict_l2.budget.max_prod_net_lines, strict_l2.budget.max_prod_added_lines), (20, 40))
+
+        # Looser repo caps (>70 / >110) are not lowered
+        loose = build_config(parse_minimal_yaml("profile: oss-pr\nbudget:\n  max_prod_net_lines: 90\n  max_prod_added_lines: 150\n"))
+        loose_l2 = apply_tier_budget(loose, "L2")
+        self.assertEqual((loose_l2.budget.max_prod_net_lines, loose_l2.budget.max_prod_added_lines), (90, 150))
+
+        # internal-dev remains unlimited
+        dev = profile_defaults("internal-dev")
+        self.assertEqual(apply_tier_budget(dev, "L2"), dev)
+
+        with self.assertRaises(ConfigError):
+            apply_tier_budget(oss, "L3")
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from no_slop_pr.config import DEFAULT_CONFIG_FILENAME, Config, ConfigError
 from no_slop_pr.git_ops import (
     detect_base_ref,
     get_commit_messages,
+    get_deleted_paths,
     get_dirty_tracked_files,
     get_numstat,
     get_unified_diff,
@@ -29,20 +30,38 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "Slack token"),
     (re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"), "private key block"),
 )
+_AI_TOOLS_CORE = (
+    r"claude|anthropic|codex|openai|gemini|copilot|cursor|windsurf|antigravity|"
+    r"chatgpt|\bgpt(?:-[a-z0-9.]+|\d+)?\b|\bdevin\b|\baider\b|\bcline\b|"
+    r"\broo[\s_-]?code\b|\bopenhands\b|\bswe[\s_-]?agent\b|\bqwen\b|\bdeepseek\b"
+)
+_FOOTER_PREFIX = r"^\s*(?:(?:<!--|[-+*>_~`\[\(🤖])\s*)*"
 _AI_TRAILER_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"Co-Authored-" r"By:\s*.*(?:"
-            r"claude|gemini|anthropic|openai|chatgpt|copilot|cursor|windsurf|codex|antigravity|"
-            r"devin|aider|noreply@anthropic\.com)",
+            r"^\s*(?:[-*+>]\s+)?Co-Authored-" r"By:\s*.*(?:"
+            + _AI_TOOLS_CORE
+            + r"|noreply@anthropic\.com)",
             re.IGNORECASE,
         ),
         "AI Co-Authored trailer",
     ),
     (
         re.compile(
-            r"(?:Generated|Created|Written)\s+(?:with|by)\s+" r"(?:Claude|Gemini|ChatGPT|Codex|Copilot|AI)\b|"
-            r"(?:Generated|Created|Written)\s+with\s+" r"Cursor\b",
+            _FOOTER_PREFIX
+            + r"(?:This\s+(?:PR|pull\s+request|commit|patch)\s+was\s+)?"
+            + r"(?:Generated|Created|Written|Authored)\s+(?:with|by)\s+[*_~`\[\(]*(?:"
+            + _AI_TOOLS_CORE
+            + r"|\bAI\b)",
+            re.IGNORECASE,
+        ),
+        "AI attribution footer",
+    ),
+    (
+        re.compile(
+            r"^\s*(?:(?:<!--|[-+*>_~`\[\(])\s*)*🤖\s*.*(?:"
+            + _AI_TOOLS_CORE
+            + r"|\bAI\b)",
             re.IGNORECASE,
         ),
         "AI attribution footer",
@@ -135,7 +154,9 @@ def run_check(
         if dirty:
             err(findings, "DIRTY_TRACKED_WORKTREE", f"Commit or clean {len(dirty)} dirty tracked file(s): {', '.join(dirty[:4])}", dirty[0])
 
-    for st in get_numstat(repo_root, resolved_base, head_sha):
+    numstats = get_numstat(repo_root, resolved_base, head_sha)
+    deleted_binaries = get_deleted_paths(repo_root, resolved_base, head_sha) if any(st.is_binary for st in numstats) else set()
+    for st in numstats:
         if st.path == DEFAULT_CONFIG_FILENAME or st.old_path == DEFAULT_CONFIG_FILENAME:
             (warn if explicit_config else err)(
                 findings,
@@ -150,7 +171,8 @@ def run_check(
         if st.is_pure_rename:
             continue
         if st.is_binary:
-            metrics.binary_files.append(st.path)
+            if st.path not in deleted_binaries:
+                metrics.binary_files.append(st.path)
             continue
         kind, added, deleted = classify_file(st.path), st.added or 0, st.deleted or 0
         if kind == "prod":

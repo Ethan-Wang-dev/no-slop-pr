@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from no_slop_pr.models import TRUST_NOTE, CheckResult, Finding, RunState, VerifyResult
+from no_slop_pr.pipeline.usage import render_usage_table_markdown
 
 
 def _format_finding(prefix: str, f: Finding) -> str:
@@ -84,18 +85,36 @@ def format_triage_human(
 
 def format_run_plan_human(plan: dict[str, Any]) -> str:
     """Render a `no-slop-pr run --dry-run` blueprint plan for humans."""
+    max_cost = plan.get("max_cost_usd")
+    max_cost_str = f"${max_cost:.4f}" if max_cost is not None else "unlimited"
+    max_tok = plan.get("max_tokens")
+    max_tok_str = str(max_tok) if max_tok is not None else "unlimited"
+    agent_parts = [
+        f"coder={plan['coder_agent']}:{plan['coder_model'] or '(default)'}",
+    ]
+    if plan.get("coder_retry_agent") or plan.get("coder_retry_model"):
+        agent_parts.append(
+            f"coder_retry={plan.get('coder_retry_agent') or plan['coder_agent']}:{plan.get('coder_retry_model') or '(default)'}"
+        )
+    agent_parts.append(f"reviewer={plan['reviewer_agent']}:{plan['reviewer_model'] or '(default)'}")
+    if plan.get("angle_b_agent") or plan.get("angle_b_model"):
+        agent_parts.append(
+            f"angle_b={plan.get('angle_b_agent') or plan['reviewer_agent']}:{plan.get('angle_b_model') or '(default)'}"
+        )
+    agent_parts.append(f"triage={plan['triage_agent']}:{plan['triage_model'] or '(default)'}")
     lines = [
         f"no-slop-pr run: DRY-RUN (run_id={plan['run_id']}, resume_from={plan['phase']})",
         f"task: {plan['title']} (source={plan['source']}, trust={plan['trust']})",
         f"repo: {plan['repo_root']} (base={plan['base_ref']} @ {plan['base_sha'][:12]})",
         f"isolation: branch={plan['branch_name']} | worktree={plan['worktree_dir']}",
         f"state_dir: {plan['state_dir']}",
+        "agents: " + " | ".join(agent_parts),
         (
-            f"agents: coder={plan['coder_agent']}:{plan['coder_model'] or '(default)'} | "
-            f"reviewer={plan['reviewer_agent']}:{plan['reviewer_model'] or '(default)'} | "
-            f"triage={plan['triage_agent']}:{plan['triage_model'] or '(default)'}"
+            f"limits: max_rounds={plan['max_rounds']}, timeout={plan['timeout']}s, cmd_timeout={plan['cmd_timeout']}s, "
+            f"profile={plan['profile']}, mode={plan['mode']}, review_lane={plan.get('review_lane', 'auto')}, "
+            f"issue_policy={plan.get('issue_policy', 'require-endorsement')}"
         ),
-        f"limits: max_rounds={plan['max_rounds']}, timeout={plan['timeout']}s, cmd_timeout={plan['cmd_timeout']}s, profile={plan['profile']}, mode={plan['mode']}, issue_policy={plan.get('issue_policy', 'require-endorsement')}",
+        f"token_controls: hydrate_max_bytes={plan.get('hydrate_max_bytes', 25000)}, max_tokens={max_tok_str}, max_cost_usd={max_cost_str}",
         "phases:",
         *(f"  - {step}" for step in plan["phases"]),
     ]
@@ -121,16 +140,35 @@ def format_run_result_human(state: RunState, *, state_dir: str) -> str:
         lines.append("attempts:")
         for att in state.attempts:
             reasons = f" | blocked: {'; '.join(att.blocking_reasons[:3])}" if att.blocking_reasons else ""
+            lane_part = f" lane={att.review_lane_used}" if att.review_lane_used else ""
+            ab_part = (
+                f" angle_b={att.review_angle_b_verdict}({att.review_angle_b_score}/100)"
+                if att.review_angle_b_verdict
+                else ""
+            )
             lines.append(
                 f"  - round {att.round_num}: repro={att.repro_exit_code} test={att.test_exit_code} "
-                f"check={att.check_verdict or '-'} review={att.review_verdict or '-'}{reasons}"
+                f"check={att.check_verdict or '-'} review={att.review_verdict or '-'}{ab_part}{lane_part}{reasons}"
             )
     if state.review_receipt_path:
         lines.append(f"review_receipt: {state.review_receipt_path}")
+    if state.review_angle_b_receipt_path:
+        lines.append(f"review_angle_b_receipt: {state.review_angle_b_receipt_path}")
     if state.pr_draft_path:
         lines.append(f"pr_draft: {state.pr_draft_path}")
     if state.stop_reason:
         lines.append(f"stop_reason: {state.stop_reason}")
+    if isinstance(state.hydration_stats, dict):
+        h = state.hydration_stats
+        lines.append(
+            f"hydration: files={len(h.get('files_included') or [])}, "
+            f"symbols={len(h.get('symbols_matched') or [])}, "
+            f"related_tests={len(h.get('related_tests') or [])}, "
+            f"bytes={h.get('bytes_total', 0)}, truncated={bool(h.get('truncated', False))}"
+        )
+    if state.usage_ledger:
+        lines.append("usage:")
+        lines.append(render_usage_table_markdown(state.usage_ledger))
     if state.phase == "completed" and state.branch_name and state.worktree_path:
         lines.append(
             f"next: Not pushed. Inspect branch {state.branch_name} in {state.worktree_path} and PR draft before pushing."

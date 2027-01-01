@@ -15,7 +15,12 @@ from unittest import mock
 from tests.helpers import FakeAgentBin, TempGitRepo
 
 from no_slop_pr.cli import build_parser, main
-from no_slop_pr.prompts import TRIAGE_GEMINI_INSTRUCTION, TRIAGE_PROMPT
+from no_slop_pr.prompts import (
+    TRIAGE_FEATURE_PROMPT,
+    TRIAGE_GEMINI_INSTRUCTION,
+    TRIAGE_PROMPT,
+    TRIAGE_USER_BUG_PROMPT,
+)
 
 
 def _triage_json(**overrides: Any) -> str:
@@ -255,6 +260,54 @@ class TestTriage(unittest.TestCase):
         with open(seen, encoding="utf-8") as fh:
             info_t = json.load(fh)
         self.assertFalse(os.path.exists(info_t["path"]))
+
+    def test_kind_defaults_and_user_bug_vs_feature_policies(self) -> None:
+        args = build_parser().parse_args(["triage"])
+        self.assertEqual(args.kind, "self_found")
+
+        niche = ["legacy locale enabled", "custom plugin loaded"]
+        self.stub("gemini", _triage_json(niche_preconditions=niche))
+
+        code_sf, data_sf = self.triage_json("--idea", "candidate")
+        self.assertEqual(code_sf, 1)
+        self.assertEqual(data_sf["triage"]["kind"], "self_found")
+        self.assertTrue(data_sf["policy_blocked"])
+        self.assertIn("COLD_PATH_PRECONDITIONS", {f["code"] for f in data_sf["errors"]})
+
+        code_ub, data_ub = self.triage_json("--kind", "user_bug", "--idea", "user report")
+        self.assertEqual(code_ub, 0)
+        self.assertTrue(data_ub["passed"])
+        self.assertFalse(data_ub["policy_blocked"])
+        self.assertEqual(data_ub["triage"]["kind"], "user_bug")
+        self.assertNotIn("COLD_PATH_PRECONDITIONS", {f["code"] for f in data_ub["errors"]})
+
+        self.stub("gemini", _triage_json(caller_reachability="unreachable"))
+        code_unreach, data_unreach = self.triage_json("--kind", "user_bug", "--idea", "unreachable report")
+        self.assertEqual(code_unreach, 1)
+        self.assertTrue(data_unreach["policy_blocked"])
+        self.assertIn("UNREACHABLE_GO_CONTRADICTION", {f["code"] for f in data_unreach["errors"]})
+
+        self.stub("gemini", _triage_json(verdict="GO"))
+        code_fg, data_fg = self.triage_json("--kind", "feature", "--idea", "new feature")
+        self.assertEqual(code_fg, 1)
+        self.assertTrue(data_fg["policy_blocked"])
+        self.assertEqual(data_fg["triage"]["kind"], "feature")
+        self.assertIn("FEATURE_REQUIRES_ISSUE_FIRST", {f["code"] for f in data_fg["errors"]})
+
+        for verdict, plan in (("ISSUE_FIRST", "Discuss contract first."), ("DROP", "")):
+            with self.subTest(verdict=verdict):
+                self.stub("gemini", _triage_json(verdict=verdict, minimal_fix_plan=plan))
+                code_f, data_f = self.triage_json("--kind", "feature", "--idea", "new feature")
+                self.assertEqual(code_f, 1)
+                self.assertFalse(data_f["policy_blocked"])
+                self.assertEqual(data_f["triage"]["verdict"], verdict)
+
+        for kind, prompt in (("user_bug", TRIAGE_USER_BUG_PROMPT), ("feature", TRIAGE_FEATURE_PROMPT)):
+            with self.subTest(kind=kind):
+                code_p, out_p, err_p = self.triage("--print-prompt", "--kind", kind, "--idea", "candidate")
+                self.assertEqual(code_p, 0, err_p)
+                self.assertTrue(out_p.startswith(prompt))
+                self.assertIn(f"kind: {kind}\n", out_p)
 
 
 if __name__ == "__main__":

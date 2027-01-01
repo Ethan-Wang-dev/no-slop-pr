@@ -18,6 +18,7 @@ LOCKFILES = frozenset(
     }
 )
 _CI_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$", re.IGNORECASE)
+_CHANGESET_RE = re.compile(r"^\.changeset/(?!readme\.md$)[^/]+\.md$", re.IGNORECASE)
 _DOC_EXT_RE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 _DOC_DIR_RE = re.compile(r"(?:^|/)docs?/", re.IGNORECASE)
 _TEST_FILE_RE = re.compile(r"(?:^|/)__tests__/|(?:\.|_)(?:test|spec)\.[^/.]+$|_test\.[^/.]+$|(?:^|/)test_[^/]+\.py$", re.IGNORECASE)
@@ -37,10 +38,10 @@ _GENERATED_RE = re.compile(
 
 
 def classify_file(path: str) -> str:
-    """Classify a path as `'test'`, `'doc'`, `'meta'` (lockfiles/CI), or `'prod'`."""
+    """Classify a path as `'test'`, `'doc'`, `'meta'` (lockfiles/CI/changesets), or `'prod'`."""
     norm = path.replace("\\", "/")
     base = os.path.basename(norm).lower()
-    if base in LOCKFILES or _CI_WORKFLOW_RE.match(norm):
+    if base in LOCKFILES or _CI_WORKFLOW_RE.match(norm) or _CHANGESET_RE.match(norm):
         return "meta"
     if _TEST_FILE_RE.search(norm):
         return "test"

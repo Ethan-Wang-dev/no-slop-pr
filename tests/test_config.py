@@ -11,10 +11,14 @@ from tests.helpers import TempGitRepo
 
 from no_slop_pr.cli import main
 from no_slop_pr.config import (
+    FEATURE_BUDGET_DEFAULTS,
+    L2_MAX_PROD_ADDED_LINES,
+    VALID_TIERS,
     AiPolicyConfig,
     BudgetConfig,
     ConfigError,
     ReproVerifyConfig,
+    VerifyConfig,
     apply_tier_budget,
     budget_blocks,
     build_config,
@@ -512,6 +516,69 @@ class TestF1ConfigAndNotices(unittest.TestCase):
                 self.assertIn("N1", text)
                 self.assertIn("fyi", text)
         self.assertIn("  i [N1] fyi", render_triage(findings))
+
+
+class TestV06FeatureTierAndVerifyConfig(unittest.TestCase):
+    def test_feature_tier_budget_and_verify_defaults(self) -> None:
+        self.assertEqual(VALID_TIERS, ("L1", "L2", "feature"))
+        self.assertEqual(L2_MAX_PROD_ADDED_LINES, 110)
+        expected = {
+            "max_prod_net_lines": 400,
+            "max_prod_added_lines": 600,
+            "max_test_net_lines": 400,
+            "max_test_added_lines": 600,
+            "allow_doc_changes": True,
+            "require_prod_files": True,
+            "warn_prod_net_lines": 400,
+        }
+        self.assertEqual(FEATURE_BUDGET_DEFAULTS, expected)
+
+        for label, cfg in (
+            ("default", profile_defaults("oss-pr")),
+            ("rendered", build_config(parse_minimal_yaml(render_config_yaml("oss-pr")))),
+        ):
+            with self.subTest(config=label):
+                lifted = apply_tier_budget(cfg, "feature")
+                for key, value in expected.items():
+                    self.assertEqual(getattr(lifted.budget, key), value, key)
+                self.assertEqual(lifted.budget.enforce, "warn")
+                self.assertEqual(lifted.budget.explicit_keys, cfg.budget.explicit_keys)
+
+        strict = build_config(parse_minimal_yaml("profile: oss-pr\nbudget:\n  max_prod_net_lines: 20\n"))
+        self.assertEqual(apply_tier_budget(strict, "feature").budget.max_prod_net_lines, 20)
+        self.assertEqual(apply_tier_budget(profile_defaults("internal-dev"), "feature"), profile_defaults("internal-dev"))
+        with self.assertRaises(ConfigError):
+            apply_tier_budget(profile_defaults("oss-pr"), "L3")
+
+        defaults = VerifyConfig()
+        self.assertEqual(defaults.max_dup_check_age_minutes, 15.0)
+        self.assertIs(defaults.require_feature_branch, False)
+        self.assertIs(defaults.require_distinct_session_ids, False)
+
+        custom_yml = (
+            "verify:\n"
+            "  max_dup_check_age_minutes: 30.5\n"
+            "  require_feature_branch: true\n"
+            "  require_distinct_session_ids: true\n"
+        )
+        custom = build_config(parse_minimal_yaml(custom_yml))
+        self.assertEqual(custom.verify.max_dup_check_age_minutes, 30.5)
+        self.assertTrue(custom.verify.require_feature_branch)
+        self.assertTrue(custom.verify.require_distinct_session_ids)
+        self.assertEqual(build_config(parse_minimal_yaml(render_config_yaml(custom))), custom)
+
+        for snippet in (
+            "verify:\n  max_dup_check_age_minutes: true\n",
+            "verify:\n  max_dup_check_age_minutes: 0\n",
+            "verify:\n  max_dup_check_age_minutes: -1.5\n",
+            "verify:\n  require_feature_branch: 1\n",
+            "verify:\n  require_feature_branch: 'true'\n",
+            "verify:\n  require_distinct_session_ids: 1\n",
+            "verify:\n  require_distinct_session_ids: 'true'\n",
+        ):
+            with self.subTest(snippet=snippet):
+                with self.assertRaises(ConfigError):
+                    build_config(parse_minimal_yaml(snippet))
 
 
 if __name__ == "__main__":

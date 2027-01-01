@@ -12,10 +12,19 @@ from no_slop_pr.git_ops import read_file_at_ref
 
 DEFAULT_CONFIG_FILENAME = ".no-slop-pr.yml"
 VALID_PROFILES = ("oss-pr", "internal-dev")
-VALID_TIERS = ("L1", "L2")
+VALID_TIERS = ("L1", "L2", "feature")
 VALID_REVIEW_LANES = ("auto", "fast", "dual")
 L2_MAX_PROD_NET_LINES = 70
 L2_MAX_PROD_ADDED_LINES = 110
+FEATURE_BUDGET_DEFAULTS: dict[str, Any] = dict(
+    max_prod_net_lines=400,
+    max_prod_added_lines=600,
+    max_test_net_lines=400,
+    max_test_added_lines=600,
+    allow_doc_changes=True,
+    require_prod_files=True,
+    warn_prod_net_lines=400,
+)
 VALID_ISSUE_POLICIES = ("require-endorsement", "always-strict", "trust-issue")
 MIN_RUN_ROUNDS = 1
 MAX_RUN_ROUNDS = 5
@@ -80,6 +89,9 @@ class VerifyConfig:
     require_distinct_reviewer_model: bool = True
     max_receipt_age_hours: float = 6.0
     max_niche_preconditions_without_issue: int = 1
+    max_dup_check_age_minutes: float = 15.0
+    require_feature_branch: bool = False
+    require_distinct_session_ids: bool = False
 
 
 @dataclass(frozen=True)
@@ -204,14 +216,42 @@ def profile_defaults(profile: str) -> Config:
     raise ConfigError(f"Unknown profile {profile!r}; expected one of: {', '.join(VALID_PROFILES)}")
 
 
+def _lift_cap(current: int | None, default: int | None, target: int) -> int | None:
+    """Raise a cap to `target` unless it is disabled or stricter than the profile default."""
+    if current is None or default is None or current < default:
+        return current
+    return max(current, target)
+
+
+def _apply_feature_budget(b: BudgetConfig) -> BudgetConfig:
+    default_budget = BudgetConfig()
+    caps = {
+        key: _lift_cap(getattr(b, key), getattr(default_budget, key), FEATURE_BUDGET_DEFAULTS[key])
+        for key in ("max_prod_net_lines", "max_prod_added_lines", "max_test_net_lines", "max_test_added_lines")
+    }
+    warn_net = b.warn_prod_net_lines
+    if warn_net is None:
+        warn_net = FEATURE_BUDGET_DEFAULTS["warn_prod_net_lines"]
+    return replace(
+        b,
+        **caps,
+        allow_doc_changes=FEATURE_BUDGET_DEFAULTS["allow_doc_changes"],
+        # Keep an explicit repo opt-out; the tier never tightens a budget.
+        require_prod_files=b.require_prod_files and FEATURE_BUDGET_DEFAULTS["require_prod_files"],
+        warn_prod_net_lines=warn_net,
+    )
+
+
 def apply_tier_budget(cfg: Config, tier: str | None) -> Config:
-    """Apply an optional `L1`/`L2` budget tier override for `oss-pr` without weakening stricter repo caps."""
+    """Apply an optional `L1`/`L2`/`feature` budget tier for `oss-pr` without weakening stricter repo caps."""
     if tier is None or tier == "L1":
         return cfg
     if tier not in VALID_TIERS:
         raise ConfigError(f"Unknown tier {tier!r}; expected one of: {', '.join(VALID_TIERS)}")
     if cfg.profile != "oss-pr":
         return cfg
+    if tier == "feature":
+        return replace(cfg, budget=_apply_feature_budget(cfg.budget))
     default_budget = BudgetConfig()
     b = cfg.budget
     net_limit = b.max_prod_net_lines

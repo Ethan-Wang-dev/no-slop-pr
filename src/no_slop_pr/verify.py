@@ -18,8 +18,16 @@ REQUIRED_RECEIPT_FIELDS = frozenset(
     {"head_sha", "verdict", "author_model", "reviewer_model", "checked_at", "niche_preconditions", "evidence_refs"}
 )
 OPTIONAL_RECEIPT_FIELDS = frozenset(
-    {"existing_issue_url", "existing_issue_author", "repo", "review_source", "adapter", "summary", "caller_reachability", "failure_mode_hits", "findings"}
+    {
+        "existing_issue_url", "existing_issue_author", "repo", "review_source", "adapter", "summary",
+        "caller_reachability", "failure_mode_hits", "findings", "session_ids", "stage_timestamps",
+        "live_dup_conflicts", "effective_max", "calibrated_reason", "audit_flags", "invariant_ledger",
+        "reverse_edges_checked",
+    }
 )
+STAGE_TIMESTAMP_FIELDS = frozenset({"stage15_completed_at", "stage4_completed_at", "live_dup_checked_at"})
+EFFECTIVE_MAX_VALUES = (100, 90)
+MIN_CALIBRATED_REASON_CHARS = 15
 ALLOWED_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS | OPTIONAL_RECEIPT_FIELDS
 REACHABILITY_VALUES = ("verified", "unverified", "unreachable")
 PLACEHOLDER_MODEL_IDS = frozenset(
@@ -91,9 +99,9 @@ def is_placeholder_model(name: Any) -> bool:
     return len(cleaned) >= 2 and cleaned.startswith("<") and cleaned.endswith(">")
 
 
-def _parse_iso_utc(raw: Any) -> tuple[datetime.datetime | None, str | None]:
+def _parse_iso_utc(raw: Any, field: str = "checked_at") -> tuple[datetime.datetime | None, str | None]:
     if not isinstance(raw, str) or not raw.strip():
-        return None, "checked_at must be a non-empty ISO-8601 UTC timestamp"
+        return None, f"{field} must be a non-empty ISO-8601 UTC timestamp"
     val = raw.strip()
     if val.endswith(("Z", "z")):
         val = val[:-1] + "+00:00"
@@ -104,6 +112,82 @@ def _parse_iso_utc(raw: Any) -> tuple[datetime.datetime | None, str | None]:
     if dt.tzinfo is None:
         return None, f"Timestamp {raw!r} must include a timezone offset or trailing 'Z'"
     return dt.astimezone(datetime.timezone.utc), None
+
+
+def _is_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_count(val: Any) -> bool:
+    return _is_int(val) and val >= 0
+
+
+def _check_session_ids(findings: list[Finding], raw: dict[str, Any], config: Config, path: str) -> None:
+    if "session_ids" not in raw:
+        if config.verify.require_distinct_session_ids:
+            err(findings, "MISSING_SESSION_IDS", "session_ids is required when require_distinct_session_ids is enabled", path)
+        return
+    ids = raw["session_ids"]
+    if not isinstance(ids, dict) or not ids or not all(isinstance(s, str) and s.strip() for pair in ids.items() for s in pair):
+        err(findings, "INVALID_SESSION_IDS", "session_ids must be a non-empty object of non-empty role -> session id strings", path)
+    elif len({sid.strip() for sid in ids.values()}) != len(ids):
+        err(findings, "NON_INDEPENDENT_SESSIONS", "session_ids must be distinct across roles", path)
+
+
+def _check_stage_timestamps(
+    findings: list[Finding], raw: dict[str, Any], config: Config, now: datetime.datetime, path: str
+) -> None:
+    if "stage_timestamps" not in raw:
+        return
+    stamps = raw["stage_timestamps"]
+    if not isinstance(stamps, dict) or set(stamps) - STAGE_TIMESTAMP_FIELDS:
+        err(findings, "INVALID_STAGE_TIMESTAMPS", f"stage_timestamps must be an object with keys from {sorted(STAGE_TIMESTAMP_FIELDS)}", path)
+        return
+    parsed: dict[str, datetime.datetime] = {}
+    for key, value in stamps.items():
+        ts, ts_err = _parse_iso_utc(value, "value")
+        if ts is None:
+            err(findings, "INVALID_TIMESTAMP", f"stage_timestamps.{key}: {ts_err}", path)
+            continue
+        parsed[key] = ts
+        if key == "live_dup_checked_at":
+            stale_code, max_age = "STALE_DUP_CHECK", config.verify.max_dup_check_age_minutes * 60.0
+        else:
+            stale_code, max_age = "STALE_RECEIPT", config.verify.max_receipt_age_hours * 3600.0
+        age = (now - ts).total_seconds()
+        if age < -300.0:
+            err(findings, "FUTURE_TIMESTAMP", f"stage_timestamps.{key} is more than 5 minutes in the future", path)
+        elif age > max_age:
+            err(findings, stale_code, f"stage_timestamps.{key} is {age / 60.0:.1f}m old (max {max_age / 60.0:g}m)", path)
+    t_s15, t_s4 = parsed.get("stage15_completed_at"), parsed.get("stage4_completed_at")
+    if t_s15 is not None and t_s4 is not None and t_s4 < t_s15:
+        err(findings, "ORDER_VIOLATION", "stage4_completed_at is earlier than stage15_completed_at", path)
+
+
+def _check_calibration(findings: list[Finding], raw: dict[str, Any], path: str) -> None:
+    eff, reason = raw.get("effective_max"), raw.get("calibrated_reason", "")
+    eff_ok = _is_int(eff) and eff in EFFECTIVE_MAX_VALUES
+    if "effective_max" in raw and not eff_ok:
+        err(findings, "INVALID_EFFECTIVE_MAX", f"effective_max must be one of {EFFECTIVE_MAX_VALUES}, got {eff!r}", path)
+    if not isinstance(reason, str):
+        err(findings, "INVALID_CALIBRATED_REASON", "calibrated_reason must be a string", path)
+    elif eff_ok and eff == 90 and len(reason.strip()) < MIN_CALIBRATED_REASON_CHARS:
+        err(findings, "MISSING_CALIBRATED_REASON", f"effective_max 90 requires a calibrated_reason of at least {MIN_CALIBRATED_REASON_CHARS} characters", path)
+
+
+def _check_audit_evidence(findings: list[Finding], raw: dict[str, Any], path: str) -> None:
+    if "live_dup_conflicts" in raw:
+        conflicts = raw["live_dup_conflicts"]
+        if not _is_count(conflicts):
+            err(findings, "INVALID_LIVE_DUP_CONFLICTS", f"live_dup_conflicts must be an integer >= 0, got {conflicts!r}", path)
+        elif conflicts != 0:
+            err(findings, "LIVE_DUP_CONFLICT", f"Live duplicate check reported {conflicts} conflict(s)", path)
+    if "audit_flags" in raw and not isinstance(raw["audit_flags"], dict):
+        err(findings, "INVALID_AUDIT_FLAGS", "audit_flags must be an object", path)
+    if "invariant_ledger" in raw and not (isinstance(raw["invariant_ledger"], list) or _is_count(raw["invariant_ledger"])):
+        err(findings, "INVALID_INVARIANT_LEDGER", "invariant_ledger must be a list or an integer >= 0", path)
+    if "reverse_edges_checked" in raw and not _is_count(raw["reverse_edges_checked"]):
+        err(findings, "INVALID_REVERSE_EDGES_CHECKED", "reverse_edges_checked must be an integer >= 0", path)
 
 
 def _evaluate_issue_link(
@@ -223,6 +307,11 @@ def verify_receipt(
             err(findings, "STALE_RECEIPT", f"Receipt is {age / 3600.0:.1f}h old (max {config.verify.max_receipt_age_hours:g}h)", receipt_path)
         elif age < -300.0:
             err(findings, "FUTURE_TIMESTAMP", "Receipt checked_at is more than 5 minutes in the future", receipt_path)
+
+    _check_session_ids(findings, raw, config, receipt_path)
+    _check_stage_timestamps(findings, raw, config, now, receipt_path)
+    _check_calibration(findings, raw, receipt_path)
+    _check_audit_evidence(findings, raw, receipt_path)
 
     issue_url, issue_author, repo_slug = raw.get("existing_issue_url") or "", raw.get("existing_issue_author") or "", raw.get("repo") or ""
     non_third_reason: str | None = None

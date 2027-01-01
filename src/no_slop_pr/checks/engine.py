@@ -270,6 +270,13 @@ def run_check(
     findings: list[Finding] = []
     metrics = DiffMetrics()
 
+    if branch in ("main", "master"):
+        branch_msg = f"Current branch is {branch!r}; use a dedicated feature branch for PR work."
+        if config.verify.require_feature_branch:
+            err(findings, "ON_DEFAULT_BRANCH", branch_msg)
+        else:
+            warn(findings, "ON_DEFAULT_BRANCH", branch_msg)
+
     if auditing_live_head and not allow_dirty:
         dirty = get_dirty_tracked_files(repo_root)
         if dirty:

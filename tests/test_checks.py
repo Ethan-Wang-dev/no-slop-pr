@@ -8,7 +8,7 @@ import unittest
 from tests.helpers import TempGitRepo
 
 from no_slop_pr.checks import classify_file, run_check
-from no_slop_pr.config import build_config, load_config, parse_minimal_yaml, profile_defaults
+from no_slop_pr.config import apply_tier_budget, build_config, load_config, parse_minimal_yaml, profile_defaults
 from no_slop_pr.git_ops import GitError
 
 # Synthetic test payloads built via concatenation so this file itself stays clean under self-checks.
@@ -672,6 +672,54 @@ class TestSleepsAndLeakFalsePositives(unittest.TestCase):
 
             with self.assertRaises(GitError):
                 run_check(repo.root, profile_defaults("oss-pr"), base_ref=base_sha, head_ref="no-such-head-ref")
+
+
+class TestV06ChangesetFeatureAndBranch(unittest.TestCase):
+    def test_changeset_classification(self) -> None:
+        expected = {
+            ".changeset/fix-a.md": "meta",
+            ".changeset/FIX.MD": "meta",
+            ".changeset/README.md": "doc",
+            ".changeset/readme.md": "doc",
+            ".changeset/nested/foo.md": "doc",
+        }
+        for path, kind in expected.items():
+            with self.subTest(path=path):
+                self.assertEqual(classify_file(path), kind)
+
+    def test_feature_tier_allows_large_diff_and_doc_when_blocking(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write(".no-slop-pr.yml", "budget:\n  enforce: block\n")
+            repo.write("README.md", "# Demo\n")
+            repo.write("src/pkg/core.py", "LIMIT = 1\n")
+            repo.commit("chore: baseline")
+            repo.checkout_new("feat/table")
+            repo.write("src/pkg/table.py", "".join(f"VALUE_{i} = {i}\n" for i in range(180)))
+            repo.write("tests/test_table.py", "def test_table():\n    assert 0 == 0\n")
+            repo.write("README.md", "# Demo\n\nSee `pkg.table`.\n")
+            repo.commit("feat: add table")
+
+            cfg = load_config(repo.root, base_ref="main")
+            self.assertFalse(run_check(repo.root, cfg, base_ref="main").passed)
+            res = run_check(repo.root, apply_tier_budget(cfg, "feature"), base_ref="main")
+            self.assertTrue(res.passed, res.findings)
+
+    def test_default_branch_warns_by_default_and_blocks_when_required(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/pkg/core.py", "LIMIT = 1\n")
+            repo.commit("chore: baseline")
+            repo.write("src/pkg/core.py", "LIMIT = 2\n")
+            repo.commit("fix: raise limit")
+
+            warn_res = run_check(repo.root, profile_defaults("oss-pr"), base_ref="HEAD~1")
+            self.assertTrue(warn_res.passed, warn_res.findings)
+            self.assertIn("ON_DEFAULT_BRANCH", _warn_codes(warn_res))
+            self.assertNotIn("ON_DEFAULT_BRANCH", _err_codes(warn_res))
+
+            req_cfg = build_config(parse_minimal_yaml("verify:\n  require_feature_branch: true\n"))
+            err_res = run_check(repo.root, req_cfg, base_ref="HEAD~1")
+            self.assertFalse(err_res.passed)
+            self.assertIn("ON_DEFAULT_BRANCH", _err_codes(err_res))
 
 
 if __name__ == "__main__":

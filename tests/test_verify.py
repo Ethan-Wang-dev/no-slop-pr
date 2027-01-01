@@ -213,5 +213,109 @@ class TestVerifyReceipt(unittest.TestCase):
             self.assertIsNone(skipped.check_result)
 
 
+class TestV06OptionalReceiptFields(unittest.TestCase):
+    def _setup_repo(self, repo: TempGitRepo) -> str:
+        repo.write("src/svc.py", "def parse(v): return v.strip()\n")
+        repo.commit("chore: init")
+        repo.checkout_new("fix/v06")
+        repo.write("src/svc.py", "def parse(v): return (v or '').strip()\n")
+        return repo.commit("fix: handle None")
+
+    def _ago(self, **delta) -> str:
+        return (FIXED_NOW - datetime.timedelta(**delta)).isoformat().replace("+00:00", "Z")
+
+    def _check_codes(self, repo: TempGitRepo, sha: str, cfg, name: str, **extra) -> set[str]:
+        rcpt = repo.write_receipt(make_receipt(sha, **extra), f"{name}.json")
+        return _codes(verify_receipt(repo.root, rcpt, cfg, skip_check=True, now_override=FIXED_NOW))
+
+    def test_optional_session_ids(self) -> None:
+        base_cfg = profile_defaults("oss-pr")
+        req_cfg = replace(base_cfg, verify=replace(base_cfg.verify, require_distinct_session_ids=True))
+        with TempGitRepo() as repo:
+            sha = self._setup_repo(repo)
+            self.assertEqual(self._check_codes(repo, sha, base_cfg, "legacy"), set())
+            self.assertIn("MISSING_SESSION_IDS", self._check_codes(repo, sha, req_cfg, "missing"))
+            self.assertIn(
+                "NON_INDEPENDENT_SESSIONS",
+                self._check_codes(repo, sha, base_cfg, "dup", session_ids={"stage15": "s-1", "stage4": "s-1"}),
+            )
+            self.assertEqual(
+                self._check_codes(repo, sha, req_cfg, "ok", session_ids={"stage15": "s-1", "stage4": "s-2"}),
+                set(),
+            )
+            for idx, bad in enumerate(("s-1", 5, {}, [], {"stage15": "", "stage4": "s-2"})):
+                with self.subTest(bad=bad):
+                    self.assertIn(
+                        "INVALID_SESSION_IDS",
+                        self._check_codes(repo, sha, base_cfg, f"inv_s_{idx}", session_ids=bad),
+                    )
+
+    def test_optional_stage_timestamps(self) -> None:
+        base_cfg = profile_defaults("oss-pr")
+        looser_cfg = replace(base_cfg, verify=replace(base_cfg.verify, max_dup_check_age_minutes=30.0))
+        valid_ts = {
+            "stage15_completed_at": self._ago(minutes=30),
+            "stage4_completed_at": self._ago(minutes=10),
+            "live_dup_checked_at": self._ago(minutes=2),
+        }
+        with TempGitRepo() as repo:
+            sha = self._setup_repo(repo)
+            self.assertEqual(self._check_codes(repo, sha, base_cfg, "ok", stage_timestamps=valid_ts), set())
+            cases = {
+                "ORDER_VIOLATION": {**valid_ts, "stage15_completed_at": self._ago(minutes=10), "stage4_completed_at": self._ago(minutes=30)},
+                "STALE_DUP_CHECK": {**valid_ts, "live_dup_checked_at": self._ago(minutes=20)},
+                "STALE_RECEIPT": {**valid_ts, "stage15_completed_at": self._ago(hours=7)},
+                "INVALID_STAGE_TIMESTAMPS": {**valid_ts, "unknown_stage": self._ago(minutes=5)},
+            }
+            for code, stamps in cases.items():
+                with self.subTest(code=code):
+                    self.assertIn(code, self._check_codes(repo, sha, base_cfg, code.lower(), stage_timestamps=stamps))
+            self.assertEqual(
+                self._check_codes(repo, sha, looser_cfg, "loose", stage_timestamps=cases["STALE_DUP_CHECK"]),
+                set(),
+            )
+
+    def test_optional_dup_calibration_and_audit_fields(self) -> None:
+        base_cfg = profile_defaults("oss-pr")
+        with TempGitRepo() as repo:
+            sha = self._setup_repo(repo)
+            self.assertEqual(self._check_codes(repo, sha, base_cfg, "dup0", live_dup_conflicts=0), set())
+            self.assertIn("LIVE_DUP_CONFLICT", self._check_codes(repo, sha, base_cfg, "dup1", live_dup_conflicts=1))
+            for idx, bad in enumerate((True, -1)):
+                self.assertIn(
+                    "INVALID_LIVE_DUP_CONFLICTS",
+                    self._check_codes(repo, sha, base_cfg, f"dup_bad_{idx}", live_dup_conflicts=bad),
+                )
+
+            self.assertIn("MISSING_CALIBRATED_REASON", self._check_codes(repo, sha, base_cfg, "cal0", effective_max=90))
+            self.assertIn(
+                "MISSING_CALIBRATED_REASON",
+                self._check_codes(repo, sha, base_cfg, "cal14", effective_max=90, calibrated_reason="x" * 14),
+            )
+            self.assertEqual(
+                self._check_codes(repo, sha, base_cfg, "cal15", effective_max=90, calibrated_reason="x" * 15),
+                set(),
+            )
+            for idx, bad in enumerate((True, -5, "90")):
+                self.assertIn(
+                    "INVALID_EFFECTIVE_MAX",
+                    self._check_codes(repo, sha, base_cfg, f"eff_bad_{idx}", effective_max=bad),
+                )
+
+            self.assertEqual(
+                self._check_codes(
+                    repo, sha, base_cfg, "audit_ok",
+                    audit_flags={"checked": True},
+                    invariant_ledger=["inv1"],
+                    reverse_edges_checked=6,
+                ),
+                set(),
+            )
+            self.assertEqual(self._check_codes(repo, sha, base_cfg, "inv_int", invariant_ledger=3), set())
+            self.assertIn("INVALID_AUDIT_FLAGS", self._check_codes(repo, sha, base_cfg, "af_bad", audit_flags=[]))
+            self.assertIn("INVALID_INVARIANT_LEDGER", self._check_codes(repo, sha, base_cfg, "il_bad", invariant_ledger=True))
+            self.assertIn("INVALID_REVERSE_EDGES_CHECKED", self._check_codes(repo, sha, base_cfg, "re_bad", reverse_edges_checked=-1))
+
+
 if __name__ == "__main__":
     unittest.main()

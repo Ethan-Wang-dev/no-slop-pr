@@ -773,3 +773,91 @@ EVIDENCE_CASES: tuple[EvidenceCase, ...] = (
         expected_warnings=frozenset({"CONFIG_CHANGED_IN_DIFF", "CHK-IMPORT-BOUNDARY-RELAXED"}),
     ),
 )
+
+
+# --- Suite 6: v0.6 changeset, feature tier, and default-branch contracts (5) ---
+
+_V06_NO_DOCS = "budget:\n  enforce: block\n  allow_doc_changes: false\n"
+
+
+def _build_v06_changeset_meta_allowed(repo: EvalRepo) -> tuple[str, ...]:
+    _seed(repo, {".no-slop-pr.yml": _V06_NO_DOCS, "src/pkg/core.py": "LIMIT = 1\n"})
+    repo.write("src/pkg/core.py", "LIMIT = 2\n")
+    repo.write(".changeset/fix-a.md", '---\n"pkg": patch\n---\n\nRaise the limit.\n')
+    repo.commit("fix: raise limit with changeset")
+    return ()
+
+
+def _build_v06_changeset_readme_stays_doc(repo: EvalRepo) -> tuple[str, ...]:
+    _seed(repo, {".no-slop-pr.yml": _V06_NO_DOCS, ".changeset/README.md": "# Changesets\n", "src/pkg/core.py": "LIMIT = 1\n"})
+    repo.write("src/pkg/core.py", "LIMIT = 2\n")
+    repo.write(".changeset/README.md", "# Changesets\n\nExtra doc line.\n")
+    repo.commit("fix: raise limit and edit changeset readme")
+    return ()
+
+
+def _build_v06_feature_tier_allows_large_and_doc(repo: EvalRepo) -> tuple[str, ...]:
+    _seed(repo, {".no-slop-pr.yml": "budget:\n  enforce: block\n", "README.md": "# Demo\n", "src/pkg/core.py": "LIMIT = 1\n"})
+    repo.write("src/pkg/table.py", "".join(f"VALUE_{i} = {i}\n" for i in range(180)))
+    repo.write("tests/test_table.py", "def test_table():\n    assert 0 == 0\n")
+    repo.write("README.md", "# Demo\n\nSee `pkg.table`.\n")
+    repo.commit("feat: add table module and docs")
+    return ("--tier", "feature")
+
+
+def _build_v06_default_branch_warns(repo: EvalRepo) -> tuple[str, ...]:
+    repo.write(".no-slop-pr.yml", "verify:\n  require_feature_branch: false\n")
+    repo.write("src/pkg/core.py", "LIMIT = 1\n")
+    repo.commit("chore: baseline")
+    repo.write("src/pkg/core.py", "LIMIT = 2\n")
+    repo.commit("fix: commit on default branch")
+    return ("--base", "HEAD~1")
+
+
+def _build_v06_default_branch_blocks(repo: EvalRepo) -> tuple[str, ...]:
+    repo.write(".no-slop-pr.yml", "verify:\n  require_feature_branch: true\n")
+    repo.write("src/pkg/core.py", "LIMIT = 1\n")
+    repo.commit("chore: baseline")
+    repo.write("src/pkg/core.py", "LIMIT = 2\n")
+    repo.commit("fix: commit on default branch")
+    return ("--base", "HEAD~1")
+
+
+EVIDENCE_CASES = (
+    *EVIDENCE_CASES,
+    EvidenceCase(
+        "V06-001",
+        "changeset_meta_allowed",
+        ".changeset entry classifies as meta and bypasses doc restriction",
+        _build_v06_changeset_meta_allowed,
+    ),
+    EvidenceCase(
+        "V06-002",
+        "changeset_readme_stays_doc",
+        ".changeset/README.md stays doc and triggers UNALLOWED_DOC_CHANGES",
+        _build_v06_changeset_readme_stays_doc,
+        expected_exit=1,
+        expected_errors=frozenset({"UNALLOWED_DOC_CHANGES"}),
+    ),
+    EvidenceCase(
+        "V06-003",
+        "feature_tier_budget_allows_large_and_doc",
+        "--tier feature allows 180 net prod lines and README edit under enforce=block",
+        _build_v06_feature_tier_allows_large_and_doc,
+    ),
+    EvidenceCase(
+        "V06-004",
+        "default_branch_warns_not_blocks",
+        "Checking HEAD on main emits ON_DEFAULT_BRANCH warning and exits 0",
+        _build_v06_default_branch_warns,
+        expected_warnings=frozenset({"ON_DEFAULT_BRANCH"}),
+    ),
+    EvidenceCase(
+        "V06-005",
+        "default_branch_blocks_when_required",
+        "Checking HEAD on main fails when verify.require_feature_branch is true",
+        _build_v06_default_branch_blocks,
+        expected_exit=1,
+        expected_errors=frozenset({"ON_DEFAULT_BRANCH"}),
+    ),
+)

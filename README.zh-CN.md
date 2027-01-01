@@ -6,7 +6,7 @@
 
 **仓库维护者阻拦 AI slop PR，我们专门创造 no AI slop PR。**
 
-零依赖的 **Code CLI + Agent Skill**（`v0.5.1`）：从筛选 Bug、复现、修复到审查，全部在 `git push` 之前跑完。
+零依赖的 **Code CLI + Agent Skill**（`v0.6.0`）：从筛选 Bug、复现、修复到审查，全部在 `git push` 之前跑完。
 
 [![CI](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-Wang-dev/no-slop-pr/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -23,7 +23,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg">
-  <img alt="no-slop-pr v0.5.0 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、声明式 ai_policy、默认告警预算、反作弊、受保护路径与可选 --verify-repro）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
+  <img alt="no-slop-pr v0.6.0 Blueprint Bug-to-PR 闭环流水线：支持 --issue（GitHub Issue 链接，自动清洗与维护者背书门控）或 --brief（bug.md 本地研发与维护者自查）；依次经过 1. Triage（7 问止损门与背书门控，不通过则零 worktree 提前 DROP）-> 2. Isolate & Repro（仓库外隔离 worktree、复现先红与 SHA-256 锁定）-> 3. Minimal Fix（短上下文新会话、红转绿最小修复、兼容任意 Coding CLI）-> 4. 0-Token Check（基准分支配置锁、声明式 ai_policy、默认告警预算、反作弊、受保护路径与可选 --verify-repro）-> 5. Blind Review（异构模型盲审、verify 绑定 HEAD 回执与 SHIP 结论）；第 4/5 阶段 FAIL 或 FIX FIRST 时触发最多 2 轮的新会话有界重试（超限交回人工），通过后产出本地已校验分支与 pr-draft.md，始终停在 git push 之前并支持 --resume 续跑" src="assets/demo-light.svg" width="900">
 </picture>
 
 规则沉淀自作者完整外部 PR 工作流：9 个开源仓（合计 660.5k★）的 [82 单外部合入代码 PR](https://github.com/search?q=is%3Apr+is%3Amerged+author%3AEthan-Wang-dev+-user%3AEthan-Wang-dev+-repo%3Alegeling%2Fawesome-codex-pet&type=pullrequests)
@@ -76,7 +76,7 @@ no-slop-pr init --hook
 # 用 skills CLI 直接从 GitHub 安装 skills/no-slop-pr/
 npx skills add Ethan-Wang-dev/no-slop-pr
 
-# 或直接从内置 Python 包离线安装到 .agents/skills/no-slop-pr/（SKILL.md + 5 份参考手册）
+# 或直接从内置 Python 包离线安装到 .agents/skills/no-slop-pr/（SKILL.md + 8 份参考手册）
 no-slop-pr init --skill
 
 # 打印可直接粘贴到 AGENTS.md / CLAUDE.md 的工作流指令块
@@ -197,7 +197,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="no-slop-pr v0.5.0 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage, repro_verify}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene, ai_policy}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、9 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
+  <img alt="no-slop-pr v0.6.0 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage, repro_verify}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene, ai_policy}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、9 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
 </picture>
 </div>
 
@@ -234,11 +234,11 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ## 路线图
 
-- **`[Unreleased]`（`v0.6`）**：新增 `triage --kind`、`check --tier feature`、`.changeset/*.md` `meta` 分类、可选回执字段与按需收紧的 `verify` 配置、五维 Angle B 评分与不阻断的 nit、争议透明横幅、零 LLM 卡点诊断、3 份新 Skill 参考手册与 53 例评测套件。
+- **`v0.6.0` 已发布**：新增 `triage --kind`、`check --tier feature`、`.changeset/*.md` `meta` 分类、可选回执字段与按需收紧的 `verify` 配置、五维 Angle B 评分与不阻断的 nit、争议透明横幅、零 LLM 卡点诊断、`verify` 支持 `FIX_FIRST` / 完整 `--template` / `--ai-used` / `--pr-body-file` / `--verify-repro` 及显式 `not_checked` 与未检查告警、3 份新 Skill 参考手册（共 9 文件）与 53 例评测套件。
 - **`v0.5.1` 已发布**：可选增量导入边界检查（`boundaries:` / `CHK-IMPORT-BOUNDARY`，支持 Python AST、Go、JS/TS、Rust，含规则放宽告警与原生门禁提示）、三条严格 Advisory 语义审查维度（`REV-MECHANISM`、`REV-LAYER`、`REV-ROOT-CAUSE`，带确定性 `git show` 引用核验与 JSON-per-line 基线上下文）、Agent Skill 写前指引同步，以及 48 例确定性评测套件。升级说明见 [CHANGELOG.md](CHANGELOG.md)。
 - **`v0.5.0` 已发布**：声明式 `ai_policy:`（贡献准入、披露核验、人工描述模式及默认提示型 trailer）、默认告警的行数预算（保留显式阈值阻断与 `check --budget-exempt`）、可选 `--verify-repro` 反向测试复现验证（`review` 需显式 `--allow-untrusted-exec`）、`commands/run.py` 二次空参数续跑上限修复，以及 44 例确定性评测套件。升级注意事项见 [CHANGELOG.md](CHANGELOG.md)。
 - **`v0.4.1` 已发布**：零 token 上下文预取、`StageHandoff` 阶段交接、本地用量账本、可续跑的预算上限、L1/L2 审查分流与独立 Angle B 审查、第 2 轮起切换编码 Agent 或模型、`--setup-cmd` 初始化 worktree，以及若干检查与采集修正。
-- **`v0.4.0` 已发布**：`no-slop-pr run` 本地 Blueprint 端到端 Bug-to-PR 闭环流水线，以及扩展后的 6 文件内置 Agent Skill（`SKILL.md` + 8 份参考手册）。
+- **`v0.4.0` 已发布**：`no-slop-pr run` 本地 Blueprint 端到端 Bug-to-PR 闭环流水线，以及扩展后的 6 文件内置 Agent Skill（`SKILL.md` + 5 份参考手册）。
 - **`v0.3.0` 已发布**：`no-slop-pr triage`（写前 7 问止损门 + `--mode contributor|maintainer`）、内置开源 Agent Skill（`skills/no-slop-pr/`），以及 `no-slop-pr init --skill` / `--agent`。
 - **接下来（规划中）**：JS/TS 别名 sleep 检测（补足当前单行 `setTimeout` 正则的局限）；可复用的复合 GitHub Action，一行接入 PR 工作流；发布 PyPI 包（直接支持 `uvx no-slop-pr` / `pipx install no-slop-pr`）；未见外部 PR 的实证基准测试报告（补充当前的合成 `eval/` 契约测试套件）。
 
@@ -521,12 +521,13 @@ no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "
 **`no-slop-pr verify` 细则**
 
 - **回执结构与时效**：校验放在 git 仓库外部的精简 JSON 回执（去掉伪精确打分）。通过条件：
-  - 严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256），且 `verdict == "SHIP"`。
+  - 严格匹配当前 `HEAD` SHA（40 位 SHA-1 或 64 位 SHA-256），回执 `verdict` 可为 `SHIP`、`FIX_FIRST`（别名 `FIX`）或 `DROP`，只有 `SHIP` 能通过（`FIX_FIRST` 与 `FIX` 均报 `VERDICT_FIX`）。
   - 作者与审查者归属不同模型家族（剥离服务商路径、`us.`/`eu.`/`ap.`/`global.` 等 Bedrock 前缀、`[...]` 上下文标签和日期后缀，并将 `opus`/`sonnet`/`haiku`/`fable` 归一到 `claude`）。
   - 时效窗口默认 `<= 6h`，拒绝超前超过 `5m` 的未来时间戳。
   - 冷路径前提上限 `<= 1` 条，超出则需附带匹配 `repo` 的 `https://github.com/<repo>/issues/<n>` 且非本人提交的 Issue。
   - `evidence_refs` 非空，回执未被 git 跟踪。
   - 默认串联执行 `check`（除非显式传 `--skip-check`）。
+  - `verify` 支持 `--ai-used {yes,no}`、`--pr-body-file PATH`，以及与 `check` 相同的 `--verify-repro` 系列参数。若未声明是否使用 AI，且提交 trailer 中也没有相关标记，`disclosure_status` 输出为 `"not_checked"`（不再误报 `"not_required"`）并给出 `AI_POLICY_NOT_CHECKED` 警告；未传 `--verify-repro` 时给出 `REPRO_VERIFY_NOT_RUN` 警告。警告不影响退出码。`--verify-repro` 会执行仓库中的命令，请仅对可信代码使用。
 - **可达性与矛盾检查**：`caller_reachability` 只能是 `verified`、`unverified` 或 `unreachable`（否则报 `INVALID_CALLER_REACHABILITY`）；`unverified` 告警 `CALLER_REACHABILITY_UNVERIFIED`；`SHIP` 搭配 `unreachable` 报错 `UNREACHABLE_SHIP_CONTRADICTION`，`SHIP` 而 `failure_mode_hits` 含 `correctness_bug` 报错 `BUG_HIT_SHIP_CONTRADICTION`。
 - **缺失模型 id**：`require_distinct_reviewer_model` 为 `true` 时，空值、`unspecified`、`unknown`、`none`、`n/a` 这类模型 id 视为缺失（`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`）。
 - **自声明信任边界**：`author_model`、`reviewer_model` 与 `existing_issue_author` 属于自声明一致性核对，缺少密码学层面的独立审查或作者身份证明。`verify` 只确认当前 `HEAD` 对应一份格式合法的 `SHIP` 回执，拦不住审查者敷衍放行。

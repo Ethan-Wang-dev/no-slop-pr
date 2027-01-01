@@ -243,3 +243,5 @@ Eight receipt fields are optional and ignored when absent:
 | `reverse_edges_checked` | The reverse edges that were verified |
 
 Run the duplicate check last, immediately before `verify`, so that it is still fresh when a human approves the push.
+
+Receipts may use `FIX_FIRST` or `FIX`; both block with `VERDICT_FIX`. When filling in `verify --template`, replace `head_sha`, `checked_at`, both `session_ids`, and every `stage_timestamps` value with real data. Pass `--ai-used yes|no` (and `--pr-body-file` when disclosure applies) to `verify`.

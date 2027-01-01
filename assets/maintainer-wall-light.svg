@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 780" width="920" height="780" role="img" aria-labelledby="wall-title wall-desc">
-  <title id="wall-title">no-slop-pr v0.4.1 &#8212; What Maintainers Actually Wrote</title>
+  <title id="wall-title">no-slop-pr v0.6.0 &#8212; What Maintainers Actually Wrote</title>
   <desc id="wall-desc">Six tilted matte sticky notes pinned and taped on a hand-drawn whiteboard, covering 6 distinct repos across TypeScript, Go, Rust, and JavaScript: orca, playwright &amp; puppeteer, claude-mem, multica, dsh-purge, and layerfs. Four notes carry human maintainer reviews or records and two carry official team reviews. A proof strip below lists 82 merged external code PRs across 9 repos.</desc>
   <style>
     .hand{font-family:Virgil,'Bradley Hand','Segoe Print','Chalkboard SE','Comic Sans MS',cursive,sans-serif}
@@ -76,7 +76,7 @@
 
   <!-- Header -->
   <g>
-    <text class="mono ink" x="30" y="36" font-size="16" font-weight="700">no-slop-pr v0.4.1</text>
+    <text class="mono ink" x="30" y="36" font-size="16" font-weight="700">no-slop-pr v0.6.0</text>
     <text class="mono muted" x="202" y="36" font-size="16">&#8212;</text>
     <text class="hand ink" x="222" y="36" font-size="20" font-weight="700" textLength="306" lengthAdjust="spacingAndGlyphs">What Maintainers Actually Wrote</text>
     <path class="as" d="M222 42.6 Q234.75 40 247.5 42.6 T273 42.6 T298.5 42.6 T324 42.6 T349.5 42.6 T375 42.6 T400.5 42.6 T426 42.6 T451.5 42.6 T477 42.6 T502.5 42.6 T528 42.6" fill="none" stroke-width="2" stroke-linecap="round"/>

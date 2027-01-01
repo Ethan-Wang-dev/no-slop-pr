@@ -117,7 +117,15 @@ def build_parser() -> argparse.ArgumentParser:
     vp.add_argument("--template", action="store_true", help="Print the slim receipt JSON template and exit")
     vp.add_argument("--author", default=None, help="PR author handle to check third-party issue reporter")
     vp.add_argument("--skip-check", action="store_true", help="Only validate receipt + live HEAD binding")
+    vp.add_argument(
+        "--ai-used",
+        choices=("yes", "no"),
+        default=None,
+        help="Declare whether AI tools were used; if omitted, verify warns unless a commit trailer shows AI use",
+    )
+    vp.add_argument("--pr-body-file", default=None, help="File containing the PR body, used to verify a required disclosure")
     _add_common_flags(vp)
+    _add_repro_flags(vp)
 
     rp = sub.add_parser("review", help="Run a local agent CLI as adversarial reviewer, write a receipt, then verify it")
     rp.add_argument("--repo", default=".", help="Path inside git repository (default: .)")

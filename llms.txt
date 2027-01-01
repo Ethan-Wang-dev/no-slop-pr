@@ -1,6 +1,6 @@
 # no-slop-pr
 
-> End-to-end Code CLI + Agent Skill toolkit (v0.5.1) for Python 3.10+ with zero third-party dependencies, serving upstream contributors, repository maintainers self-auditing their own repos, and local everyday bug fixes. `run` executes a local Blueprint Bug-to-PR closed-loop pipeline (intake & sanitization -> triage -> isolated off-repo worktree -> repro-first SHA-256 Red lock -> minimal fix Green -> `check` -> cross-model `review` -> bounded retry -> local `pr-draft.md`, never auto-pushing); `triage` runs a pre-code 7-question kill-switch before branching or coding (`--kind self_found|user_bug|feature`); the bundled 9-file Agent Skill (`skills/no-slop-pr/`) encodes maintainer first principles, discovery, shift-left author anti-patterns, external issue etiquette, feature issues and implementation, minimal origin fixes, and dual-perspective PR review; `check` enforces the zero-token hard floor with declarative `ai_policy:`, advisory default line budgets, optional delta-only `boundaries:` import rules (`CHK-IMPORT-BOUNDARY`), and opt-in `--verify-repro` reverse reproduction; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) with strictly advisory citation-grounded semantic review (`REV-MECHANISM`, `REV-LAYER`, `REV-ROOT-CAUSE`) and writes a HEAD-bound receipt; `verify` validates review receipts.
+> End-to-end Code CLI + Agent Skill toolkit (v0.6.0) for Python 3.10+ with zero third-party dependencies, serving upstream contributors, repository maintainers self-auditing their own repos, and local everyday bug fixes. `run` executes a local Blueprint Bug-to-PR closed-loop pipeline (intake & sanitization -> triage -> isolated off-repo worktree -> repro-first SHA-256 Red lock -> minimal fix Green -> `check` -> cross-model `review` -> bounded retry -> local `pr-draft.md`, never auto-pushing); `triage` runs a pre-code 7-question kill-switch before branching or coding (`--kind self_found|user_bug|feature`); the bundled 9-file Agent Skill (`skills/no-slop-pr/`) encodes maintainer first principles, discovery, shift-left author anti-patterns, external issue etiquette, feature issues and implementation, minimal origin fixes, and dual-perspective PR review; `check` enforces the zero-token hard floor with declarative `ai_policy:`, advisory default line budgets, optional delta-only `boundaries:` import rules (`CHK-IMPORT-BOUNDARY`), and opt-in `--verify-repro` reverse reproduction; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) with strictly advisory citation-grounded semantic review (`REV-MECHANISM`, `REV-LAYER`, `REV-ROOT-CAUSE`) and writes a HEAD-bound receipt; `verify` validates review receipts.
 
 ## Agent Execution Protocol
 
@@ -282,11 +282,13 @@ What it checks (`v0.5.1`): blocks weakened or skipped tests (`TEST_SKIP_OR_ONLY_
 - `--template` (print the slim receipt JSON template and exit `0`)
 - `--author <handle>` (PR author handle to verify third-party `existing_issue_author`)
 - `--skip-check` (validate receipt + live `HEAD` binding only)
-- Also accepts `--repo`, `--base`, `--profile`, `--config`, `--no-config`, `--draft`, `--fake-timers`, `--allow-dirty`, `--json` (always inspects live `HEAD`; no `--head` flag).
+- `--ai-used {yes,no}` (declare whether AI tools were used; if omitted and no AI commit trailer is detected, `verify` reports `disclosure_status: "not_checked"` and warns `AI_POLICY_NOT_CHECKED`)
+- `--pr-body-file <path>` (PR body file to search for an AI-use disclosure)
+- Also accepts `--repo`, `--base`, `--profile`, `--config`, `--no-config`, `--draft`, `--fake-timers`, `--allow-dirty`, `--json`, and the `--verify-repro` flags from `check` (`--verify-repro`, `--kind`, `--repro-setup-cmd`, `--repro-build-cmd`, `--repro-test-cmd`, `--repro-junit-path`, `--repro-workdir`; without `--verify-repro`, `verify` warns `REPRO_VERIFY_NOT_RUN`; warnings do not change exit codes; `--verify-repro` executes repository commands, so use it only on code you trust). Always inspects live `HEAD`; no `--head` flag.
 
-Receipt schema: 7 required fields (`head_sha` 40-char SHA-1 or 64-char SHA-256, `verdict` in `SHIP|FIX|DROP`, `author_model`, `reviewer_model`, `checked_at` ISO-8601 UTC, `niche_preconditions`, `evidence_refs`) + optional `repo` (`owner/repo`), `existing_issue_url` (`https://github.com/<repo>/issues/<n>`), `existing_issue_author`. Receipts written by `review` also carry `review_source`, `adapter`, `summary`, `caller_reachability`, `failure_mode_hits`, and `findings`. `caller_reachability` must be `verified`, `unverified`, or `unreachable` (`INVALID_CALLER_REACHABILITY`); `unverified` warns `CALLER_REACHABILITY_UNVERIFIED`; `SHIP` with `unreachable` fails `UNREACHABLE_SHIP_CONTRADICTION`, and `SHIP` with `correctness_bug` in `failure_mode_hits` fails `BUG_HIT_SHIP_CONTRADICTION`. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
+Receipt schema: 7 required fields (`head_sha` 40-char SHA-1 or 64-char SHA-256, `verdict` in `SHIP|FIX_FIRST|FIX|DROP` where only `SHIP` passes and both `FIX_FIRST` and `FIX` block with `VERDICT_FIX`, `author_model`, `reviewer_model`, `checked_at` ISO-8601 UTC, `niche_preconditions`, `evidence_refs`) + optional `repo` (`owner/repo`), `existing_issue_url` (`https://github.com/<repo>/issues/<n>`), `existing_issue_author`. Receipts written by `review` also carry `review_source`, `adapter`, `summary`, `caller_reachability`, `failure_mode_hits`, and `findings`. `verify --template` includes the 8 optional v0.6 fields with valid default types and deliberately stale placeholder timestamps (`2026-01-01T00:00:00Z`). `caller_reachability` must be `verified`, `unverified`, or `unreachable` (`INVALID_CALLER_REACHABILITY`); `unverified` warns `CALLER_REACHABILITY_UNVERIFIED`; `SHIP` with `unreachable` fails `UNREACHABLE_SHIP_CONTRADICTION`, and `SHIP` with `correctness_bug` in `failure_mode_hits` fails `BUG_HIT_SHIP_CONTRADICTION`. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
 
-Optional receipt fields (unreleased `v0.6`; skipped when absent, validated when present):
+Optional receipt fields (`v0.6.0`; skipped when absent, validated when present):
 - `session_ids`
 - `stage_timestamps`: `stage15_completed_at`, `stage4_completed_at`, `live_dup_checked_at`
 - `live_dup_conflicts`
@@ -320,7 +322,7 @@ Packaged both at repo root (`skills/no-slop-pr/`, compatible with `npx skills ad
 
 ## Exit Codes (check / verify / init)
 
-Global flag: `--version` (prints `no-slop-pr 0.5.1`).
+Global flag: `--version` (prints `no-slop-pr 0.6.0`).
 
 - `0`: `PASS` (or `init` / `verify --template` succeeded)
 - `1`: gate `FAIL` (or `init` overwrite conflict without `--force`)
@@ -430,8 +432,8 @@ Conservative behavior: guarding an existing assertion with a platform/env `if` (
 - [AGENTS.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/AGENTS.md): Commands, architecture rules, and invariants for coding agents working on this repo
 - [README.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.md): Project overview, quick start, Blueprint `run` + standalone workflow, and collapsible reference docs
 - [README.zh-CN.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/README.zh-CN.md): Simplified Chinese README with full parity to README.md
-- [CHANGELOG.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/CHANGELOG.md): Release notes and upgrade guides (`v0.5.1`, `v0.5.0`, `v0.4.1`)
-- [.no-slop-pr.example.yml](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/.no-slop-pr.example.yml): Full v0.5.1 configuration example including `run:`, `ai_policy:`, `repro_verify:`, and commented `boundaries:`
+- [CHANGELOG.md](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/CHANGELOG.md): Release notes and upgrade guides (`v0.6.0`, `v0.5.1`, `v0.5.0`, `v0.4.1`)
+- [.no-slop-pr.example.yml](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/.no-slop-pr.example.yml): Full v0.6.0 configuration example including `run:`, `ai_policy:`, `repro_verify:`, and commented `boundaries:`
 - [hooks/pre-push.example](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/hooks/pre-push.example): Safe POSIX git pre-push hook template
 - [LICENSE](https://github.com/Ethan-Wang-dev/no-slop-pr/blob/main/LICENSE): MIT License
 

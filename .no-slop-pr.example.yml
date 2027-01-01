@@ -1,4 +1,4 @@
-# Example configuration for no-slop-pr (v0.5.1 schema)
+# Example configuration for no-slop-pr (v0.6.0 schema)
 # Loaded from `<base>:.no-slop-pr.yml` so PR diffs cannot weaken their own rules.
 # Upgrade local hooks and CI runners to v0.5.1 BEFORE committing `boundaries:`
 # (or to v0.5.0+ before committing `ai_policy:`, `repro_verify:`, or `budget.enforce`; older versions exit 2 on unknown keys/sections).

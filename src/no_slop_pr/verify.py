@@ -13,7 +13,7 @@ from no_slop_pr.config import Config
 from no_slop_pr.git_ops import is_tracked_file, resolve_head_ref
 from no_slop_pr.models import CheckResult, Finding, GateResult, VerifyResult, err, warn
 
-VALID_VERDICTS = ("SHIP", "FIX", "DROP")
+VALID_VERDICTS = ("SHIP", "FIX_FIRST", "FIX", "DROP")
 REQUIRED_RECEIPT_FIELDS = frozenset(
     {"head_sha", "verdict", "author_model", "reviewer_model", "checked_at", "niche_preconditions", "evidence_refs"}
 )
@@ -51,17 +51,35 @@ _FAMILY_ALIASES: dict[str, str] = {
 
 
 def receipt_template() -> dict[str, Any]:
+    # Timestamps are deliberately static and stale: an unfilled template must
+    # not pass the freshness checks.
+    placeholder_time = "2026-01-01T00:00:00Z"
     return {
         "head_sha": "<40-char SHA-1 or 64-char SHA-256 from git rev-parse HEAD>",
         "verdict": "SHIP",
         "author_model": "claude-opus-5",
         "reviewer_model": "gemini-2.5-pro",
-        "checked_at": "2026-01-01T00:00:00Z",
+        "checked_at": placeholder_time,
         "niche_preconditions": [],
         "evidence_refs": ["pytest tests/test_example.py (failed on base, passes on HEAD)"],
         "repo": "",
         "existing_issue_url": "",
         "existing_issue_author": "",
+        "session_ids": {
+            "author": "<author session id>",
+            "reviewer": "<reviewer session id>",
+        },
+        "stage_timestamps": {
+            "stage15_completed_at": placeholder_time,
+            "stage4_completed_at": placeholder_time,
+            "live_dup_checked_at": placeholder_time,
+        },
+        "live_dup_conflicts": 0,
+        "effective_max": 100,
+        "calibrated_reason": "",
+        "audit_flags": {},
+        "invariant_ledger": [],
+        "reverse_edges_checked": 0,
     }
 
 
@@ -282,8 +300,8 @@ def verify_receipt(
     res.verdict_in_receipt = verdict if isinstance(verdict, str) else None
     if verdict == "DROP":
         err(findings, "VERDICT_DROP", "Reviewer verdict is DROP; do not push or open a PR", receipt_path)
-    elif verdict == "FIX":
-        err(findings, "VERDICT_FIX", "Reviewer verdict is FIX; address review issues and re-review", receipt_path)
+    elif verdict in ("FIX_FIRST", "FIX"):
+        err(findings, "VERDICT_FIX", f"Reviewer verdict is {verdict}; address review issues and re-review", receipt_path)
     elif verdict != "SHIP":
         err(findings, "INVALID_VERDICT", f"verdict must be one of {VALID_VERDICTS}, got {verdict!r}", receipt_path)
 
@@ -367,7 +385,42 @@ def verify_receipt(
         )
         res.check_result = chk
         res.ai_policy = chk.ai_policy
+        if (
+            res.ai_policy is not None
+            and res.ai_policy.get("ai_used") is None
+            and res.ai_policy.get("disclosure_status") == "not_required"
+        ):
+            res.ai_policy["disclosure_status"] = "not_checked"
         res.budget = chk.budget
         res.boundaries = chk.boundaries
         findings.extend(chk.findings)
     return res
+
+
+def add_unchecked_warnings(
+    res: VerifyResult,
+    *,
+    ai_used: bool | None,
+    repro_ran: bool,
+    receipt_path: str,
+) -> None:
+    """Warn about checks the `verify` caller omitted. Never adds errors."""
+    policy = res.ai_policy
+    # The policy summary may have inferred AI use from a commit trailer.
+    known_use = ai_used if policy is None else policy.get("ai_used")
+    if known_use is None:
+        warn(
+            res.findings,
+            "AI_POLICY_NOT_CHECKED",
+            "AI use was not declared, so AI policy was not fully checked; "
+            "pass --ai-used yes or --ai-used no",
+            receipt_path,
+        )
+    if not repro_ran:
+        warn(
+            res.findings,
+            "REPRO_VERIFY_NOT_RUN",
+            "Reproduction was not verified; pass --verify-repro to run it "
+            "(executes repository commands)",
+            receipt_path,
+        )

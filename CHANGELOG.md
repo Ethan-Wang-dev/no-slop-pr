@@ -2,11 +2,11 @@
 
 Notable changes to `no-slop-pr`.
 
-## [Unreleased]
+## v0.6.0
 
-Planned for `v0.6`. Adds candidate kinds to `triage`, a `feature` budget tier
-to `check`, optional receipt fields to `verify`, a five-dimension Angle B
-rubric with non-blocking nits, and a zero-LLM diagnostic for stuck `run`s.
+Adds candidate kinds to `triage`, a `feature` budget tier to `check`, optional
+receipt fields and unchecked-check warnings to `verify`, a five-dimension Angle
+B rubric with non-blocking nits, and a zero-LLM diagnostic for stuck `run`s.
 
 ### Upgrade notes
 
@@ -71,8 +71,17 @@ rubric with non-blocking nits, and a zero-LLM diagnostic for stuck `run`s.
 - **5 eval contract cases** (`V06-001`..`V06-005`) for `v0.6`: `.changeset`
   `meta` vs `README.md` `doc`, `--tier feature` budget, and `ON_DEFAULT_BRANCH`
   warn/block. The suite is now `53/53` exact matches, up from `48/48`.
+- **`verify` flags**: `--ai-used {yes,no}`, `--pr-body-file PATH`, and the
+  `--verify-repro` flags from `check`.
 
 ### Changed
+
+- **`verify` unchecked-check warnings**: `verify` now warns with
+  `AI_POLICY_NOT_CHECKED` when AI use is neither declared nor inferred from a
+  commit trailer, and with `REPRO_VERIFY_NOT_RUN` when `--verify-repro` is
+  omitted. Exit codes are unchanged, but `warning_count` may now be non-zero.
+  Receipt verification reports `disclosure_status: "not_checked"` instead of
+  `"not_required"` when AI use is unknown.
 
 - **Angle B rubric**: reviewers return a `scores` object and Python computes
   `score_total`. Dimensions are `signal` (20), `scope_correctness` (20),
@@ -90,6 +99,15 @@ rubric with non-blocking nits, and a zero-LLM diagnostic for stuck `run`s.
 - **Changeset files**: `.changeset/*.md`, except `README.md`
   (case-insensitive), now classify as `meta`. They are excluded from budgets and
   `UNALLOWED_DOC_CHANGES`.
+
+### Fixed
+
+- **Receipt verdict alias**: `verify` now accepts `FIX_FIRST` alongside `FIX`;
+  both block with `VERDICT_FIX`. Unknown verdicts still fail with
+  `INVALID_VERDICT`.
+- **Receipt template parity**: `verify --template` now includes all 8 optional
+  `v0.6` receipt fields with valid default types and deliberately stale
+  placeholder timestamps (`2026-01-01T00:00:00Z`).
 
 ## v0.5.1
 

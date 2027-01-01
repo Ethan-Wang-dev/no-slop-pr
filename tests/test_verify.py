@@ -6,12 +6,20 @@ from dataclasses import replace
 import datetime
 import json
 import subprocess
+from types import SimpleNamespace
 import unittest
 
 from tests.helpers import FIXED_NOW, TempGitRepo, make_receipt
 
 from no_slop_pr.config import build_config, profile_defaults
-from no_slop_pr.verify import _HEX_SHA_RE, is_placeholder_model, verify_receipt
+from no_slop_pr.verify import (
+    STAGE_TIMESTAMP_FIELDS,
+    _HEX_SHA_RE,
+    add_unchecked_warnings,
+    is_placeholder_model,
+    receipt_template,
+    verify_receipt,
+)
 
 SYNTH_DRAFT_PATH = "/Users" + "/devuser/private/notes.md"
 
@@ -315,6 +323,101 @@ class TestV06OptionalReceiptFields(unittest.TestCase):
             self.assertIn("INVALID_AUDIT_FLAGS", self._check_codes(repo, sha, base_cfg, "af_bad", audit_flags=[]))
             self.assertIn("INVALID_INVARIANT_LEDGER", self._check_codes(repo, sha, base_cfg, "il_bad", invariant_ledger=True))
             self.assertIn("INVALID_REVERSE_EDGES_CHECKED", self._check_codes(repo, sha, base_cfg, "re_bad", reverse_edges_checked=-1))
+
+    def test_fix_and_fix_first_both_block_as_fix(self) -> None:
+        base_cfg = profile_defaults("oss-pr")
+        with TempGitRepo() as repo:
+            sha = self._setup_repo(repo)
+            for verdict in ("FIX", "FIX_FIRST"):
+                with self.subTest(verdict=verdict):
+                    codes = self._check_codes(repo, sha, base_cfg, f"v_{verdict}", verdict=verdict)
+                    self.assertIn("VERDICT_FIX", codes)
+                    self.assertNotIn("INVALID_VERDICT", codes)
+
+    def test_unknown_verdicts_stay_invalid(self) -> None:
+        base_cfg = profile_defaults("oss-pr")
+        with TempGitRepo() as repo:
+            sha = self._setup_repo(repo)
+            for idx, verdict in enumerate(("MAYBE", "fix_first", "", None, ["FIX"])):
+                with self.subTest(verdict=verdict):
+                    codes = self._check_codes(repo, sha, base_cfg, f"inv_v_{idx}", verdict=verdict)
+                    self.assertIn("INVALID_VERDICT", codes)
+
+    def _filled_template(self, sha: str, *, fill_stages: bool) -> dict:
+        now = FIXED_NOW.isoformat().replace("+00:00", "Z")
+        tpl = receipt_template()
+        tpl["head_sha"] = sha
+        tpl["checked_at"] = now
+        if fill_stages:
+            tpl["stage_timestamps"] = dict.fromkeys(tpl["stage_timestamps"], now)
+        return tpl
+
+    def test_template_has_all_optional_v06_fields_and_round_trips(self) -> None:
+        tpl = receipt_template()
+        self.assertLessEqual(
+            {
+                "session_ids", "stage_timestamps", "live_dup_conflicts",
+                "effective_max", "calibrated_reason", "audit_flags",
+                "invariant_ledger", "reverse_edges_checked",
+            },
+            set(tpl),
+        )
+        self.assertEqual(set(tpl["stage_timestamps"]), set(STAGE_TIMESTAMP_FIELDS))
+        base_cfg = profile_defaults("oss-pr")
+        req_cfg = replace(base_cfg, verify=replace(base_cfg.verify, require_distinct_session_ids=True))
+        with TempGitRepo() as repo:
+            sha = self._setup_repo(repo)
+            for distinct, cfg in ((False, base_cfg), (True, req_cfg)):
+                with self.subTest(distinct=distinct):
+                    rcpt = repo.write_receipt(self._filled_template(sha, fill_stages=True), f"tpl_{distinct}.json")
+                    res = verify_receipt(repo.root, rcpt, cfg, skip_check=True, now_override=FIXED_NOW)
+                    self.assertTrue(res.passed, res.findings)
+                    self.assertEqual(res.findings, [])
+
+            stale_rcpt = repo.write_receipt(self._filled_template(sha, fill_stages=False), "tpl_stale.json")
+            stale_res = verify_receipt(repo.root, stale_rcpt, base_cfg, skip_check=True, now_override=FIXED_NOW)
+            self.assertFalse(stale_res.passed)
+            self.assertTrue({"STALE_RECEIPT", "STALE_DUP_CHECK"}.issubset(_codes(stale_res)))
+
+    def test_direct_verify_reports_not_checked_without_cli_warnings(self) -> None:
+        base_cfg = profile_defaults("oss-pr")
+        with TempGitRepo() as repo:
+            sha = self._setup_repo(repo)
+            rcpt = repo.write_receipt(make_receipt(sha), "direct.json")
+            res = verify_receipt(repo.root, rcpt, base_cfg, skip_check=False, now_override=FIXED_NOW)
+            self.assertTrue(res.passed, res.findings)
+            self.assertIsNotNone(res.ai_policy)
+            self.assertEqual(res.ai_policy["disclosure_status"], "not_checked")
+            self.assertEqual(res.check_result.ai_policy["disclosure_status"], "not_checked")
+            self.assertTrue(
+                {f.code for f in res.findings}.isdisjoint({"AI_POLICY_NOT_CHECKED", "REPRO_VERIFY_NOT_RUN"})
+            )
+
+            no_ai = verify_receipt(repo.root, rcpt, base_cfg, skip_check=False, ai_used=False, now_override=FIXED_NOW)
+            self.assertTrue(no_ai.passed, no_ai.findings)
+            self.assertEqual(no_ai.ai_policy["disclosure_status"], "not_required")
+
+
+class TestUncheckedWarnings(unittest.TestCase):
+    def _warning_codes(self, *, policy, ai_used, repro_ran) -> set[str]:
+        res = SimpleNamespace(findings=[], ai_policy=policy)
+        add_unchecked_warnings(res, ai_used=ai_used, repro_ran=repro_ran, receipt_path="r.json")
+        return {f.code for f in res.findings}
+
+    def test_matrix(self) -> None:
+        ai, repro = "AI_POLICY_NOT_CHECKED", "REPRO_VERIFY_NOT_RUN"
+        cases = [
+            ({"ai_used": None}, None, False, {ai, repro}),
+            ({"ai_used": None}, None, True, {ai}),
+            ({"ai_used": False}, False, False, {repro}),
+            ({"ai_used": False}, False, True, set()),
+            ({"ai_used": True}, None, True, set()),
+            (None, None, True, {ai}),
+            (None, False, True, set()),
+        ]
+        for policy, ai_used, repro_ran, expected in cases:
+            with self.subTest(policy=policy, ai_used=ai_used, repro_ran=repro_ran):
+                self.assertEqual(self._warning_codes(policy=policy, ai_used=ai_used, repro_ran=repro_ran), expected)
 
 
 if __name__ == "__main__":

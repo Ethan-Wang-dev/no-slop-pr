@@ -188,7 +188,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 3. **零 Token 硬底线（`check`）**：检查 diff 预算、测试弱化、配置改动与泄露，全程不调用模型。
 4. **跨模型审查（`review`）**：换一个模型家族来审。在 `run` 中，L1 走 `fast`，L2 自动升级为 `dual`，加跑独立的 Angle B 维护者视角评分。
 
-审查不通过时有界重试，超限交回人工。整个流程只产出本地分支和 `pr-draft.md`，绝不自动 push。写代码的 Agent 按 6 文件内置 [Agent Skill](skills/no-slop-pr/SKILL.md) 执行同一套规则。
+审查不通过时有界重试，超限交回人工。未发布（`v0.6`）：超限时还会在 `escalation-summary.md` 旁写出 `stuck-diagnostic.json` 和 `stuck-diagnostic.md`，不调用模型，并归入 `direction_divergence`、`complexity_stuck`、`rule_false_positive` 三条路线之一。整个流程只产出本地分支和 `pr-draft.md`，绝不自动 push。写代码的 Agent 按 9 文件内置 [Agent Skill](skills/no-slop-pr/SKILL.md) 执行同一套规则。
 
 **技术架构**：严格的三层无环 DAG（`Layer 2 -> Layer 1 -> Layer 0`），由 [tests/test_architecture.py](tests/test_architecture.py) 通过 AST 自动校验。
 零循环依赖、零逆向导入、零函数体内部导入、零第三方运行时依赖。
@@ -197,7 +197,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
-  <img alt="no-slop-pr v0.5.0 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage, repro_verify}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene, ai_policy}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、6 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
+  <img alt="no-slop-pr v0.5.0 三层无环 DAG 技术架构：Layer 2（CLI 与命令层：cli.py 与 commands/{run, triage, gate, review, init}.py）单向依赖 Layer 1（确定性引擎与 Blueprint 层：pipeline/{runner, state, guards, hydrate, handoff, usage, repro_verify}、intake/{github, brief, sanitize}、checks/{engine, diff, hygiene, ai_policy}、verify、agent_runner、formatting）与 Layer 0（零依赖核心层：models.py、git_ops.py、config.py、prompts.py），由 AST 架构测试强制保障零循环、零第三方依赖、9 文件内置 Agent Skill 与仓库外原子检查点" src="assets/architecture-light.svg" width="900">
 </picture>
 </div>
 
@@ -209,7 +209,7 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 | `duriantaco/skylos` | 本地 CLI 与 PR 闸门 | 多语言 AST 扫描器，检查死代码、被删或被跳过的测试、安全漏洞、幻觉依赖包与密钥 |
 | `miqdadbadjuber/anti-slop` / `dmmulroy/anti-slop` | Agent 规范手册 / TS Oxlint 规则 | 过滤泛泛的 AI 界面与文案（`miqdadbadjuber`），或低信噪比 TS/JS AST 模式（`dmmulroy`） |
 | AI 评论机器人（如 CodeRabbit、Greptile、Cursor Bugbot、GitHub Copilot review） | 以 PR 提交后的评论为主 | 对已提交的 diff 给出审查意见；`no-slop-pr` 负责提交前的闭环生成与零 Token 硬底线，两者可以同时用 |
-| **`no-slop-pr`** | **端到端 Code CLI + Agent Skill（贡献者、维护者与日常研发通用）** | 写前 `triage`、6 文件内置 Agent Skill、本地 Blueprint 闭环 `run`（隔离 worktree、SHA-256 复现先红锁、Issue 背书门控、有界跨模型修复与审查）、零依赖静态底线（`check`）与绑定 `HEAD` 的跨模型 `review` |
+| **`no-slop-pr`** | **端到端 Code CLI + Agent Skill（贡献者、维护者与日常研发通用）** | 写前 `triage`（支持 Bug 与 Feature 分类）、9 文件内置 Agent Skill、本地 Blueprint 闭环 `run`（隔离 worktree、SHA-256 复现先红锁、Issue 背书门控、有界跨模型修复与审查）、零依赖静态底线（`check`）与绑定 `HEAD` 的跨模型 `review` |
 
 ## 已知局限
 
@@ -234,10 +234,11 @@ no-slop-pr verify --receipt /tmp/review-receipt.json
 
 ## 路线图
 
+- **`[Unreleased]`（`v0.6`）**：新增 `triage --kind`、`check --tier feature`、`.changeset/*.md` `meta` 分类、可选回执字段与按需收紧的 `verify` 配置、五维 Angle B 评分与不阻断的 nit、争议透明横幅、零 LLM 卡点诊断、3 份新 Skill 参考手册与 53 例评测套件。
 - **`v0.5.1` 已发布**：可选增量导入边界检查（`boundaries:` / `CHK-IMPORT-BOUNDARY`，支持 Python AST、Go、JS/TS、Rust，含规则放宽告警与原生门禁提示）、三条严格 Advisory 语义审查维度（`REV-MECHANISM`、`REV-LAYER`、`REV-ROOT-CAUSE`，带确定性 `git show` 引用核验与 JSON-per-line 基线上下文）、Agent Skill 写前指引同步，以及 48 例确定性评测套件。升级说明见 [CHANGELOG.md](CHANGELOG.md)。
 - **`v0.5.0` 已发布**：声明式 `ai_policy:`（贡献准入、披露核验、人工描述模式及默认提示型 trailer）、默认告警的行数预算（保留显式阈值阻断与 `check --budget-exempt`）、可选 `--verify-repro` 反向测试复现验证（`review` 需显式 `--allow-untrusted-exec`）、`commands/run.py` 二次空参数续跑上限修复，以及 44 例确定性评测套件。升级注意事项见 [CHANGELOG.md](CHANGELOG.md)。
 - **`v0.4.1` 已发布**：零 token 上下文预取、`StageHandoff` 阶段交接、本地用量账本、可续跑的预算上限、L1/L2 审查分流与独立 Angle B 审查、第 2 轮起切换编码 Agent 或模型、`--setup-cmd` 初始化 worktree，以及若干检查与采集修正。
-- **`v0.4.0` 已发布**：`no-slop-pr run` 本地 Blueprint 端到端 Bug-to-PR 闭环流水线，以及扩展后的 6 文件内置 Agent Skill（`SKILL.md` + 5 份参考手册）。
+- **`v0.4.0` 已发布**：`no-slop-pr run` 本地 Blueprint 端到端 Bug-to-PR 闭环流水线，以及扩展后的 6 文件内置 Agent Skill（`SKILL.md` + 8 份参考手册）。
 - **`v0.3.0` 已发布**：`no-slop-pr triage`（写前 7 问止损门 + `--mode contributor|maintainer`）、内置开源 Agent Skill（`skills/no-slop-pr/`），以及 `no-slop-pr init --skill` / `--agent`。
 - **接下来（规划中）**：JS/TS 别名 sleep 检测（补足当前单行 `setTimeout` 正则的局限）；可复用的复合 GitHub Action，一行接入 PR 工作流；发布 PyPI 包（直接支持 `uvx no-slop-pr` / `pipx install no-slop-pr`）；未见外部 PR 的实证基准测试报告（补充当前的合成 `eval/` 契约测试套件）。
 
@@ -247,7 +248,7 @@ Agent 看 [llms.txt](llms.txt)，仓库协作看 [AGENTS.md](AGENTS.md)。完整
 
 <details><summary><code>run</code> 流水线细节、参数、Issue 背书门控与续跑契约</summary>
 
-`no-slop-pr` 把内置 6 文件 Agent Skill（`skills/no-slop-pr/`）和五个核心命令（`run`、`triage`、`check`、`review`、`verify`）以及 `init` 串成一体。`run` 是其中确定性 + Agent 协作的 Blueprint 闭环流水线：
+`no-slop-pr` 把内置 9 文件 Agent Skill（`skills/no-slop-pr/`）和五个核心命令（`run`、`triage`、`check`、`review`、`verify`）以及 `init` 串成一体。`run` 是其中确定性 + Agent 协作的 Blueprint 闭环流水线：
 
 ```text
 输入与清洗 -> 写前筛选 -> 隔离 Worktree -> 复现先红并锁定
@@ -322,7 +323,7 @@ no-slop-pr run (--brief FILE | --issue URL | --resume STATE_PATH)
 
 </details>
 
-<details><summary><code>triage</code> 参数、JSON 结构、策略护栏与 6 文件 Agent Skill 清单</summary>
+<details><summary><code>triage</code> 参数、JSON 结构、策略护栏与 9 文件 Agent Skill 清单</summary>
 
 **工作方式**
 
@@ -334,14 +335,14 @@ no-slop-pr run (--brief FILE | --issue URL | --resume STATE_PATH)
 **参数**
 
 ```text
-no-slop-pr triage [--idea TEXT | --idea-file FILE] [--mode contributor|maintainer]
+no-slop-pr triage [--idea TEXT | --idea-file FILE] [--mode contributor|maintainer] [--kind self_found|user_bug|feature]
                   [--issue-url URL] [--agent auto|claude|codex|gemini|custom]
                   [--cmd "CMD"] [--model M] [--timeout SEC]
                   [--print-prompt] [--json] [--repo PATH] [--config PATH] [--no-config]
 ```
 
 - 通过 `--idea`、`--idea-file` 或管道 stdin 传入待评估的 Bug 想法；同时传 `--idea` 和 `--idea-file`，或内容为空时，以 `2` 退出。
-- `--mode` 默认为 `contributor`；维护者自查自己的仓库时传 `--mode maintainer`。
+- `--mode` 默认为 `contributor`；维护者自查自己的仓库时传 `--mode maintainer`。未发布（`v0.6`）：`--kind` 默认 `self_found`；`user_bug` 跳过 `COLD_PATH_PRECONDITIONS`（仍执行 `UNREACHABLE_GO_CONTRADICTION` 与 `L3_REQUIRES_ISSUE_FIRST`）；`feature` 必须先开 Issue（`FEATURE_REQUIRES_ISSUE_FIRST`）。
 - 只读采集仓库内有长度上限的指引片段（`CONTRIBUTING.md`、`AGENTS.md`、`.github/pull_request_template.md`）以及当前分支和 `HEAD` 短 SHA，自动跳过指向仓库外部的软链。
 - 复用 `review` 的安全非 shell 适配器（`claude`、`codex`、`gemini`、`custom` 含 stdin 或 `{prompt_file}`），并强制执行运行前后 `git status --porcelain -z` 快照校验（任何改动 -> 退出码 `2`）。
 
@@ -368,14 +369,17 @@ no-slop-pr triage [--idea TEXT | --idea-file FILE] [--mode contributor|maintaine
 - `L3_REQUIRES_ISSUE_FIRST`（退出码 `1`）：`verdict == "GO"` 且 `complexity_tier == "L3"`，必须先开 Issue。
 - `CALLER_REACHABILITY_UNVERIFIED`（非阻塞告警）：`caller_reachability == "unverified"` 时发出。
 
-**6 文件内置 Agent Skill**（`skills/no-slop-pr/`，通过 `npx skills add Ethan-Wang-dev/no-slop-pr` 或 `no-slop-pr init --skill` 安装）：
+**9 文件内置 Agent Skill**（`skills/no-slop-pr/`，通过 `npx skills add Ethan-Wang-dev/no-slop-pr` 或 `no-slop-pr init --skill` 安装）：
 
 - [SKILL.md](skills/no-slop-pr/SKILL.md)：统一入口，同时覆盖 `no-slop-pr run` 闭环与独立 CLI 闸门（外部开源 PR、维护者自查、本地日常修复）。
 - [bug-discovery-and-triage.md](skills/no-slop-pr/references/bug-discovery-and-triage.md)：5 步风险决策树、入口到故障点调用链证明、双向不对称方向校验、7 问止损门、L1/L2/L3 分级、Issue 背书门控与维护者自查清单。
 - [minimal-fix-and-tests.md](skills/no-slop-pr/references/minimal-fix-and-tests.md)：感染源头修复、3–5 条写前不变量台账、6 项核心反向边界、Stage 3 膨胀熔断、3 组真实配置零破坏红队检查、不可变既有测试、零 `sleep` 确定性并发测试与复现先红纪律。
 - [author-antipatterns.md](skills/no-slop-pr/references/author-antipatterns.md)：3 问规则晋升过滤门 + 写代码前必读的 10 条左移防错规则。
 - [external-issue-playbook.md](skills/no-slop-pr/references/external-issue-playbook.md)：接手第三方 Issue 的 6 步手册（准入政策、多信号防撞车、零占坑评论礼仪、`Fixes` 与 `Relates to` 区分、范围克制、症状到源码桥接及 `--issue-policy`）。
-- [review-and-pr-rubric.md](skills/no-slop-pr/references/review-and-pr-rubric.md)：前提坍塌 `DROP` 熔断、审查者减法优先与禁过度设计铁律、双视角独立审查（Angle A + Angle B）、100 分质量评分表及 Bug/Feature Issue 起草清单。
+- [review-and-pr-rubric.md](skills/no-slop-pr/references/review-and-pr-rubric.md)：前提坍塌 `DROP` 熔断、审查者减法优先与禁过度设计铁律、双视角独立审查（Angle A + Angle B）、五维评分表、`Blocker vs Nit`、争议透明横幅、三路卡点诊断及 Bug/Feature Issue 起草清单。
+- [maintainer-first-principles.md](skills/no-slop-pr/references/maintainer-first-principles.md)：支撑筛选与审查规则的 7 条维护者第一性原则。
+- [feature-issue-sop.md](skills/no-slop-pr/references/feature-issue-sop.md)：Feature Issue 预检、7 条规律、失败契约、授权门与发布前检查表。
+- [feature-implementation-playbook.md](skills/no-slop-pr/references/feature-implementation-playbook.md)：已批准 Feature 的架构对齐卡、切片决策表、fail-closed 表、`Blocker vs Nit`、诚实 PR 模板与重检闸门（`check --tier feature`）。
 
 </details>
 
@@ -446,12 +450,14 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
   "niche_preconditions": [],
   "caller_reachability": "verified | unverified | unreachable",
   "failure_mode_hits": [],
-  "findings": [{"file": "...", "reason": "...", "fix": "..."}],
+  "findings": [{"file": "...", "reason": "...", "fix": "...", "severity": "blocker | nit"}],
   "evidence_refs": []
 }
 ```
 
-输出格式错误、为空或缺字段时，退出码为 `2`。审查 CLI 失败且 stderr 为空时，报错信息会附上 stdout 的末尾内容（例如把登录错误打印到 stdout 的 CLI）。
+`severity` 可省略，默认为 `blocker`（未发布，`v0.6`）。`nit` 会以 `[nit]` 标出，不会阻断 `SHIP`，也不会触发 `FIX_FIRST`。
+
+输出格式错误、为空或缺少必填字段时，退出码为 `2`。审查 CLI 失败且 stderr 为空时，报错信息会附上 stdout 的末尾内容（例如把登录错误打印到 stdout 的 CLI）。
 
 **回执内容。** `review_source` 为 `"cli"`、`adapter`、`author_model`（使用 `--allow-unspecified-author` 时为 `"unspecified"`）、`summary`、`caller_reachability`、`failure_mode_hits`、`findings`、当前实际 head 的 `head_sha`、UTC 时间 `checked_at`，以及 `verdict`（`FIX_FIRST` 存为 `FIX`）。传了 `--issue-url` 时还会记录 `existing_issue_url`、`existing_issue_author`（来自 `--issue-author`）和 `repo`。
 
@@ -460,6 +466,21 @@ no-slop-pr review [--base REF] [--head REF] [--agent auto|claude|codex|gemini|cu
 </details>
 
 <details><summary><code>check</code>、<code>verify</code> 细则与 <code>v0.5.0</code> / <code>v0.4.1</code> 检查变更</summary>
+
+**未发布（`v0.6`）**
+
+```bash
+no-slop-pr triage --kind user_bug --issue-url <url> --idea-file bug.md
+no-slop-pr check --tier feature --base origin/main
+```
+
+- **`triage --kind`**：`self_found`（默认）沿用严格的 7 问止损门。`user_bug` 用于用户上报的 Bug，跳过 `COLD_PATH_PRECONDITIONS`，仍执行 `UNREACHABLE_GO_CONTRADICTION` 和 `L3_REQUIRES_ISSUE_FIRST`。`feature` 必须先开 Issue，`GO` 会被 `FEATURE_REQUIRES_ISSUE_FIRST` 拦下。
+- **`check --tier feature`**：生产代码和测试代码的上限均为净增 400 行、新增 600 行，允许改文档，仍要求包含生产文件。仓库显式配置的更严上限继续生效，行数超限默认只告警，`L3` 仍会被拒绝。
+- **`.changeset/*.md`**（`README.md` 除外）归类为 `meta`，不计入预算，也不触发 `UNALLOWED_DOC_CHANGES`。
+- **Angle B 评分**：分为 `signal`（20）、`scope_correctness`（20）、`verification`（25）、`risk_honesty`（15）、`readability`（20，可为空）五个维度。总分由 Python 计算，模型自报的总分会被忽略。`effective_max` 为 100/90/80/70 时，L1 的通过线是 `85`/`82`/`68`/`64`，其余级别是 `90`/`86`/`72`/`67`。`nits` 和 `subtraction_suggestions` 不再阻断。
+- **争议透明横幅**：只要任一轮出现调用链未核实或不可达、`DROP`/`FIX_FIRST`、否决、阻断问题、分歧或低分，`pr-draft.md` 和终端审查结果的顶部就会显示横幅。
+- **`verify` 配置**：`max_dup_check_age_minutes`（默认 `15.0`）、`require_feature_branch`（默认 `false`，在 `main`/`master` 上告警 `ON_DEFAULT_BRANCH`；设为 `true` 则报错）、`require_distinct_session_ids`（默认 `false`）。提交这些键之前，请先升级钩子和 CI。
+- **可选回执字段**：`session_ids`、`stage_timestamps`、`live_dup_conflicts`、`effective_max`（`100|90`）、`calibrated_reason`、`audit_flags`、`invariant_ledger`、`reverse_edges_checked`。缺省时跳过，填写时校验，错误码包括 `NON_INDEPENDENT_SESSIONS`、`STALE_DUP_CHECK`、`ORDER_VIOLATION`、`LIVE_DUP_CONFLICT`、`MISSING_CALIBRATED_REASON` 等。
 
 **`v0.5.1` 新增（可选导入边界检查）**
 
@@ -483,7 +504,7 @@ no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "
 
 **`v0.4.1` 检查/采集变更**
 
-- **按级别检查 diff**：`check --tier {L1,L2}` 用于 `oss-pr`。L1（默认）上限为生产代码净增 35 行、新增 65 行；L2 为净增 70 行、新增 110 行。仓库自身的更严上限始终优先。
+- **按级别检查 diff**：`check --tier {L1,L2,feature}` 用于 `oss-pr`。L1（默认）上限为生产代码净增 35 行、新增 65 行；L2 为净增 70 行、新增 110 行；`feature`（未发布，`v0.6`）为净增 400 行、新增 600 行。仓库自身的更严上限始终优先。
 - AI 署名检测改为行首匹配，避免误报 PR 模板复选框和许可证合规文本。
 - `tests/` 下的 fixture 归类为 `test`。
 - Issue 评论改为读取最新分页。
@@ -491,7 +512,7 @@ no-slop-pr check --base origin/main --kind fix --verify-repro --repro-test-cmd "
 **`no-slop-pr check` 细则**（硬底线，零 Token，在 `review` 之前跑）
 
 - **基准分支配置锁**：通过 `git show` 从 `<base>:.no-slop-pr.yml` 读取配置，不信任 PR 分支里的工作树文件。在 PR 中改动 `.no-slop-pr.yml` 会直接报 `CONFIG_CHANGED_IN_DIFF`（只有操作者显式传入 `--config <path>` 时才降级为警告）。
-- **Diff 预算与文件分类**：自动区分 `prod`、`test`、`doc` 与排除在预算外的 `meta` 文件（锁文件 `package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`uv.lock`、`cargo.lock`、`go.sum`、`poetry.lock`、`gemfile.lock`、`composer.lock`、`bun.lock`、`bun.lockb`，以及 `.github/workflows/*.yml` 和 `.yaml`）。纯 `R100` 重命名不计入预算；重命名加修改只检查改动行。内置两套配置：`oss-pr`（默认严格预算）和 `internal-dev`（不封顶行数，净增超过 `+400` 生产行或 `>10` 个生产文件时给出非阻塞 `SLICE_SUGGESTED` 提示）。
+- **Diff 预算与文件分类**：自动区分 `prod`、`test`、`doc` 与排除在预算外的 `meta` 文件（锁文件 `package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`uv.lock`、`cargo.lock`、`go.sum`、`poetry.lock`、`gemfile.lock`、`composer.lock`、`bun.lock`、`bun.lockb`，以及 `.github/workflows/*.yml`、`.yaml` 和除 `README.md` 外的 `.changeset/*.md`）。纯 `R100` 重命名不计入预算；重命名加修改只检查改动行。内置两套配置：`oss-pr`（默认严格预算）和 `internal-dev`（不封顶行数，净增超过 `+400` 生产行或 `>10` 个生产文件时给出非阻塞 `SLICE_SUGGESTED` 提示）。
 - **明显测试弱化检测**：拦下直接删断言、把断言藏进新增 `if` 分支（如 `if False:`）、严格断言降级（`toBe` -> `not.toBeNull()` / `toBeDefined()`、`assertEqual` -> `assertIsNotNone` / `assertTrue(ident)`、自比较）、删除含断言的测试文件、把测试文件重命名移出测试发现规则（`test_a.py` -> `disabled_a.py`），以及新增 `.skip` / `.only` / `@pytest.mark.skip` / `t.Skip` / `#[ignore]`（`TEST_SKIP_OR_ONLY_ADDED`）。Playwright 风格的运行时条件跳过（`test.skip(condition, 'reason')`、`it.skip(condition, 'reason')`、`test.fixme(condition, 'reason')`）只给出 `TEST_CONDITIONAL_SKIP_ADDED` 告警；无条件跳过（`test.skip()`、`test.skip('name', fn)`、`describe.skip`、`test.skip(true, ...)`）仍然失败。
 - **测试里的脆弱 sleep**：标记 `time.sleep` / `time.Sleep`、经 AST 解析的 Python 别名导入（`import time as _t; _t.sleep(...)`、`from time/asyncio import sleep`）、非零 `asyncio.sleep`、单行 `new Promise(...setTimeout...)`、`page.waitForTimeout`、`std::thread::sleep`、`tokio::time::sleep` 和 `Thread.sleep`（支持 `--fake-timers` 及 `--head` 文件中的 fake timer 设置）。
 - **拆分密钥、本机路径与 AI 尾注扫描**：`block_secrets` 与 `block_local_paths` 两个开关独立配置（默认均为 `true`，继续兼容旧键 `block_secrets_and_paths`），覆盖 diff、提交说明与 `--draft` 草稿文件，检测常见密钥前缀与私钥头（`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`、`sk-*`、`AKIA*`/`ASIA*`、`xox[baprs]-` 及 PEM `PRIVATE KEY` 头）、macOS、Linux 与 Windows 的本机主目录路径（放行 `/home/node/`、`/home/runner/`、`/home/vscode/`、`/home/app/` 容器目录）、AI `Co-Authored-By` / `Generated with` 尾注（放行 `dependabot[bot]` 与类似 `created by cursor drag` 的 UI 注释），并支持自定义 `extra_blocked_patterns`。
@@ -545,6 +566,9 @@ verify:
   require_distinct_reviewer_model: true
   max_receipt_age_hours: 6
   max_niche_preconditions_without_issue: 1
+  max_dup_check_age_minutes: 15.0       # 未发布（v0.6）
+  require_feature_branch: false         # 未发布；true 时 ON_DEFAULT_BRANCH 由告警变为报错
+  require_distinct_session_ids: false   # 未发布（v0.6）
 
 run:
   issue_policy: require-endorsement # require-endorsement | always-strict | trust-issue（internal-dev 默认：trust-issue）
@@ -591,7 +615,7 @@ repro_verify:                 # v0.5.0（仅从基准分支读取，传 --verify
 **Agent Skill 与 `AGENTS.md` 接入**
 
 - 直接通过 skills CLI 安装：`npx skills add Ethan-Wang-dev/no-slop-pr`
-- 或从内置 Python 包/源码安装：`no-slop-pr init --skill`（默认落到 `.agents/skills/no-slop-pr`，可用 `--skill-dir PATH` 指定目标路径），一次安装 `SKILL.md` 及全部 5 份参考手册。不带 `--force` 时绝不覆盖已有文件或失效软链，并拒绝跟随软链目录或越出仓库根目录的相对路径。
+- 或从内置 Python 包/源码安装：`no-slop-pr init --skill`（默认落到 `.agents/skills/no-slop-pr`，可用 `--skill-dir PATH` 指定目标路径），一次安装 `SKILL.md` 及全部 8 份参考手册，包括新增的 `maintainer-first-principles.md`、`feature-issue-sop.md` 和 `feature-implementation-playbook.md`。不带 `--force` 时绝不覆盖已有文件或失效软链，并拒绝跟随软链目录或越出仓库根目录的相对路径。
 - 打印可直接粘贴到 `AGENTS.md` / `CLAUDE.md` 的工作流区块：`no-slop-pr init --agent`（可直接追加，例如 `no-slop-pr init --agent >> AGENTS.md`）。
 
 **Pre-push 钩子**
@@ -636,7 +660,8 @@ jobs:
 | 干净对照用例 | 9 | `9/9` 通过（`0` 误报） |
 | 明确已知漏检（预期 `PASS`） | 8 | `8/8` 已登记盲区 |
 | `v0.5.x` 证据、反向复现与导入边界契约 | 12 | `12/12` 精确匹配 |
-| **合计** | **48** | **`48/48` 精确匹配** |
+| `v0.6` 契约（未发布） | 5 | `5/5` 精确匹配 |
+| **合计** | **53** | **`53/53` 精确匹配** |
 
 **公开保留在 `eval/cases.py` 里的 8 个已知静态盲区：**
 

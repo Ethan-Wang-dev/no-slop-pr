@@ -1,6 +1,6 @@
 # no-slop-pr
 
-> End-to-end Code CLI + Agent Skill toolkit (v0.5.1) for Python 3.10+ with zero third-party dependencies, serving upstream contributors, repository maintainers self-auditing their own repos, and local everyday bug fixes. `run` executes a local Blueprint Bug-to-PR closed-loop pipeline (intake & sanitization -> triage -> isolated off-repo worktree -> repro-first SHA-256 Red lock -> minimal fix Green -> `check` -> cross-model `review` -> bounded retry -> local `pr-draft.md`, never auto-pushing); `triage` runs a pre-code 7-question kill-switch before branching or coding; the bundled 6-file Agent Skill (`skills/no-slop-pr/`) encodes discovery, shift-left author anti-patterns, external issue etiquette, minimal origin fixes, and dual-perspective PR review; `check` enforces the zero-token hard floor with declarative `ai_policy:`, advisory default line budgets, optional delta-only `boundaries:` import rules (`CHK-IMPORT-BOUNDARY`), and opt-in `--verify-repro` reverse reproduction; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) with strictly advisory citation-grounded semantic review (`REV-MECHANISM`, `REV-LAYER`, `REV-ROOT-CAUSE`) and writes a HEAD-bound receipt; `verify` validates review receipts.
+> End-to-end Code CLI + Agent Skill toolkit (v0.5.1) for Python 3.10+ with zero third-party dependencies, serving upstream contributors, repository maintainers self-auditing their own repos, and local everyday bug fixes. `run` executes a local Blueprint Bug-to-PR closed-loop pipeline (intake & sanitization -> triage -> isolated off-repo worktree -> repro-first SHA-256 Red lock -> minimal fix Green -> `check` -> cross-model `review` -> bounded retry -> local `pr-draft.md`, never auto-pushing); `triage` runs a pre-code 7-question kill-switch before branching or coding (`--kind self_found|user_bug|feature`); the bundled 9-file Agent Skill (`skills/no-slop-pr/`) encodes maintainer first principles, discovery, shift-left author anti-patterns, external issue etiquette, feature issues and implementation, minimal origin fixes, and dual-perspective PR review; `check` enforces the zero-token hard floor with declarative `ai_policy:`, advisory default line budgets, optional delta-only `boundaries:` import rules (`CHK-IMPORT-BOUNDARY`), and opt-in `--verify-repro` reverse reproduction; `review` runs a cross-model local agent CLI (claude / codex / gemini or custom command) with strictly advisory citation-grounded semantic review (`REV-MECHANISM`, `REV-LAYER`, `REV-ROOT-CAUSE`) and writes a HEAD-bound receipt; `verify` validates review receipts.
 
 ## Agent Execution Protocol
 
@@ -9,6 +9,8 @@ Choose either **Path A (`no-slop-pr run`, one-command Blueprint loop)** or **Pat
 ### Path A: One-Command Blueprint Closed-Loop (`no-slop-pr run`)
 
 Use `no-slop-pr run` to orchestrate intake, triage, worktree isolation, repro-first Red lock, minimal fix, deterministic `check`, cross-model `review`, bounded retries (`<= max_rounds`, default `2`), and local `pr-draft.md` synthesis (always stops locally before `git push`).
+
+Unreleased (`v0.6`): when `run` escalates at `max_rounds`, it writes `stuck-diagnostic.json` and `stuck-diagnostic.md` alongside `escalation-summary.md` with zero LLM calls. `route` is `direction_divergence`, `complexity_stuck`, or `rule_false_positive`. JSON keys: `schema_version`, `run_id`, `route`, `route_reason`, `repro_locked`, `attempts`, `suspect_locations`, `next_action_options`, `slice_context` (reserved, `null`).
 
 - **Local bug or maintainer self-audit (`--brief`, trusted `.md` or `.json`)**:
   `no-slop-pr run --brief bug.md --profile internal-dev --coder-agent claude --coder-model <coder-model> --reviewer-agent codex --reviewer-model <reviewer-model> --repro-cmd "<cmd>" --test-cmd "<cmd>"`
@@ -24,10 +26,10 @@ Follow this 4-stage protocol when driving edits directly inside your coding agen
 
 1. **Discover & pre-code triage** (before branching or editing files; `DROP` / `ZERO_SHIP_SUCCESS` is a valid win):
    - Read repository guidance (`CONTRIBUTING.md`, `AGENTS.md`, PR templates) and trace an outermost entrypoint-to-sink caller chain on live `main`.
-   - Follow the bundled Skill (`skills/no-slop-pr/SKILL.md` and all 5 files in `skills/no-slop-pr/references/*.md`), or install it locally with `no-slop-pr init --skill`.
+   - Follow the bundled Skill (`skills/no-slop-pr/SKILL.md` and all 8 files in `skills/no-slop-pr/references/*.md`), or install it locally with `no-slop-pr init --skill`.
    - Run the pre-code kill-switch:
      `no-slop-pr triage --mode contributor --idea "<bug hypothesis and entrypoint-to-sink path>"`
-     (Use `--mode maintainer` when auditing your own repo; add `--issue-url <url>` if backed by a real user issue.)
+     (Use `--mode maintainer` when auditing your own repo; add `--kind user_bug --issue-url <url>` if backed by a real user issue; use `--kind feature` for features, which always need an issue first.)
    - `DROP`: stop without branching or coding. `ISSUE_FIRST`: open an issue first (`L3` scope, contract change, unsettled two-way asymmetry, or >1 chained niche precondition). `GO`: proceed to step 2.
 2. **Minimal origin fix + honest deterministic tests**:
    - Read `skills/no-slop-pr/references/author-antipatterns.md` and `minimal-fix-and-tests.md` first.
@@ -35,7 +37,7 @@ Follow this 4-stage protocol when driving edits directly inside your coding agen
    - Write a 3-5 bullet Invariant Ledger and check all 6 reverse edges (cancel/timeout, duplicate/retry idempotency, out-of-order/race, partial-failure rollback, resource leak, crash/restart/`--resume`).
    - Add deterministic tests in the single owning test file proving Red before fix and Green after fix (zero `sleep` waits; never weaken, skip, or delete existing assertions). Commit cleanly with zero secrets or local home paths, respecting the repository's `ai_policy:`.
 3. **Zero-token hard floor** (always run first so no review tokens go to a failing diff):
-   - `no-slop-pr check --base origin/main` (add `--draft pr-body.md` if you prepared a PR description).
+   - `no-slop-pr check --base origin/main` (add `--draft pr-body.md` if you prepared a PR description; add `--tier L2` for an `L2` fix or `--tier feature` for a maintainer-approved feature).
    - Fix every reported error in code, tests, commits, or drafts, then re-run `check`.
    - **Anti-bypass rule**: never edit `.no-slop-pr.yml`, pass `--no-config`, or set `NO_SLOP_PR_SKIP=1` to silence gate failures. (`NO_SLOP_PR_SKIP=1` exists only for human WIP backup pushes through the git pre-push hook.)
 4. **Cross-model review** (`check` already ran in step 3, so pass `--skip-check`):
@@ -127,6 +129,7 @@ Flags:
 - `--idea-file <path>` (file containing candidate bug idea; mutually exclusive with `--idea`; capped at 20,000 chars)
 - Stdin fallback: when neither `--idea` nor `--idea-file` is set and stdin is piped, reads idea from stdin (capped at 20,000 chars); interactive/empty idea exits `2`
 - `--mode {contributor,maintainer}` (default `contributor`; `maintainer` removes outside-PR social friction for self-auditing your own repo while keeping identical rigor on reachability, user impact, niche preconditions, and minimal mechanism)
+- `--kind {self_found,user_bug,feature}` (default `self_found`; `user_bug` skips `COLD_PATH_PRECONDITIONS`; `feature` always requires `ISSUE_FIRST`; unrelated to the `--kind` flag of `check` and `review`)
 - `--issue-url <url>` (optional existing GitHub user issue: `https://github.com/<owner>/<repo>/issues/<n>`; lifts the cold-path precondition cap)
 - `--agent {auto,claude,codex,gemini,custom}` (default `auto`; picks first of `claude`, `codex`, `gemini` on `PATH`)
 - `--cmd "CMD"` (custom command for `--agent custom`; `shlex`-split, no shell; stdin or `{prompt_file}`)
@@ -164,8 +167,9 @@ Agent JSON schema:
 Code-level contradiction & policy guards:
 - Rejects `verdict == "GO"` with exit `1` if:
   - `caller_reachability == "unreachable"` (`UNREACHABLE_GO_CONTRADICTION`)
-  - `len(niche_preconditions) > cfg.verify.max_niche_preconditions_without_issue` (default `1`) without a valid `--issue-url` (`COLD_PATH_PRECONDITIONS`)
+  - `len(niche_preconditions) > cfg.verify.max_niche_preconditions_without_issue` (default `1`) without a valid `--issue-url` (`COLD_PATH_PRECONDITIONS`; skipped for `--kind user_bug`)
   - `complexity_tier == "L3"` (`L3_REQUIRES_ISSUE_FIRST`)
+  - `--kind feature` is set (`FEATURE_REQUIRES_ISSUE_FIRST`)
 - Emits non-blocking warning `CALLER_REACHABILITY_UNVERIFIED` when `caller_reachability == "unverified"`.
 - Refuses any worktree mutation during triage via before/after `git status --porcelain -z` snapshot (exit `2`).
 
@@ -224,9 +228,17 @@ Reviewer output: one JSON object (a fenced `json` code block is accepted) with f
 - `reviewer_model`, `summary`
 - `niche_preconditions` (list), `caller_reachability` (`verified` | `unverified` | `unreachable`)
 - `failure_mode_hits` (list of `synthetic_edge_case`, `over_engineered_fix`, `unreachable_defensive_hardening`, `low_impact_churn`, `test_honesty`, `correctness_bug`)
-- `findings`: list of `{file, reason, fix}`
+- `findings`: list of `{file, reason, fix}` plus optional `severity` (`blocker` | `nit`, default `blocker`); `nit` findings display with `[nit]` and never block `SHIP` or trigger `FIX_FIRST`
 - `evidence_refs` (list)
 Malformed, empty, or missing fields -> exit `2`. When the reviewer CLI fails with empty stderr, the error message includes the tail of its stdout (e.g. a login error printed on stdout).
+
+Angle B rubric (unreleased `v0.6`; the dual lane in `run`): the reviewer returns a `scores` object and Python computes `score_total`, ignoring any model-supplied total.
+- Dimensions: `signal` (20), `scope_correctness` (20), `verification` (25), `risk_honesty` (15), `readability` (20; `null` lowers the base max to 80).
+- `effective_max`: `100`, `90`, `80`, or `70`; `90` and `70` require `calibrated_reason` of at least 15 characters.
+- Pass bars: `L1` `85/100`, `82/90`, `68/80`, `64/70`; `L2` and other non-`L1` `90/100`, `86/90`, `72/80`, `67/70`.
+- `nits` and `subtraction_suggestions` are non-blocking.
+
+Controversy Transparency Banner (unreleased `v0.6`): prepended to `pr-draft.md` and human-readable review output when any round surfaced unverified or unreachable callers, `DROP`/`FIX_FIRST`, vetoes, blocking issues, dissent, or a low score.
 
 Receipt: `review` writes `review_source` (`"cli"`), `adapter`, `author_model` (`"unspecified"` under `--allow-unspecified-author`), `summary`, `caller_reachability`, `failure_mode_hits`, `findings`, `head_sha` of the live head, UTC `checked_at`, and `verdict` (`FIX_FIRST` is stored as `FIX`), plus `existing_issue_url`, `existing_issue_author`, and `repo` when `--issue-url` is given, to `--out` or a temp file outside the repo. It then runs `verify` on it: distinct model family (skipped under `--allow-unspecified-author`), freshness, cold-path cap, caller-reachability consistency, plus `check` unless `--skip-check`.
 
@@ -252,7 +264,7 @@ Trust boundary: the reviewer's JSON is self-declared by the reviewer model and i
 - `--draft <file>` (repeatable; scan PR/issue draft text files)
 - `--fake-timers` (allow test sleeps under fake timers)
 - `--allow-dirty` (allow uncommitted tracked changes)
-- `--tier {L1,L2}` (budget tier for `oss-pr`: `L1` allows `<=35` net / `<=65` added prod lines, default; `L2` allows `<=70` net / `<=110` added; stricter repo caps still apply)
+- `--tier {L1,L2,feature}` (budget tier for `oss-pr`: `L1` allows `<=35` net / `<=65` added prod lines, default; `L2` allows `<=70` net / `<=110` added; `feature` (unreleased `v0.6`) allows `400` net / `600` added for prod and the same for tests, with `allow_doc_changes=true`, `require_prod_files=true`, `warn_prod_net_lines=400`; stricter explicit repo caps still apply; `L3` is rejected with `ConfigError`)
 - `--ai-used {yes,no}` (declare whether AI tools were used; conflicts with a detected AI trailer emit `AI_USE_CONTRADICTION` and keep AI use true)
 - `--pr-body-file <file>` (PR body for `ai_policy` disclosure verification; falls back to `--draft`)
 - `--budget-exempt "<reason>"` (downgrades blocking line caps to warnings with `BUDGET_EXEMPTED`; collapses whitespace/control chars to one line <= 200 chars; blank exits `2`; never bypasses secret, local-path, trailer, doc, binary, or zero-prod errors; `check`-only, not accepted by `verify`)
@@ -274,11 +286,21 @@ What it checks (`v0.5.1`): blocks weakened or skipped tests (`TEST_SKIP_OR_ONLY_
 
 Receipt schema: 7 required fields (`head_sha` 40-char SHA-1 or 64-char SHA-256, `verdict` in `SHIP|FIX|DROP`, `author_model`, `reviewer_model`, `checked_at` ISO-8601 UTC, `niche_preconditions`, `evidence_refs`) + optional `repo` (`owner/repo`), `existing_issue_url` (`https://github.com/<repo>/issues/<n>`), `existing_issue_author`. Receipts written by `review` also carry `review_source`, `adapter`, `summary`, `caller_reachability`, `failure_mode_hits`, and `findings`. `caller_reachability` must be `verified`, `unverified`, or `unreachable` (`INVALID_CALLER_REACHABILITY`); `unverified` warns `CALLER_REACHABILITY_UNVERIFIED`; `SHIP` with `unreachable` fails `UNREACHABLE_SHIP_CONTRADICTION`, and `SHIP` with `correctness_bug` in `failure_mode_hits` fails `BUG_HIT_SHIP_CONTRADICTION`. When `require_distinct_reviewer_model` is `true`, empty, `unspecified`, `unknown`, `none`, or `n/a` model ids count as missing (`MISSING_AUTHOR_MODEL` / `MISSING_REVIEWER_MODEL`).
 
+Optional receipt fields (unreleased `v0.6`; skipped when absent, validated when present):
+- `session_ids`
+- `stage_timestamps`: `stage15_completed_at`, `stage4_completed_at`, `live_dup_checked_at`
+- `live_dup_conflicts`
+- `effective_max`: `100` | `90`
+- `calibrated_reason`: at least 15 characters, required when `effective_max` is `90`
+- `audit_flags`, `invariant_ledger`, `reverse_edges_checked`
+
+Related error codes include `NON_INDEPENDENT_SESSIONS`, `INVALID_SESSION_IDS`, `STALE_DUP_CHECK`, `ORDER_VIOLATION`, `LIVE_DUP_CONFLICT`, `MISSING_CALIBRATED_REASON`, and `INVALID_EFFECTIVE_MAX`.
+
 ## init
 
 `no-slop-pr init [flags]` — Write starter `.no-slop-pr.yml`, install `.git/hooks/pre-push`, install the bundled Agent Skill, or print an `AGENTS.md`/`CLAUDE.md` workflow block.
 - `--repo <path>` (default `.`), `--profile {oss-pr,internal-dev}` (default `oss-pr`), `--hook`, `--hook-only`, `--skill`, `--skill-dir <path>`, `--agent`, `--force`.
-- `--skill`: dynamically installs all 6 bundled Agent Skill files (`SKILL.md` + 5 files under `references/`) into `--skill-dir` (default `.agents/skills/no-slop-pr` inside `--repo`; explicit absolute paths work outside a git repo). Relative `--skill-dir` paths escaping the repo root and symlinked directories are refused with exit `2`. Works from both source checkouts and installed wheels (`uvx`/`pipx`).
+- `--skill`: dynamically installs all 9 bundled Agent Skill files (`SKILL.md` + 8 files under `references/`) into `--skill-dir` (default `.agents/skills/no-slop-pr` inside `--repo`; explicit absolute paths work outside a git repo). Relative `--skill-dir` paths escaping the repo root and symlinked directories are refused with exit `2`. Works from both source checkouts and installed wheels (`uvx`/`pipx`).
 - `--skill-dir <path>` requires `--skill` (exit `2` otherwise).
 - `--agent`: prints a concise, copy-pasteable `AGENTS.md` / `CLAUDE.md` workflow block to stdout (does not overwrite files or require a git repo).
 - Refuses to overwrite existing files or broken symlinks without `--force` (exits `1`); with `--force`, unlinks file symlinks before writing so symlink targets are never modified.
@@ -291,7 +313,10 @@ Packaged both at repo root (`skills/no-slop-pr/`, compatible with `npx skills ad
 - `skills/no-slop-pr/references/minimal-fix-and-tests.md`: Infection-origin fixes, 3-5 bullet Invariant Ledger, 6 core reverse edges, Stage 3 diff-bloat circuit breaker, 3-config legitimate-usage check, immutable tests, zero-`sleep` concurrency, and repro-first fail-to-pass discipline.
 - `skills/no-slop-pr/references/author-antipatterns.md`: 3-question rule-promotion gate and 10 active shift-left prevention rules to check before editing code.
 - `skills/no-slop-pr/references/external-issue-playbook.md`: 6-step external GitHub Issue playbook (intake policy, multi-signal collision triage, anti-claim-spam etiquette, `Fixes` vs `Relates to`, scope discipline, symptom-to-code bridging, and `run --issue` / `--issue-policy`).
-- `skills/no-slop-pr/references/review-and-pr-rubric.md`: Premise-collapse `DROP` circuit breaker, subtraction-first & anti-over-engineering ban on reviewers, Angle A + Angle B dual review, Fast-Lane vs Standard-Lane, 100-point PR rubric, and Bug & Feature Issue SOPs.
+- `skills/no-slop-pr/references/review-and-pr-rubric.md`: Premise-collapse `DROP` circuit breaker, subtraction-first & anti-over-engineering ban on reviewers, Angle A + Angle B dual review, Fast-Lane vs Standard-Lane, 5-dimension rubric, `Blocker vs Nit`, Controversy Transparency Banner, stuck diagnostic, and Bug & Feature Issue SOPs.
+- `skills/no-slop-pr/references/maintainer-first-principles.md`: The maintainer-side engineering principles behind the triage and review rules.
+- `skills/no-slop-pr/references/feature-issue-sop.md`: How to prepare and file a feature issue and get maintainer alignment before coding.
+- `skills/no-slop-pr/references/feature-implementation-playbook.md`: Size, test, doc, and PR body guidance for an approved feature (`check --tier feature`).
 
 ## Exit Codes (check / verify / init)
 
@@ -329,6 +354,9 @@ Built-in minimal validated YAML subset (top-level keys, 2-level section maps, pl
   - `require_distinct_reviewer_model`: `true`
   - `max_receipt_age_hours`: `6` (positive number)
   - `max_niche_preconditions_without_issue`: `1` (non-negative int; also enforced by `triage` and `run` when an endorsed issue is absent)
+  - `max_dup_check_age_minutes`: `15.0` (unreleased `v0.6`; upgrade hooks/CI before committing this key or the next two)
+  - `require_feature_branch`: `false` (unreleased `v0.6`; `false` warns `ON_DEFAULT_BRANCH` on `main`/`master`, `true` makes it an error)
+  - `require_distinct_session_ids`: `false` (unreleased `v0.6`)
 - `run`:
   - `issue_policy`: `require-endorsement` (`oss-pr`) | `trust-issue` (`internal-dev`); valid values: `require-endorsement`, `always-strict`, `trust-issue`
   - `max_rounds`: `2` (integer in `1..5`)
@@ -363,7 +391,7 @@ Built-in minimal validated YAML subset (top-level keys, 2-level section maps, pl
   - Findings: `CHK-IMPORT-BOUNDARY`, `CHK-IMPORT-BOUNDARY-RELAXED` (`warning`), `CHK-IMPORT-BOUNDARY-DEGRADED` (`warning`), `CHK-IMPORT-BOUNDARY-NATIVE` (`notice`). JSON key `boundaries` is omitted when no rules are configured.
 
 File classification:
-- `meta` (excluded from budgets): common lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `cargo.lock`, `go.sum`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `bun.lock`, `bun.lockb`) and `.github/workflows/*.yml|yaml`.
+- `meta` (excluded from budgets): common lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `cargo.lock`, `go.sum`, `poetry.lock`, `gemfile.lock`, `composer.lock`, `bun.lock`, `bun.lockb`), `.github/workflows/*.yml|yaml`, and `.changeset/*.md` except `README.md` (case-insensitive; also excluded from `UNALLOWED_DOC_CHANGES`).
 - Pure `R100` renames are excluded from budgets and weakened-test diffs, except renames moving a test file out of test discovery (`WEAKENED_EXISTING_TEST`).
 
 ## Security / Trust Boundaries
@@ -380,7 +408,7 @@ File classification:
 
 ## Known Blind Spots
 
-Eval suite (`PYTHONPATH=src python3 eval/run_replay.py`): 48/48 exact matches — 13/13 synthetic static rule regressions, 6/6 receipt policy cases, 9/9 clean controls (0 false positives), 8/8 explicit known misses (expected `PASS`), and 12/12 v0.5.x evidence/repro/boundary contract cases in `eval/cases.py`. These are synthetic fixtures that verify regression and receipt contracts. They are not an empirical detection rate on real-world PRs.
+Eval suite (`PYTHONPATH=src python3 eval/run_replay.py`): 53/53 exact matches — 13/13 synthetic static rule regressions, 6/6 receipt policy cases, 9/9 clean controls (0 false positives), 8/8 explicit known misses (expected `PASS`), 12/12 v0.5.x evidence/repro/boundary contract cases, and 5/5 v0.6 contract cases in `eval/cases.py`. These are synthetic fixtures that verify regression and receipt contracts. They are not an empirical detection rate on real-world PRs.
 
 8 documented static misses in `eval/cases.py`:
 1. Early `return` inserted before existing assertions in a test

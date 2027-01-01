@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import json
 import os
 import re
+import shlex
 from typing import Any, Callable, Sequence
 
 from no_slop_pr.agent_runner import (
@@ -35,6 +36,7 @@ from no_slop_pr.git_ops import (
 from no_slop_pr.intake import wrap_untrusted_block
 from no_slop_pr.models import AgentError, AttemptRecord, CheckResult, PipelineError, RunState, StageUsage, TaskBrief
 from no_slop_pr.pipeline.guards import (
+    build_controversy_banner,
     check_heterogeneity,
     check_repro_tamper,
     check_untrusted_sensitive_paths,
@@ -42,7 +44,9 @@ from no_slop_pr.pipeline.guards import (
     inspect_repro_command,
     is_issue_endorsed,
     normalize_repo_rel_path,
+    quote_verbatim,
     resolve_review_lane,
+    text_items,
     verify_angle_b_receipt,
 )
 from no_slop_pr.pipeline.handoff import StageHandoff, compose_cache_stable_prompt, save_handoff
@@ -53,6 +57,7 @@ from no_slop_pr.pipeline.state import (
     atomic_write_text,
     effective_resume_phase,
     is_budget_exceeded_stop,
+    sanitize_json_value,
     sanitize_utf8_text,
     save_state,
 )
@@ -163,6 +168,9 @@ class AngleBStageResult:
     verify_errors: list[str]
     payload: dict[str, Any]
     usage: StageUsage | None = None
+    effective_max: int = 100
+    nits: tuple[str, ...] = ()
+    scores: dict[str, int | None] | None = None
 
 
 TriageFn = Callable[[str, TaskBrief, Config, RunOptions, str], TriageStageResult]
@@ -719,6 +727,9 @@ def _load_verified_angle_b_stage(
         subtraction_suggestions=list(vres.subtraction_suggestions),
         verify_errors=[],
         payload=raw if isinstance(raw, dict) else {},
+        effective_max=vres.effective_max,
+        nits=vres.nits,
+        scores=vres.scores,
     )
 
 
@@ -738,6 +749,156 @@ def _disclosure_human_action_note(ai_policy: AiPolicyConfig | None) -> str:
         f"- [ ] Before submitting, fill in `{ai_policy.marker}` in "
         f"{_DISCLOSURE_PLACES[ai_policy.location]}, in your own words."
     )
+
+
+_MECHANICAL_PREFIXES = (
+    "CHECK_",
+    "REPRO_",
+    "TEST_CMD_",
+    "FIX_AGENT_",
+    "UNTRUSTED_",
+    "NO_PRODUCTION_DIFF",
+    "ZERO_PROD_FILES",
+    "WORKTREE_",
+)
+_NIT_PREFIX_RE = re.compile(r"ANGLE_B_SUBTRACT\b|\[nit\]|nit:", re.IGNORECASE)
+_REVIEW_INFRA_RE = re.compile(r"(?:ANGLE_[AB]|REVIEW)_(?:ERROR|VERIFY_FAILED)\b")
+_ANGLE_B_PREFIX_RE = re.compile(r"^ANGLE_B_(?:VETO|BLOCKING|DROP|FIX_FIRST): ")
+
+
+def _angle_b_effective_max(angle_b_result: AngleBStageResult) -> int:
+    """Resolve the score ceiling; the payload wins because commands/run.py omits effective_max."""
+    payload = angle_b_result.payload
+    section = payload.get("angle_b") if isinstance(payload, dict) else None
+    value = section.get("effective_max") if isinstance(section, dict) else None
+    return value if type(value) is int and value > 0 else angle_b_result.effective_max
+
+
+def _read_receipt_fields(state: RunState, path: str | None, *sections: str) -> dict[str, Any]:
+    """Best-effort flatten of a persisted receipt (later sections win); {} if missing or malformed."""
+    if not path:
+        return {}
+    try:
+        with open(os.path.join(state.repo_root, path), encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    merged = dict(raw)
+    for key in sections:
+        section = raw.get(key)
+        if isinstance(section, dict):
+            merged.update(section)
+    return merged
+
+
+def _attempt_round(att: AttemptRecord, idx: int) -> int:
+    return getattr(att, "round_num", None) or getattr(att, "round", None) or idx + 1
+
+
+def _attempt_angle_b_fields(state: RunState, attempts: Sequence[AttemptRecord], idx: int) -> dict[str, Any]:
+    path = attempts[idx].review_angle_b_receipt_path
+    if any(later.review_angle_b_receipt_path == path for later in attempts[idx + 1 :]):
+        return {}  # Overwritten by a later round: never attribute its text to this one.
+    return _read_receipt_fields(state, path, "review", "angle_b")
+
+
+def _attempt_details(state: RunState, attempts: Sequence[AttemptRecord]) -> list[dict[str, Any]]:
+    """Merge recorded blocking reasons with persisted receipts; reviewer text is never rewritten."""
+    reviewed_idx = max((i for i, a in enumerate(attempts) if a.review_verdict), default=len(attempts) - 1)
+    details: list[dict[str, Any]] = []
+    for idx, att in enumerate(attempts):
+        reasons = text_items(att.blocking_reasons)
+        mechanical = [r for r in reasons if r.startswith(_MECHANICAL_PREFIXES)]
+        nits = [r for r in reasons if _NIT_PREFIX_RE.search(r)]
+        recorded = [r for r in reasons if r not in mechanical and r not in nits]
+        blockers = list(recorded)
+        dissent: list[str] = []
+        angle_a = _read_receipt_fields(state, state.review_receipt_path, "review") if idx == reviewed_idx else {}
+        angle_b = _attempt_angle_b_fields(state, attempts, idx)
+        for fields, approved in ((angle_a, "SHIP"), (angle_b, "APPROVE")):
+            rejected = fields.get("verdict") not in (None, approved)
+            for key in ("dissent_verbatim", "vetoes", "blocking_issues"):
+                dissent += text_items(fields.get(key))
+            if rejected:
+                dissent += text_items(fields.get("summary"))
+            nits += text_items(fields.get("nits"))
+            findings = fields.get("findings")
+            for finding in findings if isinstance(findings, list) else []:
+                reason = finding.get("reason") if isinstance(finding, dict) else None
+                if not isinstance(reason, str) or not reason.strip():
+                    continue
+                line = finding.get("line")
+                loc = f"{finding.get('file') or '(unknown file)'}{f':{line}' if type(line) is int else ''}"
+                if finding.get("severity") == "nit":
+                    nits.append(f"{loc}: {reason}")
+                elif rejected:
+                    dissent.append(reason)
+                    if not any(reason in blocker for blocker in blockers):
+                        blockers.append(f"{loc}: {reason}")
+        for reason in recorded:
+            text = _ANGLE_B_PREFIX_RE.sub("", reason)
+            if not _REVIEW_INFRA_RE.match(reason) and not any(quoted in text for quoted in dissent):
+                dissent.append(text)
+        details.append(
+            {
+                "round": _attempt_round(att, idx),
+                "head_sha": getattr(att, "head_sha", None),
+                "check_errors": list(dict.fromkeys([*text_items(getattr(att, "check_errors", None)), *mechanical])),
+                "review_blockers": list(dict.fromkeys(blockers)),
+                "review_nits": list(dict.fromkeys(nits)),
+                "reviewer_dissent_verbatim": list(dict.fromkeys(dissent)),
+            }
+        )
+    return details
+
+
+def _controversy_entries(
+    state: RunState,
+    last_attempt: AttemptRecord,
+    review_result: ReviewStageResult,
+    angle_b_result: AngleBStageResult | None,
+) -> list[dict[str, Any]]:
+    """Build banner entries from every attempt, overlaying live results on the last round."""
+    attempts = list(state.attempts)
+    if last_attempt not in attempts:
+        attempts.append(last_attempt)
+    run_max = _angle_b_effective_max(angle_b_result) if angle_b_result is not None else 100
+    entries: list[dict[str, Any]] = []
+    for idx, (att, detail) in enumerate(zip(attempts, _attempt_details(state, attempts))):
+        angle_b = _attempt_angle_b_fields(state, attempts, idx)
+        entries.append(
+            {
+                "round_num": detail["round"],
+                "score_total": att.review_angle_b_score,
+                "effective_max": angle_b.get("effective_max") or run_max,
+                "summary": text_items(angle_b.get("summary")),
+                "verdict": att.review_verdict,
+                "angle_b_verdict": att.review_angle_b_verdict,
+                "vetoes": angle_b.get("vetoes"),
+                "blocking_issues": angle_b.get("blocking_issues"),
+                "dissent_verbatim": detail["reviewer_dissent_verbatim"],
+            }
+        )
+    last = entries[-1]
+    if angle_b_result is not None:
+        last.update(
+            score_total=angle_b_result.score_total,
+            effective_max=run_max,
+            summary=text_items(angle_b_result.summary),
+            angle_b_verdict=angle_b_result.verdict,
+            vetoes=angle_b_result.vetoes,
+            blocking_issues=angle_b_result.blocking_issues,
+        )
+    angle_a = _read_receipt_fields(state, review_result.receipt_path or state.review_receipt_path, "review")
+    last.update(
+        verdict=review_result.verdict,
+        caller_reachability=review_result.caller_reachability,
+        failure_mode_hits=getattr(review_result, "failure_mode_hits", None) or angle_a.get("failure_mode_hits"),
+        summary=[*text_items(getattr(review_result, "summary", None) or angle_a.get("summary")), *last["summary"]],
+    )
+    return entries
 
 
 def render_pr_draft(
@@ -765,7 +926,7 @@ def render_pr_draft(
     if angle_b_result is not None:
         review_lane_line = (
             f"- **Review lane:** `dual ({effective_tier})` — **Angle B (strict maintainer):** "
-            f"`{angle_b_result.verdict}` (score `{angle_b_result.score_total}/100`, "
+            f"`{angle_b_result.verdict}` (score `{angle_b_result.score_total}/{_angle_b_effective_max(angle_b_result)}`, "
             f"reviewer=`{angle_b_result.reviewer_model}`)\n"
         )
         angle_b_receipt_line = f"> - **Angle B receipt:** `{angle_b_result.receipt_path}`\n"
@@ -821,6 +982,9 @@ def render_pr_draft(
             f"### Local Token & Cost Usage (not for GitHub PR body)\n\n"
             f"{render_usage_table_markdown(state.usage_ledger)}\n"
         )
+    banner = build_controversy_banner(_controversy_entries(state, last_attempt, review_result, angle_b_result))
+    if banner:
+        rendered = f"{banner}\n\n{rendered}"
     return sanitize_utf8_text(rendered)
 
 
@@ -946,6 +1110,212 @@ def _maybe_cleanup_worktree(state: RunState, state_dir: str, options: RunOptions
         save_state(state_dir, state)
 
 
+STUCK_DIAGNOSTIC_JSON = "stuck-diagnostic.json"
+STUCK_DIAGNOSTIC_MD = "stuck-diagnostic.md"
+
+_DIVERGENCE_RE = re.compile(
+    r"disputed_contract|design divergence|opposite direction|approach disagreement"
+    r"|conflicting contract|architecture mismatch",
+    re.IGNORECASE,
+)
+_HARD_BLOCKERS = (
+    "REPRO_STILL_FAILING",
+    "TEST_CMD_FAILED",
+    "FIX_AGENT_FAILED",
+    "FIX_AGENT_TIMED_OUT",
+    "REPRO_GREEN_TIMED_OUT",
+    "TEST_CMD_TIMED_OUT",
+    "ANGLE_B_VETO",
+    "ANGLE_B_BLOCKING",
+    "UNTRUSTED_SENSITIVE_PATH_MODIFIED",
+    "REPRO_TEST_MODIFIED_DURING_FIX",
+    "NO_PRODUCTION_DIFF",
+    "ZERO_PROD_FILES",
+    "WORKTREE_BRANCH_CHANGED",
+)
+_SOFT_MARKER_RE = re.compile(r"ANGLE_B_SUBTRACT|\[nit\]|\bnit:|style[- ]only|false[ _]positive", re.IGNORECASE)
+_SOFT_CHECK_CODES = frozenset(
+    {
+        "UNALLOWED_DOC_CHANGES",
+        "PROD_NET_LINES",
+        "PROD_ADDED_LINES",
+        "TEST_NET_LINES",
+        "TEST_ADDED_LINES",
+        "NO_LINKED_ISSUE",
+        "ON_DEFAULT_BRANCH",
+        "MISSING_DISCLOSURE",
+        "AI_TRAILER_NOTICE",
+    }
+)
+# Upper-snake rule codes only; the lookarounds skip file names such as CODE_OF_CONDUCT.md.
+_RULE_CODE_RE = re.compile(r"(?<![\w/.])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w/]|\.\w)")
+_LOCATION_RE = re.compile(
+    r"(?<![\w/.@+-])(?P<file>/?(?:[\w.@+-]+/)*[\w.@+-]*\w\.[A-Za-z]\w{0,7})(?![\w/])(?::(?P<line>\d{1,7}))?"
+)
+_SOURCE_EXTS = frozenset(
+    "py pyi js jsx ts tsx go rs java kt c h cc cpp hpp cs rb php swift scala sh sql "
+    "md rst txt toml yaml yml json cfg ini html css".split()
+)
+
+
+def _is_soft_blocker(reason: str) -> bool:
+    if _SOFT_MARKER_RE.search(reason):
+        return True
+    if "CHECK_FAILED" not in reason:
+        return False
+    codes = set(_RULE_CODE_RE.findall(reason)) - {"CHECK_FAILED"}
+    return bool(codes) and codes <= _SOFT_CHECK_CODES
+
+
+def classify_stuck_route(
+    state: RunState, *, attempt_details: Sequence[dict[str, Any]] | None = None
+) -> tuple[str, str]:
+    """Deterministically pick (route, reason) for an escalated run (zero LLM calls)."""
+    reasons = [r for att in state.attempts for r in text_items(att.blocking_reasons)]
+    dissent = [d for detail in attempt_details or () for d in text_items(detail.get("reviewer_dissent_verbatim"))]
+    for text in (*reasons, *dissent):
+        if match := _DIVERGENCE_RE.search(text):
+            return "direction_divergence", f"recorded dissent cites '{match.group(0).lower()}'"
+    for idx, att in enumerate(state.attempts):
+        a, b = att.review_verdict, att.review_angle_b_verdict
+        if (a == "SHIP" and b in ("FIX_FIRST", "DROP")) or (a in ("FIX_FIRST", "FIX", "DROP") and b == "APPROVE"):
+            return "direction_divergence", f"round {_attempt_round(att, idx)}: Angle A said {a}, Angle B said {b}"
+    if {"SHIP", "DROP"} <= {att.review_verdict for att in state.attempts}:
+        return "direction_divergence", "Angle A verdict flipped between SHIP and DROP across rounds"
+
+    hard = [code for code in _HARD_BLOCKERS if any(code in r for r in reasons)]
+    if reasons and not hard and all(_is_soft_blocker(r) for r in reasons):
+        return "rule_false_positive", f"all {len(reasons)} blocking reason(s) are nit, style or size/policy rule hits"
+    if hard:
+        why = f"hard blockers recorded: {', '.join(hard)}"
+    elif reasons:
+        why = "substantive blockers remain and no direction dispute was recorded"
+    else:
+        why = "no blocking reasons were recorded"
+    return "complexity_stuck", f"{len(state.attempts)} round(s) attempted; {why}"
+
+
+def _suspect_locations(details: Sequence[dict[str, Any]], worktree_path: str | None) -> list[dict[str, Any]]:
+    seen: dict[tuple[str, int | None, str], None] = {}
+    for detail in details:
+        for source, key in (("check", "check_errors"), ("review", "review_blockers")):
+            for text in detail[key]:
+                for match in _LOCATION_RE.finditer(_relativize_worktree_paths(text, worktree_path)):
+                    file, line = match["file"], match["line"]
+                    if "/" in file or file.rsplit(".", 1)[1].lower() in _SOURCE_EXTS:
+                        seen[(file, int(line) if line else None, source)] = None
+    return [{"file": file, "line": line, "source": source} for file, line, source in seen]
+
+
+def _next_action_options(route: str, state: RunState, state_dir: str) -> list[dict[str, str]]:
+    resume = f"no-slop-pr run --resume {shlex.quote(state_dir)}"
+    issue = state.brief.issue_url or "the linked Issue"
+    worktree = f"cd {shlex.quote(state.worktree_path)}" if state.worktree_path else ""
+    if route == "direction_divergence":
+        options = [
+            ("A", "Keep the current approach: confirm the implemented contract in the Issue, then resume", resume),
+            (
+                "B",
+                "Take the opposite approach: restate the expected behavior in the Issue to match the dissent",
+                f"Update {issue}, then start a fresh no-slop-pr run instead of using --resume",
+            ),
+        ]
+    elif route == "rule_false_positive":
+        options = [
+            (
+                "A",
+                "Inspect the rule and, if it is wrong, update the base-branch config in its own PR; "
+                "never weaken it from the feature branch",
+                "git switch <base-branch>",
+            ),
+            (
+                "B",
+                "Re-run check after confirming every blocker is a false positive",
+                f"{worktree} && no-slop-pr check" if worktree else "no-slop-pr check",
+            ),
+        ]
+    else:
+        branch = f"git switch {shlex.quote(state.branch_name)}" if state.branch_name else "(worktree not preserved)"
+        options = [
+            ("A", "Retry once with a stronger coder model or higher effort", resume),
+            (
+                "B",
+                "Split the work into a smaller slice",
+                "Open a narrower Issue for one suspect location, then start a new no-slop-pr run for it",
+            ),
+            ("C", "Take over manually in the preserved worktree", worktree or branch),
+        ]
+    return [{"id": id_, "label": label, "command_hint": hint} for id_, label, hint in options]
+
+
+def build_stuck_diagnostic(state: RunState, state_dir: str) -> dict[str, Any]:
+    """Assemble the schema_version 1 stuck diagnostic from state and on-disk receipts (zero LLM calls)."""
+    details = _attempt_details(state, state.attempts)
+    route, route_reason = classify_stuck_route(state, attempt_details=details)
+    return {
+        "schema_version": 1,
+        "run_id": state.run_id,
+        "route": route,
+        "route_reason": route_reason,
+        "repro_locked": {
+            "command": state.repro_command,
+            "red_exit_code": state.repro_red_exit_code,
+            "files_sha256": dict(sorted(state.repro_files.items())),
+        },
+        "attempts": details,
+        "suspect_locations": _suspect_locations(details, state.worktree_path),
+        "next_action_options": _next_action_options(route, state, state_dir),
+        "slice_context": None,
+    }
+
+
+def render_stuck_diagnostic_markdown(diag: dict[str, Any]) -> str:
+    """Render a build_stuck_diagnostic() payload as Markdown."""
+    repro = diag["repro_locked"]
+    lines = [
+        "# Stuck Diagnostic",
+        "",
+        f"- **Run:** `{diag['run_id']}`",
+        f"- **Route:** `{diag['route']}`",
+        f"- **Why:** {diag['route_reason']}",
+        f"- **Locked repro:** `{repro['command'] or '(none)'}` (red exit code `{repro['red_exit_code']}`)",
+        *(f"  - `{path}` sha256 `{digest}`" for path, digest in repro["files_sha256"].items()),
+        "",
+        "## Attempts",
+    ]
+    for att in diag["attempts"]:
+        lines += ["", f"### Round {att['round']} (head `{att['head_sha'] or 'n/a'}`)", ""]
+        for title, key in (
+            ("Check errors", "check_errors"),
+            ("Review blockers", "review_blockers"),
+            ("Nits (non-blocking)", "review_nits"),
+        ):
+            lines.append(f"- **{title}:** {len(att[key]) or 'none'}")
+            lines += ["  - " + item.replace("\n", "\n    ") for item in att[key]]
+        if att["reviewer_dissent_verbatim"]:
+            lines += ["", "**Reviewer dissent (verbatim):**"]
+            for text in att["reviewer_dissent_verbatim"]:
+                lines += ["", *quote_verbatim(text)]
+    lines += ["", "## Suspect locations", ""]
+    lines += [
+        f"- `{loc['file']}{'' if loc['line'] is None else ':' + str(loc['line'])}` ({loc['source']})"
+        for loc in diag["suspect_locations"]
+    ] or ["- none parsed"]
+    lines += ["", "## Next actions", ""]
+    for option in diag["next_action_options"]:
+        lines += [f"- **{option['id']}.** {option['label']}", f"  - `{option['command_hint']}`"]
+    return "\n".join(lines) + "\n"
+
+
+def _write_stuck_diagnostic(state: RunState, state_dir: str) -> tuple[str, str]:
+    diag = sanitize_json_value(build_stuck_diagnostic(state, state_dir))
+    json_path = os.path.join(state_dir, STUCK_DIAGNOSTIC_JSON)
+    md_path = os.path.join(state_dir, STUCK_DIAGNOSTIC_MD)
+    atomic_write_text(json_path, sanitize_utf8_text(json.dumps(diag, indent=2, ensure_ascii=False) + "\n"))
+    atomic_write_text(md_path, sanitize_utf8_text(render_stuck_diagnostic_markdown(diag)))
+    return json_path, md_path
+
+
 def _escalate_run(state: RunState, state_dir: str, options: RunOptions, reason: str = "MAX_ROUNDS_EXCEEDED") -> PipelineRunResult:
     state.phase = "escalated"
     state.stop_reason = reason
@@ -953,6 +1323,7 @@ def _escalate_run(state: RunState, state_dir: str, options: RunOptions, reason: 
         remove_worktree(state.repo_root, state.worktree_path, force=True)
         state.worktree_path = None
     _write_escalation_summary(state, state_dir, keep_worktree=options.keep_worktree)
+    _write_stuck_diagnostic(state, state_dir)
     save_state(state_dir, state)
     return PipelineRunResult(state=state, state_dir=state_dir, exit_code=1)
 
@@ -2166,8 +2537,6 @@ def run_pipeline(
                                 blocking.append(f"ANGLE_B_VETO: {veto}")
                             for issue in angle_b_res.blocking_issues:
                                 blocking.append(f"ANGLE_B_BLOCKING: {issue}")
-                            for sug in angle_b_res.subtraction_suggestions:
-                                blocking.append(f"ANGLE_B_SUBTRACT: {sug}")
                             for verr in angle_b_res.verify_errors:
                                 blocking.append(f"ANGLE_B_VERIFY_FAILED: {verr}")
                             if not blocking:

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
 from no_slop_pr.models import TRUST_NOTE, CheckResult, Finding, RunState, VerifyResult
+from no_slop_pr.pipeline.guards import build_controversy_banner, text_items
 from no_slop_pr.pipeline.usage import render_usage_table_markdown
 
 
@@ -97,6 +98,25 @@ def _format_semantic_review(semantic_review: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _review_banner_entry(review: dict[str, Any]) -> dict[str, Any]:
+    """Map one review payload onto a build_controversy_banner() entry."""
+    keys = (
+        "caller_reachability",
+        "score_total",
+        "effective_max",
+        "summary",
+        "verdict",
+        "failure_mode_hits",
+        "vetoes",
+        "dissent_verbatim",
+    )
+    reasons = [f.get("reason") for f in review["findings"] if f.get("severity") != "nit"]
+    return {
+        **{key: review.get(key) for key in keys},
+        "blocking_issues": [*text_items(review.get("blocking_issues")), *text_items(reasons)],
+    }
+
+
 def format_review_human(
     review: dict[str, Any],
     adapter: str,
@@ -104,6 +124,8 @@ def format_review_human(
     notes: list[str],
     res: VerifyResult,
     semantic_review: dict[str, Any] | None = None,
+    *,
+    attempts: Sequence[dict[str, Any]] | None = None,
 ) -> str:
     lines = [
         f"no-slop-pr review: {review['verdict']} (adapter={adapter}, reviewer_model={review['reviewer_model']})",
@@ -112,11 +134,14 @@ def format_review_human(
         f"niche_preconditions: {'; '.join(review['niche_preconditions']) or 'none'}",
         f"failure_mode_hits: {', '.join(review['failure_mode_hits']) or 'none'}",
         "findings:" if review["findings"] else "findings: none",
-        *(f"  - {f['file']}: {f['reason']} -> {f['fix']}" for f in review["findings"]),
+        *(
+            f"  - {'[nit] ' if f.get('severity') == 'nit' else ''}{f['file']}: {f['reason']} -> {f['fix']}"
+            for f in review["findings"]
+        ),
         f"receipt: {receipt_path}",
     ]
     semantic_lines = _format_semantic_review(semantic_review) if semantic_review is not None else []
-    return "\n".join(
+    body = "\n".join(
         [
             *lines,
             format_result_human("verify", res),
@@ -125,6 +150,8 @@ def format_review_human(
             *semantic_lines,
         ]
     )
+    banner = build_controversy_banner(attempts if attempts is not None else [_review_banner_entry(review)])
+    return f"{banner}\n\n{body}" if banner else body
 
 
 def format_triage_human(

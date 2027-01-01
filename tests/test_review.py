@@ -438,5 +438,88 @@ class TestReview(unittest.TestCase):
                                        "--out", os.path.join(self.repo.external_dir, "pf2.json"))
         self.assertEqual((code, "to use {prompt_file}" in err), (2, True))
 
+    def test_angle_a_nit_vs_blocker_layering_and_fail_closed_severity(self) -> None:
+        # nit-only FIX_FIRST with clean failure_mode_hits & verified reachability -> advisory SHIP (exit 0)
+        nit_finding = {"file": "src/svc.py", "reason": "minor variable name", "fix": "rename v to raw", "severity": "nit"}
+        self.stub("gemini", _verdict(verdict="FIX_FIRST", findings=[nit_finding]))
+        code, out, err = self.review("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("no-slop-pr review: SHIP", out)
+        self.assertIn("[nit] src/svc.py: minor variable name -> rename v to raw", out)
+        self.assertIn("nit finding(s) are advisory", out)
+
+        # Missing severity defaults to blocker -> keeps FIX_FIRST (exit 1)
+        legacy_finding = {"file": "src/svc.py", "reason": "extra helper", "fix": "inline it"}
+        self.stub("gemini", _verdict(verdict="FIX_FIRST", findings=[legacy_finding]))
+        code_leg, data_leg = self.review_json("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5")
+        self.assertEqual(code_leg, 1)
+        self.assertEqual(data_leg["review"]["verdict"], "FIX_FIRST")
+        self.assertNotIn("severity", data_leg["review"]["findings"][0])
+
+        # Mixed nit + blocker keeps FIX_FIRST (exit 1)
+        blocker = {"file": "src/svc.py", "reason": "crashes on empty", "fix": "guard", "severity": "blocker"}
+        self.stub("gemini", _verdict(verdict="FIX_FIRST", findings=[nit_finding, blocker]))
+        code_mix, data_mix = self.review_json("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5")
+        self.assertEqual(code_mix, 1)
+        self.assertEqual(data_mix["review"]["verdict"], "FIX_FIRST")
+
+        # Never downgrade FIX_FIRST when failure_mode_hits non-empty, unreachable, or empty findings; never downgrade DROP
+        for label, overrides in (
+            ("hits", {"verdict": "FIX_FIRST", "findings": [nit_finding], "failure_mode_hits": ["low_impact_churn"]}),
+            ("unreachable", {"verdict": "FIX_FIRST", "findings": [nit_finding], "caller_reachability": "unreachable"}),
+            ("empty_findings", {"verdict": "FIX_FIRST", "findings": []}),
+            ("drop_verdict", {"verdict": "DROP", "findings": [nit_finding]}),
+        ):
+            with self.subTest(label=label):
+                self.stub("gemini", _verdict(**overrides))
+                code_keep, data_keep = self.review_json("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5")
+                self.assertEqual(code_keep, 1)
+                self.assertEqual(data_keep["review"]["verdict"], overrides["verdict"])
+
+        # Misplaced REV-* entry dropped fails closed (keeps FIX_FIRST)
+        misplaced = {"file": "REV-MECHANISM", "reason": "duplicate", "fix": "remove"}
+        self.stub("gemini", _verdict(verdict="FIX_FIRST", findings=[nit_finding, misplaced]))
+        code_mp, data_mp = self.review_json("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5")
+        self.assertEqual(code_mp, 1)
+        self.assertEqual(data_mp["review"]["verdict"], "FIX_FIRST")
+
+        # Invalid severity fails closed with exit 2
+        for bad_sev in ("warn", 123, None, True, ""):
+            with self.subTest(bad_sev=bad_sev):
+                self.stub("gemini", _verdict(findings=[{**nit_finding, "severity": bad_sev}]))
+                code_bad, _, err_bad = self.review("--agent", "gemini", "--skip-check", "--author-model", "claude-opus-5")
+                self.assertEqual(code_bad, 2)
+                self.assertIn("severity", err_bad)
+
+    def test_parse_angle_b_output_ignores_spoofed_score_total_and_accepts_nits(self) -> None:
+        from no_slop_pr.commands.review import parse_angle_b_output
+
+        raw = json.dumps({
+            "verdict": "APPROVE",
+            "scores": {"signal": 18, "scope_correctness": 16, "verification": 18, "risk_honesty": 10, "readability": 10},
+            "score_total": 99,
+            "vetoes": [],
+            "blocking_issues": [],
+            "subtraction_suggestions": [],
+            "nits": ["Consider shortening comment"],
+            "summary": "Looks reasonable.",
+        })
+        parsed = parse_angle_b_output(raw)
+        self.assertEqual(parsed["score_total"], 72)
+        self.assertEqual(parsed["effective_max"], 100)
+        self.assertEqual(parsed["nits"], ["Consider shortening comment"])
+
+        # Missing scores fails closed (no legacy score_total fallback)
+        legacy = json.dumps({
+            "verdict": "APPROVE",
+            "score_total": 95,
+            "vetoes": [],
+            "blocking_issues": [],
+            "subtraction_suggestions": [],
+            "summary": "Legacy.",
+        })
+        with self.assertRaises(Exception):
+            parse_angle_b_output(legacy)
+
 if __name__ == "__main__":
     unittest.main()

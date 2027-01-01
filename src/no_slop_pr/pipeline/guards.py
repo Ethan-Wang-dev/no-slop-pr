@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import fnmatch
 import json
+import math
 import os
 import re
 import shlex
@@ -23,6 +24,17 @@ UNTRUSTED_SENSITIVE_FILES: frozenset[str] = frozenset(p.lower() for p in DEFAULT
 VALID_ANGLE_B_VERDICTS = ("APPROVE", "FIX_FIRST", "DROP")
 ANGLE_B_MIN_SCORE_L2 = 90
 ANGLE_B_MIN_SCORE_L1 = 85
+ANGLE_B_SCORE_MAXES: dict[str, int] = {
+    "signal": 20,
+    "scope_correctness": 20,
+    "verification": 25,
+    "risk_honesty": 15,
+    "readability": 20,
+}
+ANGLE_B_CALIBRATED_MIN_SCORE_L1 = 82  # of 90
+ANGLE_B_CALIBRATED_MIN_SCORE_L2 = 86  # of 90
+ANGLE_B_MIN_CALIBRATED_REASON_CHARS = 15
+ANGLE_B_VALID_EFFECTIVE_MAXES = (100, 90, 80, 70)
 HIGH_RISK_PATH_KEYWORDS: tuple[str, ...] = (
     "auth",
     "security",
@@ -713,6 +725,117 @@ class AngleBVerificationResult:
     subtraction_suggestions: tuple[str, ...]
     summary: str
     errors: tuple[str, ...]
+    effective_max: int = 100
+    nits: tuple[str, ...] = ()
+    scores: dict[str, int | None] | None = None
+    calibrated_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class AngleBScoreEvaluation:
+    scores: dict[str, int | None] | None
+    score_total: int | None
+    effective_max: int
+    min_score: int
+    calibrated_reason: str | None
+    errors: tuple[str, ...]
+
+
+def compute_angle_b_min_score(effective_tier: str, effective_max: int) -> int:
+    """Return the pass bar on the `effective_max` scale (any tier other than L1 uses the stricter L2 bar)."""
+    if effective_max not in ANGLE_B_VALID_EFFECTIVE_MAXES:
+        raise ValueError(f"effective_max must be one of {ANGLE_B_VALID_EFFECTIVE_MAXES}, got {effective_max!r}")
+    is_l1 = effective_tier == "L1"
+    full_bar = ANGLE_B_MIN_SCORE_L1 if is_l1 else ANGLE_B_MIN_SCORE_L2
+    calibrated_bar = ANGLE_B_CALIBRATED_MIN_SCORE_L1 if is_l1 else ANGLE_B_CALIBRATED_MIN_SCORE_L2
+    if effective_max == 100:
+        return full_bar
+    if effective_max == 90:
+        return calibrated_bar
+    if effective_max == 80:
+        return math.ceil(80 * full_bar / 100)
+    return math.ceil(70 * calibrated_bar / 90)
+
+
+def evaluate_angle_b_scores(
+    scores_raw: Any,
+    *,
+    effective_max_raw: Any = None,
+    calibrated_reason_raw: Any = None,
+    effective_tier: str = "L2",
+) -> AngleBScoreEvaluation:
+    """Validate Angle B sub-scores and compute the total, scale, and pass bar deterministically."""
+    errors: list[str] = []
+    calibrated_reason: str | None = None
+    if isinstance(calibrated_reason_raw, str):
+        calibrated_reason = calibrated_reason_raw.strip() or None
+    elif calibrated_reason_raw is not None:
+        errors.append(
+            f"[ANGLE_B_INVALID_FIELD] calibrated_reason must be a string when present, got {calibrated_reason_raw!r}"
+        )
+
+    clean_scores: dict[str, int | None] = {}
+    if not isinstance(scores_raw, dict) or set(scores_raw) != set(ANGLE_B_SCORE_MAXES):
+        got = sorted(map(str, scores_raw)) if isinstance(scores_raw, dict) else scores_raw
+        errors.append(
+            f"[ANGLE_B_INVALID_SCORE] scores must be an object with exactly the keys {tuple(ANGLE_B_SCORE_MAXES)}, got {got!r}"
+        )
+    else:
+        for key, upper in ANGLE_B_SCORE_MAXES.items():
+            value = scores_raw[key]
+            nullable = key == "readability"
+            if (nullable and value is None) or (
+                isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= upper
+            ):
+                clean_scores[key] = value
+            else:
+                errors.append(
+                    f"[ANGLE_B_INVALID_SCORE] scores.{key} must be an integer 0..{upper}{' or null' if nullable else ''}, got {value!r}"
+                )
+    if len(clean_scores) != len(ANGLE_B_SCORE_MAXES):
+        return AngleBScoreEvaluation(
+            scores=None,
+            score_total=None,
+            effective_max=100,
+            min_score=compute_angle_b_min_score(effective_tier, 100),
+            calibrated_reason=calibrated_reason,
+            errors=tuple(errors),
+        )
+
+    base_max = 80 if clean_scores["readability"] is None else 100
+    effective_max = base_max
+    if effective_max_raw is not None:
+        if (
+            isinstance(effective_max_raw, bool)
+            or not isinstance(effective_max_raw, int)
+            or effective_max_raw not in (base_max, base_max - 10)
+        ):
+            errors.append(
+                f"[ANGLE_B_INVALID_EFFECTIVE_MAX] effective_max must be {base_max} or {base_max - 10}, got {effective_max_raw!r}"
+            )
+        else:
+            effective_max = effective_max_raw
+
+    if effective_max == base_max - 10:
+        if calibrated_reason is None or len(calibrated_reason) < ANGLE_B_MIN_CALIBRATED_REASON_CHARS:
+            errors.append(
+                f"[ANGLE_B_MISSING_CALIBRATED_REASON] effective_max {effective_max} requires calibrated_reason of at least {ANGLE_B_MIN_CALIBRATED_REASON_CHARS} characters"
+            )
+        # Calibration means no live run, so its 10 verification points cannot be claimed.
+        verification_cap = ANGLE_B_SCORE_MAXES["verification"] - 10
+        if (clean_scores["verification"] or 0) > verification_cap:
+            errors.append(
+                f"[ANGLE_B_CALIBRATION_INFLATION] effective_max {effective_max} requires verification <= {verification_cap}, got {clean_scores['verification']}"
+            )
+
+    return AngleBScoreEvaluation(
+        scores=clean_scores,
+        score_total=sum(v for v in clean_scores.values() if v is not None),
+        effective_max=effective_max,
+        min_score=compute_angle_b_min_score(effective_tier, effective_max),
+        calibrated_reason=calibrated_reason,
+        errors=tuple(errors),
+    )
 
 
 def _clean_str_list_field(raw: dict[str, Any], key: str, errors: list[str]) -> tuple[str, ...]:
@@ -738,7 +861,7 @@ def verify_angle_b_receipt(
     """Deterministically verify an Angle B strict-maintainer receipt with hard contradiction guards."""
     if effective_tier not in VALID_TIERS:
         effective_tier = "L2"
-    min_score = ANGLE_B_MIN_SCORE_L2 if effective_tier == "L2" else ANGLE_B_MIN_SCORE_L1
+    min_score = ANGLE_B_MIN_SCORE_L1 if effective_tier == "L1" else ANGLE_B_MIN_SCORE_L2
     errors: list[str] = []
 
     if not receipt_path or not os.path.isfile(receipt_path):
@@ -789,10 +912,9 @@ def verify_angle_b_receipt(
             errors=("[ANGLE_B_RECEIPT_SCHEMA_ERROR] Angle B receipt JSON root must be an object",),
         )
 
-    # Elevate min_score to L2 if the receipt itself recorded L2 so threshold cannot be downgraded
-    rec_tier = raw.get("effective_tier")
-    if isinstance(rec_tier, str) and rec_tier == "L2":
-        min_score = ANGLE_B_MIN_SCORE_L2
+    # Elevate the bar to L2 if the receipt itself recorded L2 or feature so threshold cannot be downgraded
+    if raw.get("effective_tier") in ("L2", "feature"):
+        effective_tier = "L2"
 
     head_ok = False
     rec_head = raw.get("head_sha")
@@ -821,16 +943,22 @@ def verify_angle_b_receipt(
             f"[ANGLE_B_INVALID_VERDICT] verdict must be one of {VALID_ANGLE_B_VERDICTS}, got {verdict_raw!r}"
         )
 
-    score_raw = raw.get("score_total")
-    score_total: int | None = None
-    if isinstance(score_raw, bool) or not isinstance(score_raw, int) or score_raw < 0 or score_raw > 100:
-        errors.append(f"[ANGLE_B_INVALID_SCORE] score_total must be an integer 0..100, got {score_raw!r}")
-    else:
-        score_total = score_raw
+    # Never trust a recorded score_total: always recompute it from the sub-scores.
+    evaluation = evaluate_angle_b_scores(
+        raw.get("scores"),
+        effective_max_raw=raw.get("effective_max"),
+        calibrated_reason_raw=raw.get("calibrated_reason"),
+        effective_tier=effective_tier,
+    )
+    errors.extend(evaluation.errors)
+    score_total = evaluation.score_total
+    min_score = evaluation.min_score
 
     vetoes = _clean_str_list_field(raw, "vetoes", errors)
     blocking_issues = _clean_str_list_field(raw, "blocking_issues", errors)
     subtraction_suggestions = _clean_str_list_field(raw, "subtraction_suggestions", errors)
+    # Nit content is advisory and never blocks; only a malformed field is an error.
+    nits = _clean_str_list_field(raw, "nits", errors) if "nits" in raw else ()
 
     summary_raw = raw.get("summary")
     summary = summary_raw.strip() if isinstance(summary_raw, str) else ""
@@ -894,7 +1022,7 @@ def verify_angle_b_receipt(
         errors.append(f"[ANGLE_B_BLOCKING_ISSUES] Angle B reported blocking issue(s): {'; '.join(blocking_issues)}")
     if score_total is not None and score_total < min_score:
         errors.append(
-            f"[ANGLE_B_SCORE_BELOW_THRESHOLD] Angle B score {score_total}/100 is below required minimum {min_score}/100 for {effective_tier}"
+            f"[ANGLE_B_SCORE_BELOW_THRESHOLD] Angle B score {score_total}/{evaluation.effective_max} is below required minimum {min_score}/{evaluation.effective_max} for {effective_tier}"
         )
 
     passed = verdict == "APPROVE" and not dropped and not errors
@@ -910,4 +1038,98 @@ def verify_angle_b_receipt(
         subtraction_suggestions=subtraction_suggestions,
         summary=summary,
         errors=tuple(errors),
+        effective_max=evaluation.effective_max,
+        nits=nits,
+        scores=evaluation.scores,
+        calibrated_reason=evaluation.calibrated_reason,
     )
+
+
+_SYMPTOM_DISPUTE_RE = re.compile(
+    r"\bnarrow(?:ed|ing)\b|\brefram(?:ed|ing)\b|\bsymptom\s+(?:changed|narrowed|shifted)\b"
+    r"|\boriginal\s+symptom\b|\bdifferent\s+bug\b|\bpost[- ]hoc\b|\bdisputed_contract\b",
+    re.IGNORECASE,
+)
+_BENIGN_REGRESSION_RE = re.compile(
+    r"\b(?:no|zero|without|avoid(?:s|ed|ing)?|prevent(?:s|ed|ing)?)\s+regressions?\b"
+    r"|\bregression\s+tests?(?:\s+cases?)?\b",
+    re.IGNORECASE,
+)
+_REGRESSION_RE = re.compile(
+    r"\bregressions?\b|\bbreaks?\s+existing\b|\blegitimate[- ]usage\s+breakage\b",
+    re.IGNORECASE,
+)
+
+
+def text_items(value: Any) -> list[str]:
+    """Normalize a str / list-of-str / None field to its non-blank strings, text unmodified."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [item for item in value if isinstance(item, str) and item.strip()]
+    return []
+
+
+def quote_verbatim(text: str, prefix: str = "> ") -> list[str]:
+    """Blockquote text line by line without altering its wording."""
+    return [f"{prefix}{line}" for line in re.split(r"\r\n|\r|\n", text)]
+
+
+def build_controversy_banner(attempts: Sequence[dict[str, Any]] | None) -> str:
+    """Return a Markdown red-flag banner quoting reviewer dissent verbatim, or '' for clean runs."""
+    triggers: list[str] = []
+    quotes: list[str] = []
+    for entry in attempts or ():
+        summary = text_items(entry.get("summary"))
+        dissent = [t for key in ("dissent_verbatim", "vetoes", "blocking_issues") for t in text_items(entry.get(key))]
+        corpus = "\n".join([*summary, *dissent])
+        reg_corpus = _BENIGN_REGRESSION_RE.sub(" ", corpus)
+        found: list[str] = []
+
+        reach = entry.get("caller_reachability")
+        if reach and reach != "verified":
+            found.append(f"caller reachability is `{' '.join(str(reach).split())}`, not `verified`")
+        if _SYMPTOM_DISPUTE_RE.search(corpus):
+            found.append("symptom was narrowed, reframed or disputed")
+        if "regression" in text_items(entry.get("failure_mode_hits")) or _REGRESSION_RE.search(reg_corpus):
+            found.append("potential regression flagged")
+        score = entry.get("score_total")
+        eff_max = entry.get("effective_max")
+        if type(eff_max) is not int or eff_max <= 0:
+            eff_max = 100
+        if type(score) is int and score * 100 < 85 * eff_max:
+            found.append(f"score `{score}/{eff_max}` is below 85% of the effective maximum")
+        if not found:
+            continue
+
+        round_num = entry.get("round_num")
+        label = f"Round {round_num}" if round_num is not None else "Review"
+        verdicts = [
+            f"{name} `{verdict}`"
+            for name, verdict in (("Angle A", entry.get("verdict")), ("Angle B", entry.get("angle_b_verdict")))
+            if verdict
+        ]
+        if verdicts:
+            label = f"{label} ({', '.join(verdicts)})"
+        triggers.extend(f"> - {label}: {reason}" for reason in found)
+
+        summary_text = "\n".join(summary)
+        summary_reg_text = _BENIGN_REGRESSION_RE.sub(" ", summary_text)
+        if not dissent or _SYMPTOM_DISPUTE_RE.search(summary_text) or _REGRESSION_RE.search(summary_reg_text):
+            dissent = [*dissent, *summary]
+        if dissent:
+            quotes += [">", f"> {label}:"]
+            for text in dict.fromkeys(dissent):
+                quotes += [">", *quote_verbatim(text, "> > ")]
+    if not triggers:
+        return ""
+    lines = [
+        "> [!WARNING]",
+        "> **Controversy Transparency Banner — Audit Dissent Recorded**",
+        ">",
+        "> **Triggers:**",
+        *triggers,
+    ]
+    if quotes:
+        lines += [">", "> **Reviewer dissent (verbatim):**", *quotes]
+    return "\n".join(lines)

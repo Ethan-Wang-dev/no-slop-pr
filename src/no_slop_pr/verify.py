@@ -122,7 +122,18 @@ def _is_count(val: Any) -> bool:
     return _is_int(val) and val >= 0
 
 
+def reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """`json.loads` hook that fails closed when a JSON object repeats a key."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate object key: {key!r}")
+        out[key] = value
+    return out
+
+
 def _check_session_ids(findings: list[Finding], raw: dict[str, Any], config: Config, path: str) -> None:
+    """Validate external orchestrator-supplied multi-role `session_ids`; `build_receipt` never fabricates them."""
     if "session_ids" not in raw:
         if config.verify.require_distinct_session_ids:
             err(findings, "MISSING_SESSION_IDS", "session_ids is required when require_distinct_session_ids is enabled", path)
@@ -132,6 +143,13 @@ def _check_session_ids(findings: list[Finding], raw: dict[str, Any], config: Con
         err(findings, "INVALID_SESSION_IDS", "session_ids must be a non-empty object of non-empty role -> session id strings", path)
     elif len({sid.strip() for sid in ids.values()}) != len(ids):
         err(findings, "NON_INDEPENDENT_SESSIONS", "session_ids must be distinct across roles", path)
+    elif config.verify.require_distinct_session_ids and len({role.strip() for role in ids}) < 2:
+        err(
+            findings,
+            "INSUFFICIENT_SESSION_IDS",
+            "session_ids must name at least 2 distinct roles when require_distinct_session_ids is enabled",
+            path,
+        )
 
 
 def _check_stage_timestamps(
@@ -241,8 +259,8 @@ def verify_receipt(
         return res
     try:
         with open(receipt_path, "r", encoding="utf-8") as fh:
-            raw = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
+            raw = json.load(fh, object_pairs_hook=reject_duplicate_json_keys)
+    except (OSError, ValueError) as exc:
         err(findings, "RECEIPT_JSON_ERROR", f"Failed to parse receipt JSON: {exc}", receipt_path)
         return res
     if not isinstance(raw, dict):

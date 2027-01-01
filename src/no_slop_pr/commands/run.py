@@ -75,7 +75,12 @@ from no_slop_pr.pipeline import (
     validate_resumable_state,
     verify_angle_b_receipt,
 )
-from no_slop_pr.prompts import ANGLE_B_GEMINI_INSTRUCTION, GEMINI_INSTRUCTION, TRIAGE_GEMINI_INSTRUCTION
+from no_slop_pr.prompts import (
+    ANGLE_B_GEMINI_INSTRUCTION,
+    GEMINI_INSTRUCTION,
+    HARNESS_VERIFICATION_NOTE,
+    TRIAGE_GEMINI_INSTRUCTION,
+)
 from no_slop_pr.verify import extract_model_family, is_placeholder_model, verify_receipt
 
 
@@ -471,6 +476,7 @@ def _run_angle_b_stage(
             f"request a separate test file or accept the locked reproduction test as-is.\n"
             f"=== END TRUSTED HARNESS CONSTRAINTS ===\n\n{pr_body}"
         )
+    pr_body = f"{HARNESS_VERIFICATION_NOTE}\n\n{pr_body}"
     prompt = build_angle_b_prompt(
         worktree_path,
         base_sha,
@@ -584,6 +590,9 @@ def _run_angle_b_stage(
         verify_errors=list(vres.errors),
         payload=payload,
         usage=stage_usage,
+        effective_max=vres.effective_max,
+        nits=vres.nits,
+        scores=vres.scores,
     )
 
 

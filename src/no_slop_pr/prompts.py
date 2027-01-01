@@ -438,10 +438,16 @@ At the end of your output, reply with a concise JSON object:
  "files_changed": ["<repo-relative path(s) modified>"]}
 """
 
+HARNESS_VERIFICATION_NOTE = (
+    "Harness note: the coder summary was written before the harness ran anything. Statements in it about "
+    "commands not being run describe the coder session only. Results listed under Verification Evidence or "
+    "confirmed_facts were executed by the harness and are authoritative; treat anything not listed there as not run."
+)
+
 PR_DRAFT_TEMPLATE = """\
 # {title}
 
-{issue_line}## Root Cause & Minimal Fix
+{issue_line}## Coder Summary (pre-harness context; see Verification Evidence below for authoritative harness-executed results)
 {coder_summary}
 
 ```text

@@ -39,7 +39,10 @@ rubric with non-blocking nits, and a zero-LLM diagnostic for stuck `run`s.
   - `verify.max_dup_check_age_minutes` (default `15.0`)
   - `verify.require_feature_branch` (default `false`: `ON_DEFAULT_BRANCH` is a
     warning; `true`: an error)
-  - `verify.require_distinct_session_ids` (default `false`)
+  - `verify.require_distinct_session_ids` (default `false`): validates
+    external orchestrator-supplied multi-role `session_ids` (`>= 2` distinct
+    roles, pairwise distinct IDs; single-role fails with
+    `INSUFFICIENT_SESSION_IDS`). `build_receipt` never fabricates session IDs.
 - **8 optional receipt fields**, validated only when present: `session_ids`,
   `stage_timestamps` (`stage15_completed_at`, `stage4_completed_at`,
   `live_dup_checked_at`), `live_dup_conflicts`, `effective_max` (`100|90`),

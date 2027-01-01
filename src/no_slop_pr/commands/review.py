@@ -326,6 +326,26 @@ def _misplaced_semantic_rule(item: Any) -> str | None:
     return None
 
 
+_CLEAN_SEMANTIC_VALUES = frozenset({"clear", "clean", "satisfied", "not_applicable"})
+
+
+def _semantic_item_is_clean(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    values = [item[k] for k in ("status", "verdict") if k in item]
+    return bool(values) and all(
+        isinstance(v, str) and v.strip().lower() in _CLEAN_SEMANTIC_VALUES for v in values
+    )
+
+
+def _semantic_items_allow_downgrade(data: dict[str, Any]) -> bool:
+    """Allow nit-only FIX_FIRST -> SHIP only when semantic_items is absent or all items are explicitly clean."""
+    if "semantic_items" not in data:
+        return True
+    items = data["semantic_items"]
+    return isinstance(items, list) and all(_semantic_item_is_clean(item) for item in items)
+
+
 def normalize_nit_only_verdict(review: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     """Treat a FIX_FIRST backed only by nit findings as SHIP; return `(review, advisory note or None)`."""
     findings = review.get("findings")
@@ -377,8 +397,8 @@ def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bo
         findings.append(finding)
     clean = {k: data[k] for k in _REQUIRED_FIELDS}
     clean["findings"] = findings
-    # A dropped misplaced entry may have been the blocker, so fail closed and keep the verdict in that case.
-    if not misplaced_errors:
+    # A dropped misplaced entry or non-clean semantic item may have been the blocker, so fail closed and keep FIX_FIRST.
+    if not misplaced_errors and _semantic_items_allow_downgrade(data):
         clean, _ = normalize_nit_only_verdict(clean)
     return clean, data.get("semantic_items"), "semantic_items" in data, misplaced_errors
 

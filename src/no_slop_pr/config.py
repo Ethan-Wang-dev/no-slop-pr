@@ -235,7 +235,11 @@ def _apply_feature_budget(b: BudgetConfig) -> BudgetConfig:
     return replace(
         b,
         **caps,
-        allow_doc_changes=FEATURE_BUDGET_DEFAULTS["allow_doc_changes"],
+        allow_doc_changes=(
+            b.allow_doc_changes
+            if "allow_doc_changes" in b.explicit_keys and budget_blocks(b, "allow_doc_changes")
+            else FEATURE_BUDGET_DEFAULTS["allow_doc_changes"]
+        ),
         # Keep an explicit repo opt-out; the tier never tightens a budget.
         require_prod_files=b.require_prod_files and FEATURE_BUDGET_DEFAULTS["require_prod_files"],
         warn_prod_net_lines=warn_net,

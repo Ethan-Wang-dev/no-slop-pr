@@ -16,7 +16,12 @@ from no_slop_pr.checks import classify_file
 from no_slop_pr.config import DEFAULT_PROTECTED_PATHS, VALID_ISSUE_POLICIES, VALID_REVIEW_LANES, VALID_TIERS
 from no_slop_pr.git_ops import hash_files, is_inside_repo
 from no_slop_pr.models import PipelineError, TaskBrief
-from no_slop_pr.verify import extract_model_family, is_placeholder_model, normalize_model_id
+from no_slop_pr.verify import (
+    extract_model_family,
+    is_placeholder_model,
+    normalize_model_id,
+    reject_duplicate_json_keys,
+)
 
 UNTRUSTED_SENSITIVE_PREFIXES: tuple[str, ...] = tuple(p for p in DEFAULT_PROTECTED_PATHS if p.endswith("/"))
 UNTRUSTED_SENSITIVE_FILES: frozenset[str] = frozenset(p.lower() for p in DEFAULT_PROTECTED_PATHS if not p.endswith("/"))
@@ -881,7 +886,7 @@ def verify_angle_b_receipt(
 
     try:
         with open(receipt_path, "r", encoding="utf-8") as fh:
-            raw = json.load(fh)
+            raw = json.load(fh, object_pairs_hook=reject_duplicate_json_keys)
     except (OSError, ValueError) as exc:
         return AngleBVerificationResult(
             passed=False,
@@ -1046,13 +1051,17 @@ def verify_angle_b_receipt(
 
 
 _SYMPTOM_DISPUTE_RE = re.compile(
-    r"\bnarrow(?:ed|ing)\b|\brefram(?:ed|ing)\b|\bsymptom\s+(?:changed|narrowed|shifted)\b"
+    r"(?<!scope )\bnarrow(?:ed|ing)\b"
+    r"(?!\s+(?:(?:the|its|this|pr)\s+)*(?:scope|diff|change|fix|pr|patch)\b(?!\s+of\b))"
+    r"|\brefram(?:ed|ing)\b|\bsymptom\s+(?:changed|narrowed|shifted)\b"
     r"|\boriginal\s+symptom\b|\bdifferent\s+bug\b|\bpost[- ]hoc\b|\bdisputed_contract\b",
     re.IGNORECASE,
 )
 _BENIGN_REGRESSION_RE = re.compile(
     r"\b(?:no|zero|without|avoid(?:s|ed|ing)?|prevent(?:s|ed|ing)?)\s+regressions?\b"
-    r"|\bregression\s+tests?(?:\s+cases?)?\b",
+    r"|\b(?:not|isn['’]t)\s+a\s+regression\b"
+    r"|(?<!not )(?<!never )\b(?:fixes|fixed|resolves|resolved)\s+(?:(?:a|an|the|this|that)\s+)?regressions?\b"
+    r"|\bregression\s+tests?\b(?!(?:\s+cases?)?\s*\?\s*no\b)",
     re.IGNORECASE,
 )
 _REGRESSION_RE = re.compile(
@@ -1086,12 +1095,21 @@ def build_controversy_banner(attempts: Sequence[dict[str, Any]] | None) -> str:
         reg_corpus = _BENIGN_REGRESSION_RE.sub(" ", corpus)
         found: list[str] = []
 
+        verdict_a = entry.get("verdict")
+        verdict_b = entry.get("angle_b_verdict")
+        hits = text_items(entry.get("failure_mode_hits"))
+        if verdict_a in ("FIX_FIRST", "FIX", "DROP"):
+            found.append(f"Angle A verdict was `{verdict_a}`")
+        if verdict_b in ("FIX_FIRST", "DROP"):
+            found.append(f"Angle B verdict was `{verdict_b}`")
+        if hits:
+            found.append(f"failure mode hit(s): {', '.join(f'`{h}`' for h in hits)}")
         reach = entry.get("caller_reachability")
         if reach and reach != "verified":
             found.append(f"caller reachability is `{' '.join(str(reach).split())}`, not `verified`")
         if _SYMPTOM_DISPUTE_RE.search(corpus):
             found.append("symptom was narrowed, reframed or disputed")
-        if "regression" in text_items(entry.get("failure_mode_hits")) or _REGRESSION_RE.search(reg_corpus):
+        if _REGRESSION_RE.search(reg_corpus):
             found.append("potential regression flagged")
         score = entry.get("score_total")
         eff_max = entry.get("effective_max")

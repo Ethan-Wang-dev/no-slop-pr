@@ -479,7 +479,7 @@ no-slop-pr check --tier feature --base origin/main
 - **`.changeset/*.md`**（`README.md` 除外）归类为 `meta`，不计入预算，也不触发 `UNALLOWED_DOC_CHANGES`。
 - **Angle B 评分**：分为 `signal`（20）、`scope_correctness`（20）、`verification`（25）、`risk_honesty`（15）、`readability`（20，可为空）五个维度。总分由 Python 计算，模型自报的总分会被忽略。`effective_max` 为 100/90/80/70 时，L1 的通过线是 `85`/`82`/`68`/`64`，其余级别是 `90`/`86`/`72`/`67`。`nits` 和 `subtraction_suggestions` 不再阻断。
 - **争议透明横幅**：只要任一轮出现调用链未核实或不可达、`DROP`/`FIX_FIRST`、否决、阻断问题、分歧或低分，`pr-draft.md` 和终端审查结果的顶部就会显示横幅。
-- **`verify` 配置**：`max_dup_check_age_minutes`（默认 `15.0`）、`require_feature_branch`（默认 `false`，在 `main`/`master` 上告警 `ON_DEFAULT_BRANCH`；设为 `true` 则报错）、`require_distinct_session_ids`（默认 `false`）。提交这些键之前，请先升级钩子和 CI。
+- **`verify` 配置**：`max_dup_check_age_minutes`（默认 `15.0`）、`require_feature_branch`（默认 `false`，在 `main`/`master` 上告警 `ON_DEFAULT_BRANCH`；设为 `true` 则报错）、`require_distinct_session_ids`（默认 `false`）。启用 `require_distinct_session_ids: true` 时，`verify` 用于校验外部编排器提供的多角色回执（至少 2 个不同角色，且会话 ID 两两不同；少于 2 个角色会报 `INSUFFICIENT_SESSION_IDS`）。`build_receipt` 不会伪造会话 ID，启用该门禁的调用方需自行附加 `session_ids`。提交这些键之前，请先升级钩子和 CI。
 - **可选回执字段**：`session_ids`、`stage_timestamps`、`live_dup_conflicts`、`effective_max`（`100|90`）、`calibrated_reason`、`audit_flags`、`invariant_ledger`、`reverse_edges_checked`。缺省时跳过，填写时校验，错误码包括 `NON_INDEPENDENT_SESSIONS`、`STALE_DUP_CHECK`、`ORDER_VIOLATION`、`LIVE_DUP_CONFLICT`、`MISSING_CALIBRATED_REASON` 等。
 
 **`v0.5.1` 新增（可选导入边界检查）**

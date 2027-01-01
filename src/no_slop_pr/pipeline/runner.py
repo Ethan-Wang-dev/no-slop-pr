@@ -17,6 +17,7 @@ from no_slop_pr.agent_runner import (
     select_json_object,
 )
 from no_slop_pr.checks import classify_file, is_ignored, run_check
+from no_slop_pr.checks.engine import redact_sensitive_text
 from no_slop_pr.config import VALID_REVIEW_LANES, VALID_TIERS, AiPolicyConfig, Config, ConfigError, apply_tier_budget, load_config
 from no_slop_pr.git_ops import (
     GitError,
@@ -34,7 +35,7 @@ from no_slop_pr.git_ops import (
     run_git,
 )
 from no_slop_pr.intake import wrap_untrusted_block
-from no_slop_pr.models import AgentError, AttemptRecord, CheckResult, PipelineError, RunState, StageUsage, TaskBrief
+from no_slop_pr.models import TERMINAL_RUN_PHASES, AgentError, AttemptRecord, CheckResult, PipelineError, RunState, StageUsage, TaskBrief
 from no_slop_pr.pipeline.guards import (
     build_controversy_banner,
     check_heterogeneity,
@@ -464,6 +465,12 @@ def _strip_local_path_match(m: re.Match[str]) -> str:
     return base if base and "." in base else ""
 
 
+_DANGLING_TAIL_WORDS = frozenset(
+    "and or but nor the a an to of in on at by for with from as into via "
+    "when while that which if is are was were be".split()
+)
+
+
 def _sanitize_commit_subject(title: str) -> str:
     one_line = " ".join(title.replace("\r", " ").replace("\n", " ").split()).strip()
     one_line = _COMMIT_LOCAL_PATH_RE.sub(_strip_local_path_match, one_line)
@@ -480,7 +487,26 @@ def _sanitize_commit_subject(title: str) -> str:
         last_space = cut.rfind(" ")
         if last_space > 20:
             cut = cut[:last_space]
-    return cut.rstrip(" ,;:-")
+    cut = cut.rstrip(" ,;:-")
+    while True:
+        head, sep, last = cut.rpartition(" ")
+        is_first_word = head.endswith(":") and " " not in head
+        if not sep or is_first_word or last.lower() not in _DANGLING_TAIL_WORDS:
+            return cut
+        cut = head.rstrip(" ,;:-")
+
+
+def _sanitize_public(value: Any, worktree_path: str | None) -> Any:
+    """Relativize worktree paths, then redact local home paths and secrets recursively."""
+    if isinstance(value, str):
+        if worktree_path:
+            value = _relativize_worktree_paths(value, worktree_path)
+        return redact_sensitive_text(value)
+    if isinstance(value, dict):
+        return {_sanitize_public(k, worktree_path): _sanitize_public(v, worktree_path) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_public(v, worktree_path) for v in value]
+    return value
 
 
 def _relativize_worktree_paths(text: str, worktree_path: str | None) -> str:
@@ -761,7 +787,10 @@ _MECHANICAL_PREFIXES = (
     "ZERO_PROD_FILES",
     "WORKTREE_",
 )
-_NIT_PREFIX_RE = re.compile(r"ANGLE_B_SUBTRACT\b|\[nit\]|nit:", re.IGNORECASE)
+_NIT_PREFIX_RE = re.compile(
+    r"^\s*(?:ANGLE_B_SUBTRACT\b|\[nit\]|nit:|REVIEW_FINDING\s+\[[^\]]+\]:\s*\[nit\])",
+    re.IGNORECASE,
+)
 _REVIEW_INFRA_RE = re.compile(r"(?:ANGLE_[AB]|REVIEW)_(?:ERROR|VERIFY_FAILED)\b")
 _ANGLE_B_PREFIX_RE = re.compile(r"^ANGLE_B_(?:VETO|BLOCKING|DROP|FIX_FIRST): ")
 
@@ -864,15 +893,17 @@ def _controversy_entries(
     attempts = list(state.attempts)
     if last_attempt not in attempts:
         attempts.append(last_attempt)
-    run_max = _angle_b_effective_max(angle_b_result) if angle_b_result is not None else 100
+    run_max = _angle_b_effective_max(angle_b_result) if angle_b_result is not None else None
     entries: list[dict[str, Any]] = []
     for idx, (att, detail) in enumerate(zip(attempts, _attempt_details(state, attempts))):
         angle_b = _attempt_angle_b_fields(state, attempts, idx)
+        is_live_round = run_max is not None and idx == len(attempts) - 1
+        eff = run_max if is_live_round else angle_b.get("effective_max")
         entries.append(
             {
                 "round_num": detail["round"],
                 "score_total": att.review_angle_b_score,
-                "effective_max": angle_b.get("effective_max") or run_max,
+                "effective_max": eff if type(eff) is int and eff > 0 else 100,
                 "summary": text_items(angle_b.get("summary")),
                 "verdict": att.review_verdict,
                 "angle_b_verdict": att.review_angle_b_verdict,
@@ -885,7 +916,7 @@ def _controversy_entries(
     if angle_b_result is not None:
         last.update(
             score_total=angle_b_result.score_total,
-            effective_max=run_max,
+            effective_max=run_max if run_max is not None else 100,
             summary=text_items(angle_b_result.summary),
             angle_b_verdict=angle_b_result.verdict,
             vetoes=angle_b_result.vetoes,
@@ -938,7 +969,9 @@ def render_pr_draft(
     note = _disclosure_human_action_note(ai_policy)
     human_written = ai_policy is not None and ai_policy.description == "human_written"
     template = PR_FACTS_TEMPLATE if human_written else PR_DRAFT_TEMPLATE
-    red_tail = _relativize_worktree_paths(state.repro_red_output_tail or "(no output)", state.worktree_path)
+    red_tail = redact_sensitive_text(
+        _relativize_worktree_paths(state.repro_red_output_tail or "(no output)", state.worktree_path)
+    )
     file_list = list(changed_files or ())
     rendered = template.format(
         title=state.brief.title,
@@ -982,7 +1015,8 @@ def render_pr_draft(
             f"### Local Token & Cost Usage (not for GitHub PR body)\n\n"
             f"{render_usage_table_markdown(state.usage_ledger)}\n"
         )
-    banner = build_controversy_banner(_controversy_entries(state, last_attempt, review_result, angle_b_result))
+    entries = _controversy_entries(state, last_attempt, review_result, angle_b_result)
+    banner = build_controversy_banner(_sanitize_public(entries, state.worktree_path))
     if banner:
         rendered = f"{banner}\n\n{rendered}"
     return sanitize_utf8_text(rendered)
@@ -1133,7 +1167,13 @@ _HARD_BLOCKERS = (
     "ZERO_PROD_FILES",
     "WORKTREE_BRANCH_CHANGED",
 )
-_SOFT_MARKER_RE = re.compile(r"ANGLE_B_SUBTRACT|\[nit\]|\bnit:|style[- ]only|false[ _]positive", re.IGNORECASE)
+_SOFT_MARKER_RE = re.compile(
+    r"^\s*(?:ANGLE_B_SUBTRACT\b|\[nit\]|nit:"
+    r"|REVIEW_FINDING\s+\[[^\]]+\]:\s*\[nit\]"
+    r"|(?:(?:REVIEW|ANGLE_B)_FIX_FIRST:\s*)?\[?"
+    r"(?:style[- ]only(?![\w/.])|false[ _-]positive(?=[\]:])))",
+    re.IGNORECASE,
+)
 _SOFT_CHECK_CODES = frozenset(
     {
         "UNALLOWED_DOC_CHANGES",
@@ -1141,14 +1181,18 @@ _SOFT_CHECK_CODES = frozenset(
         "PROD_ADDED_LINES",
         "TEST_NET_LINES",
         "TEST_ADDED_LINES",
+        "PROD_NET_BUDGET_EXCEEDED",
+        "PROD_ADDED_BUDGET_EXCEEDED",
+        "TEST_NET_BUDGET_EXCEEDED",
+        "TEST_ADDED_BUDGET_EXCEEDED",
         "NO_LINKED_ISSUE",
         "ON_DEFAULT_BRANCH",
         "MISSING_DISCLOSURE",
         "AI_TRAILER_NOTICE",
     }
 )
-# Upper-snake rule codes only; the lookarounds skip file names such as CODE_OF_CONDUCT.md.
-_RULE_CODE_RE = re.compile(r"(?<![\w/.])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w/]|\.\w)")
+# Upper-snake or hyphenated rule codes only; the lookarounds skip file names such as CODE_OF_CONDUCT.md.
+_RULE_CODE_RE = re.compile(r"(?<![\w/.])[A-Z][A-Z0-9]*(?:[_-][A-Z0-9]+)+(?![\w/]|\.\w)")
 _LOCATION_RE = re.compile(
     r"(?<![\w/.@+-])(?P<file>/?(?:[\w.@+-]+/)*[\w.@+-]*\w\.[A-Za-z]\w{0,7})(?![\w/])(?::(?P<line>\d{1,7}))?"
 )
@@ -1159,12 +1203,10 @@ _SOURCE_EXTS = frozenset(
 
 
 def _is_soft_blocker(reason: str) -> bool:
-    if _SOFT_MARKER_RE.search(reason):
-        return True
-    if "CHECK_FAILED" not in reason:
-        return False
-    codes = set(_RULE_CODE_RE.findall(reason)) - {"CHECK_FAILED"}
-    return bool(codes) and codes <= _SOFT_CHECK_CODES
+    if "CHECK_FAILED" in reason:
+        codes = set(_RULE_CODE_RE.findall(reason)) - {"CHECK_FAILED"}
+        return bool(codes) and codes <= _SOFT_CHECK_CODES
+    return _SOFT_MARKER_RE.search(reason) is not None
 
 
 def classify_stuck_route(
@@ -1208,16 +1250,28 @@ def _suspect_locations(details: Sequence[dict[str, Any]], worktree_path: str | N
 
 
 def _next_action_options(route: str, state: RunState, state_dir: str) -> list[dict[str, str]]:
-    resume = f"no-slop-pr run --resume {shlex.quote(state_dir)}"
+    resumable = state.phase not in TERMINAL_RUN_PHASES or is_budget_exceeded_stop(state)
+    safe_state_hint = "<state-dir>"
+    resume = (
+        f"no-slop-pr run --resume {shlex.quote(safe_state_hint)}"
+        if resumable
+        else "Start a new no-slop-pr run with a corrected or smaller slice (this run is terminal and cannot be continued)"
+    )
     issue = state.brief.issue_url or "the linked Issue"
-    worktree = f"cd {shlex.quote(state.worktree_path)}" if state.worktree_path else ""
+    worktree = f"cd {shlex.quote(redact_sensitive_text(state.worktree_path))}" if state.worktree_path else ""
     if route == "direction_divergence":
         options = [
-            ("A", "Keep the current approach: confirm the implemented contract in the Issue, then resume", resume),
+            (
+                "A",
+                "Keep the current approach: confirm the implemented contract in the Issue, then resume"
+                if resumable
+                else "Keep the current approach: confirm the implemented contract in the Issue, then start a new run",
+                resume,
+            ),
             (
                 "B",
                 "Take the opposite approach: restate the expected behavior in the Issue to match the dissent",
-                f"Update {issue}, then start a fresh no-slop-pr run instead of using --resume",
+                f"Update {issue}, then start a fresh no-slop-pr run",
             ),
         ]
     elif route == "rule_false_positive":
@@ -1236,20 +1290,28 @@ def _next_action_options(route: str, state: RunState, state_dir: str) -> list[di
         ]
     else:
         branch = f"git switch {shlex.quote(state.branch_name)}" if state.branch_name else "(worktree not preserved)"
+        where = "in the preserved worktree" if state.worktree_path else "on a fresh branch from the base commit"
         options = [
-            ("A", "Retry once with a stronger coder model or higher effort", resume),
+            (
+                "A",
+                "Retry once with a stronger coder model or higher effort"
+                if resumable
+                else "Start a new run with a stronger coder model, higher effort, or a narrower slice",
+                resume,
+            ),
             (
                 "B",
                 "Split the work into a smaller slice",
                 "Open a narrower Issue for one suspect location, then start a new no-slop-pr run for it",
             ),
-            ("C", "Take over manually in the preserved worktree", worktree or branch),
+            ("C", f"Take over manually {where}", worktree or branch),
         ]
     return [{"id": id_, "label": label, "command_hint": hint} for id_, label, hint in options]
 
 
-def build_stuck_diagnostic(state: RunState, state_dir: str) -> dict[str, Any]:
+def build_stuck_diagnostic(state: RunState, state_dir: str, *, worktree_path: str | None = None) -> dict[str, Any]:
     """Assemble the schema_version 1 stuck diagnostic from state and on-disk receipts (zero LLM calls)."""
+    rel_wt = worktree_path if worktree_path is not None else state.worktree_path
     details = _attempt_details(state, state.attempts)
     route, route_reason = classify_stuck_route(state, attempt_details=details)
     return {
@@ -1263,7 +1325,7 @@ def build_stuck_diagnostic(state: RunState, state_dir: str) -> dict[str, Any]:
             "files_sha256": dict(sorted(state.repro_files.items())),
         },
         "attempts": details,
-        "suspect_locations": _suspect_locations(details, state.worktree_path),
+        "suspect_locations": _suspect_locations(details, rel_wt),
         "next_action_options": _next_action_options(route, state, state_dir),
         "slice_context": None,
     }
@@ -1307,8 +1369,14 @@ def render_stuck_diagnostic_markdown(diag: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _write_stuck_diagnostic(state: RunState, state_dir: str) -> tuple[str, str]:
-    diag = sanitize_json_value(build_stuck_diagnostic(state, state_dir))
+def _write_stuck_diagnostic(
+    state: RunState, state_dir: str, *, worktree_path: str | None = None
+) -> tuple[str, str]:
+    rel_wt = worktree_path if worktree_path is not None else state.worktree_path
+    diag = _sanitize_public(
+        sanitize_json_value(build_stuck_diagnostic(state, state_dir, worktree_path=rel_wt)),
+        rel_wt,
+    )
     json_path = os.path.join(state_dir, STUCK_DIAGNOSTIC_JSON)
     md_path = os.path.join(state_dir, STUCK_DIAGNOSTIC_MD)
     atomic_write_text(json_path, sanitize_utf8_text(json.dumps(diag, indent=2, ensure_ascii=False) + "\n"))
@@ -1319,12 +1387,13 @@ def _write_stuck_diagnostic(state: RunState, state_dir: str) -> tuple[str, str]:
 def _escalate_run(state: RunState, state_dir: str, options: RunOptions, reason: str = "MAX_ROUNDS_EXCEEDED") -> PipelineRunResult:
     state.phase = "escalated"
     state.stop_reason = reason
+    orig_worktree_path = state.worktree_path
     if not options.keep_worktree and state.worktree_path and os.path.isdir(state.worktree_path):
         remove_worktree(state.repo_root, state.worktree_path, force=True)
         state.worktree_path = None
-    _write_escalation_summary(state, state_dir, keep_worktree=options.keep_worktree)
-    _write_stuck_diagnostic(state, state_dir)
     save_state(state_dir, state)
+    _write_escalation_summary(state, state_dir, keep_worktree=options.keep_worktree)
+    _write_stuck_diagnostic(state, state_dir, worktree_path=orig_worktree_path)
     return PipelineRunResult(state=state, state_dir=state_dir, exit_code=1)
 
 

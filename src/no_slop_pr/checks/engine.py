@@ -53,6 +53,33 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"), "private key block"),
 )
 
+# Redaction is deliberately wider than detection so quoted dissent never leaks shorter tokens or bare home dirs.
+_REDACT_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----.*?"
+    r"(?:-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----|\Z)",
+    re.DOTALL,
+)
+_REDACT_SHORT_SECRET_RE = re.compile(
+    r"\bsk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}"
+    r"|\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{8,}"
+)
+_REDACT_BARE_HOME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])/(?:home|Users)/"
+    r"(?!(?:node|runner|vscode|app)(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+"
+    r"|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+"
+)
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Redact local home paths and secret/token patterns in generated drafts or diagnostics."""
+    out = _REDACT_PEM_RE.sub("[REDACTED_SECRET]", text)
+    for pat, _ in _SECRET_PATTERNS:
+        out = pat.sub("[REDACTED_SECRET]", out)
+    out = _REDACT_SHORT_SECRET_RE.sub("[REDACTED_SECRET]", out)
+    for pat, _ in _LOCAL_PATH_PATTERNS:
+        out = pat.sub("[REDACTED_PATH]/", out)
+    return _REDACT_BARE_HOME_RE.sub("[REDACTED_PATH]", out)
+
 
 def _scan_text(
     text: str,

@@ -17,7 +17,7 @@ from typing import Any, Callable, Sequence
 from no_slop_pr.git_ops import GIT_ENV_STRIP, diff_worktree_snapshots, is_inside_repo, worktree_snapshot
 from no_slop_pr.models import TRUST_NOTE, AgentError
 from no_slop_pr.prompts import GEMINI_INSTRUCTION
-from no_slop_pr.verify import extract_model_family
+from no_slop_pr.verify import extract_model_family, reject_duplicate_json_keys
 
 PROMPT_FILE_TOKEN = "{prompt_file}"
 SENSITIVE_ENV_VARS: frozenset[str] = frozenset({
@@ -490,16 +490,9 @@ def run_readonly_agent(
     return run_readonly_agent_captured(adapter, argv, prompt, repo_root, timeout, operation=operation).stdout
 
 
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("duplicate object key")
-    return obj
-
-
 def _loads(text: str) -> Any:
     try:
-        return json.loads(text, object_pairs_hook=_unique_object)
+        return json.loads(text, object_pairs_hook=reject_duplicate_json_keys)
     except RecursionError as exc:
         raise ValueError("JSON nested too deeply") from exc
 

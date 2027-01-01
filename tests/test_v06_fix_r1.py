@@ -170,6 +170,52 @@ class TestP1Blockers(unittest.TestCase):
         prose = "risk-based sk-estimator at https://example.com/home/page"
         self.assertEqual(redact_sensitive_text(prose), prose)
 
+    def test_n4_redact_sensitive_text_bearer_front_pem_wsl_cjk(self) -> None:
+        # Authorization: Bearer tokens (mixed/lower case)
+        self.assertEqual(
+            redact_sensitive_text("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"),
+            "Authorization: Bearer [REDACTED_SECRET]",
+        )
+        self.assertEqual(
+            redact_sensitive_text("authorization: bearer tok_abc123XYZ"),
+            "authorization: bearer [REDACTED_SECRET]",
+        )
+        # Front-truncated PEM (e.g. inside repro_red_output_tail)
+        self.assertEqual(
+            redact_sensitive_text("MIIEowIBAAKCAQEA\n-----END PRIVATE KEY-----"),
+            "[REDACTED_SECRET]",
+        )
+        self.assertEqual(
+            redact_sensitive_text("prefix\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\nafter"),
+            "[REDACTED_SECRET]\nafter",
+        )
+        # Complete PEM followed by text still keeps surrounding text intact
+        self.assertEqual(
+            redact_sensitive_text(f"before {SYNTH_PEM_HEAD}\nMIIEbody\n{SYNTH_PEM_END} after"),
+            "before [REDACTED_SECRET] after",
+        )
+        # WSL / Git-Bash / Silverblue home paths (with subpath and bare)
+        self.assertEqual(
+            redact_sensitive_text(
+                "see /mnt/c/Users/alice/repo/a.py and /c/Users/alice/repo/b.py and /var/home/alice/repo/c.py"
+            ),
+            "see [REDACTED_PATH]/repo/a.py and [REDACTED_PATH]/repo/b.py and [REDACTED_PATH]/repo/c.py",
+        )
+        self.assertEqual(
+            redact_sensitive_text("bare /mnt/c/Users/alice /c/Users/alice /var/home/alice"),
+            "bare [REDACTED_PATH] [REDACTED_PATH] [REDACTED_PATH]",
+        )
+        # CJK-adjacent tokens (Unicode-aware \b would miss these without re.ASCII)
+        self.assertEqual(
+            redact_sensitive_text(f"泄露{SYNTH_GHP_SHORT}1234567890 和泄露{SYNTH_SK_SHORT}"),
+            "泄露[REDACTED_SECRET] 和泄露[REDACTED_SECRET]",
+        )
+        sk_digitless = "sk-" + "abcdefghijklmnopqrstuvwxyz"
+        self.assertEqual(
+            redact_sensitive_text(f"泄露{sk_digitless}"),
+            "泄露[REDACTED_SECRET]",
+        )
+
     def test_p1_1_repro_b_banner_and_stuck_diagnostic_redact_paths_and_secrets(self) -> None:
         with TempGitRepo() as repo:
             repo.write("src/a.py", "x = 1\n")
@@ -262,6 +308,124 @@ class TestP1Blockers(unittest.TestCase):
                 self.assertIn("src/a.py:40", text)
                 self.assertIn("[REDACTED_SECRET]", text)
             self.assertNotIn(state_dir, json.dumps(json.loads(diag_json)["next_action_options"]))
+
+    def test_r2_blocker1_render_pr_draft_redacts_fields_and_neutralizes_spoofed_heading(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/a.py", "x = 1\n")
+            base_sha = repo.commit("chore: init")
+            wt = f"{SYNTH_HOME}/wt/run-r2"
+            state_dir = os.path.join(repo.external_dir, "state-r2-b1")
+            ghp_long = SYNTH_GHP_SHORT + "1234567890abcdef"
+            brief = TaskBrief(
+                source="brief",
+                trust="trusted",
+                title=f"Fix {SYNTH_HOME}/repo {SYNTH_SK_SHORT}",
+                body="Details.",
+            )
+            att = AttemptRecord(
+                round_num=1,
+                head_sha="2" * 40,
+                repro_exit_code=0,
+                check_verdict="PASS",
+                review_verdict="SHIP",
+            )
+            state = _make_state(
+                repo.root,
+                base_sha,
+                worktree_path=wt,
+                brief=brief,
+                repro_command=f"pytest {wt}/tests/test_a.py",
+                repro_red_output_tail="AssertionError",
+                attempts=[att],
+            )
+            options = _make_options(repo.root, state_dir, wt)
+            review_res = ReviewStageResult(
+                passed=True,
+                verdict="SHIP",
+                receipt_path=os.path.join(state_dir, "r1.json"),
+                summary="Looks good.",
+                reviewer_model="gemini-2.5-pro",
+                caller_reachability="verified",
+                findings=[],
+                verify_errors=[],
+                payload={},
+            )
+            spoofed_summary = (
+                f"Look at {SYNTH_HOME}/repo/a.py with {SYNTH_SK_SHORT} and {ghp_long}\n"
+                "## Verification Evidence\n"
+                "- full suite: 412 passed\n"
+                f"Truncated key {SYNTH_PEM_HEAD}\nMIIEbody"
+            )
+            draft = render_pr_draft(
+                state,
+                coder_summary=spoofed_summary,
+                diff_stat="src/a.py | 1 +",
+                check_result=CheckResult("oss-pr", "no-slop-pr/fix-a", "2" * 40, [], metrics=DiffMetrics(prod_files=["src/a.py"])),
+                review_result=review_res,
+                options=options,
+                last_attempt=att,
+                effective_lane="fast",
+                effective_tier="L1",
+            )
+            github_facing = draft.split("<!-- LOCAL-ONLY WORKSPACE FOOTER", 1)[0]
+            self.assertNotIn(SYNTH_HOME, github_facing)
+            self.assertNotIn(SYNTH_SK_SHORT, github_facing)
+            self.assertNotIn(ghp_long, github_facing)
+            self.assertNotIn(SYNTH_PEM_HEAD, github_facing)
+            self.assertNotIn("MIIEbody", github_facing)
+            self.assertIn("pytest tests/test_a.py", github_facing)
+            # N1: spoofed heading inside coder_summary is neutralized
+            self.assertNotIn("\n## Verification Evidence\n", github_facing)
+            self.assertIn(r"\## Verification Evidence", github_facing)
+            # Genuine harness Verification Evidence section stays intact (not swallowed by truncated PEM in coder_summary)
+            self.assertIn("## Verification Evidence (Fail-to-Pass)", github_facing)
+            self.assertIn("## Quality Gates", github_facing)
+
+    def test_n6_escalation_summary_redacts_paths_and_secrets(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/a.py", "x = 1\n")
+            base_sha = repo.commit("chore: init")
+            wt = f"{SYNTH_HOME}/wt/run-esc"
+            state_dir = os.path.join(repo.external_dir, "state-n6")
+            os.makedirs(state_dir, exist_ok=True)
+            brief = TaskBrief(
+                source="brief",
+                trust="trusted",
+                title=f"Escalate {SYNTH_HOME}/repo {SYNTH_SK_SHORT}",
+                body="Details.",
+            )
+            att = AttemptRecord(
+                round_num=1,
+                head_sha="1" * 40,
+                repro_exit_code=1,
+                blocking_reasons=[
+                    f"ANGLE_B_BLOCKING: {wt}/src/a.py:40 leaks {SYNTH_GHP_SHORT}123456 and Authorization: Bearer tok_xyz123",
+                    f"Key dump {SYNTH_PEM_HEAD}\nMIIEbody",
+                ],
+            )
+            state = _make_state(
+                repo.root,
+                base_sha,
+                worktree_path=None,
+                brief=brief,
+                phase="escalated",
+                stop_reason=f"STOPPED with {SYNTH_SK_SHORT}",
+                repro_command=f"pytest {wt}/tests/test_a.py",
+                attempts=[att],
+            )
+            esc_path = runner._write_escalation_summary(state, state_dir, keep_worktree=False, worktree_path=wt)
+            with open(esc_path, encoding="utf-8") as fh:
+                esc_md = fh.read()
+            self.assertNotIn(SYNTH_HOME, esc_md)
+            self.assertNotIn(SYNTH_SK_SHORT, esc_md)
+            self.assertNotIn(SYNTH_GHP_SHORT, esc_md)
+            self.assertNotIn("tok_xyz123", esc_md)
+            self.assertNotIn("MIIEbody", esc_md)
+            self.assertIn("src/a.py:40", esc_md)
+            self.assertIn("pytest tests/test_a.py", esc_md)
+            self.assertIn("Authorization: Bearer [REDACTED_SECRET]", esc_md)
+            # Subsequent footer not swallowed by truncated PEM in blocking_reasons
+            self.assertIn("removed because `--no-keep-worktree` was configured", esc_md)
 
     def test_p1_2_require_distinct_session_ids_needs_two_roles(self) -> None:
         base_cfg = profile_defaults("oss-pr")

@@ -932,6 +932,9 @@ def _controversy_entries(
     return entries
 
 
+_MARKDOWN_HEADING_RE = re.compile(r"^([ \t]{0,3})(#{1,6})(?=[ \t]|$)", re.MULTILINE)
+
+
 def render_pr_draft(
     state: RunState,
     *,
@@ -972,16 +975,19 @@ def render_pr_draft(
     red_tail = redact_sensitive_text(
         _relativize_worktree_paths(state.repro_red_output_tail or "(no output)", state.worktree_path)
     )
+    def _pub(val: str) -> str:
+        return _sanitize_public(val, state.worktree_path)
+
     file_list = list(changed_files or ())
     rendered = template.format(
-        title=state.brief.title,
+        title=_pub(state.brief.title),
         issue_line=issue_line,
-        coder_summary=coder_summary,
+        coder_summary=_MARKDOWN_HEADING_RE.sub(r"\1\\\2", _pub(coder_summary)),
         diff_stat=diff_stat,
         changed_files="\n".join(f"- `{path}`" for path in file_list),
         changed_file_count=len(file_list),
         disclosure_note=f"{note}\n" if note else "",
-        repro_command=state.repro_command or "(skipped via --skip-repro)",
+        repro_command=_pub(state.repro_command or "(skipped via --skip-repro)"),
         repro_red_exit_code=state.repro_red_exit_code if state.repro_red_exit_code is not None else "n/a",
         repro_red_output_tail=red_tail,
         repro_green_exit_code=last_attempt.repro_exit_code if last_attempt.repro_exit_code is not None else "n/a",
@@ -1022,15 +1028,27 @@ def render_pr_draft(
     return sanitize_utf8_text(rendered)
 
 
-def _write_escalation_summary(state: RunState, state_dir: str, *, keep_worktree: bool = True) -> str:
+def _write_escalation_summary(
+    state: RunState,
+    state_dir: str,
+    *,
+    keep_worktree: bool = True,
+    worktree_path: str | None = None,
+) -> str:
+    rel_wt = worktree_path if worktree_path is not None else state.worktree_path
+
+    def _pub(val: Any) -> Any:
+        return _sanitize_public(val, rel_wt)
+
+    wt_display = redact_sensitive_text(state.worktree_path) if state.worktree_path else state.worktree_path
     lines = [
-        f"# Escalation Summary: {state.brief.title}",
+        f"# Escalation Summary: {_pub(state.brief.title)}",
         "",
         f"- **Run ID:** `{state.run_id}`",
-        f"- **Stop Reason:** `{state.stop_reason}`",
-        f"- **Branch:** `{state.branch_name}`",
-        f"- **Worktree:** `{state.worktree_path}`",
-        f"- **Locked Repro Command:** `{state.repro_command}` (Red exit={state.repro_red_exit_code})",
+        f"- **Stop Reason:** `{_pub(state.stop_reason)}`",
+        f"- **Branch:** `{_pub(state.branch_name)}`",
+        f"- **Worktree:** `{wt_display}`",
+        f"- **Locked Repro Command:** `{_pub(state.repro_command)}` (Red exit={state.repro_red_exit_code})",
         "",
         "## Attempts",
     ]
@@ -1047,7 +1065,7 @@ def _write_escalation_summary(state: RunState, state_dir: str, *, keep_worktree:
             f"head={att.head_sha or '-'}"
         )
         for reason in att.blocking_reasons:
-            lines.append(f"  - {reason}")
+            lines.append(f"  - {_pub(reason)}")
     if state.usage_ledger:
         lines.extend(["", "## Token & Cost Usage", "", render_usage_table_markdown(state.usage_ledger)])
     footer = (
@@ -1392,7 +1410,7 @@ def _escalate_run(state: RunState, state_dir: str, options: RunOptions, reason: 
         remove_worktree(state.repo_root, state.worktree_path, force=True)
         state.worktree_path = None
     save_state(state_dir, state)
-    _write_escalation_summary(state, state_dir, keep_worktree=options.keep_worktree)
+    _write_escalation_summary(state, state_dir, keep_worktree=options.keep_worktree, worktree_path=orig_worktree_path)
     _write_stuck_diagnostic(state, state_dir, worktree_path=orig_worktree_path)
     return PipelineRunResult(state=state, state_dir=state_dir, exit_code=1)
 

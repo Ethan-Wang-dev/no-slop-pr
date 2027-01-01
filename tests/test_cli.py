@@ -25,6 +25,9 @@ EXPECTED_SKILL_FILES = (
     "references/author-antipatterns.md",
     "references/bug-discovery-and-triage.md",
     "references/external-issue-playbook.md",
+    "references/feature-implementation-playbook.md",
+    "references/feature-issue-sop.md",
+    "references/maintainer-first-principles.md",
     "references/minimal-fix-and-tests.md",
     "references/review-and-pr-rubric.md",
 )

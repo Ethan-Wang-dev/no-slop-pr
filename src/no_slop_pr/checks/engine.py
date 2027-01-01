@@ -59,12 +59,22 @@ _REDACT_PEM_RE = re.compile(
     r"(?:-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----|\Z)",
     re.DOTALL,
 )
+_REDACT_PEM_END_RE = re.compile(
+    r"\A.*?-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----",
+    re.DOTALL,
+)
+_REDACT_BEARER_RE = re.compile(
+    r"(Authorization\s*:\s*Bearer\s+)[A-Za-z0-9._~+/=-]+",
+    re.IGNORECASE,
+)
 _REDACT_SHORT_SECRET_RE = re.compile(
     r"\bsk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}"
-    r"|\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{8,}"
+    r"|\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}"
+    r"|\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{8,}",
+    re.ASCII,
 )
 _REDACT_BARE_HOME_RE = re.compile(
-    r"(?<![A-Za-z0-9_])/(?:home|Users)/"
+    r"(?<![A-Za-z0-9_])/(?:(?:mnt/)?[A-Za-z]/Users|var/home|home|Users)/"
     r"(?!(?:node|runner|vscode|app)(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+"
     r"|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+"
 )
@@ -73,6 +83,8 @@ _REDACT_BARE_HOME_RE = re.compile(
 def redact_sensitive_text(text: str) -> str:
     """Redact local home paths and secret/token patterns in generated drafts or diagnostics."""
     out = _REDACT_PEM_RE.sub("[REDACTED_SECRET]", text)
+    out = _REDACT_PEM_END_RE.sub("[REDACTED_SECRET]", out)
+    out = _REDACT_BEARER_RE.sub(r"\1[REDACTED_SECRET]", out)
     for pat, _ in _SECRET_PATTERNS:
         out = pat.sub("[REDACTED_SECRET]", out)
     out = _REDACT_SHORT_SECRET_RE.sub("[REDACTED_SECRET]", out)

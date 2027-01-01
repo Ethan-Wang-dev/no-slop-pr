@@ -53,6 +53,45 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"), "private key block"),
 )
 
+# Redaction is deliberately wider than detection so quoted dissent never leaks shorter tokens or bare home dirs.
+_REDACT_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----.*?"
+    r"(?:-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----|\Z)",
+    re.DOTALL,
+)
+_REDACT_PEM_END_RE = re.compile(
+    r"\A.*?-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----",
+    re.DOTALL,
+)
+_REDACT_BEARER_RE = re.compile(
+    r"(Authorization\s*:\s*Bearer\s+)[A-Za-z0-9._~+/=-]+",
+    re.IGNORECASE,
+)
+_REDACT_SHORT_SECRET_RE = re.compile(
+    r"\bsk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}"
+    r"|\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}"
+    r"|\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{8,}",
+    re.ASCII,
+)
+_REDACT_BARE_HOME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])/(?:(?:mnt/)?[A-Za-z]/Users|var/home|home|Users)/"
+    r"(?!(?:node|runner|vscode|app)(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+"
+    r"|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+"
+)
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Redact local home paths and secret/token patterns in generated drafts or diagnostics."""
+    out = _REDACT_PEM_RE.sub("[REDACTED_SECRET]", text)
+    out = _REDACT_PEM_END_RE.sub("[REDACTED_SECRET]", out)
+    out = _REDACT_BEARER_RE.sub(r"\1[REDACTED_SECRET]", out)
+    for pat, _ in _SECRET_PATTERNS:
+        out = pat.sub("[REDACTED_SECRET]", out)
+    out = _REDACT_SHORT_SECRET_RE.sub("[REDACTED_SECRET]", out)
+    for pat, _ in _LOCAL_PATH_PATTERNS:
+        out = pat.sub("[REDACTED_PATH]/", out)
+    return _REDACT_BARE_HOME_RE.sub("[REDACTED_PATH]", out)
+
 
 def _scan_text(
     text: str,
@@ -269,6 +308,13 @@ def run_check(
     auditing_live_head = head_ref is None or head_ref.strip() == "HEAD"
     findings: list[Finding] = []
     metrics = DiffMetrics()
+
+    if branch in ("main", "master"):
+        branch_msg = f"Current branch is {branch!r}; use a dedicated feature branch for PR work."
+        if config.verify.require_feature_branch:
+            err(findings, "ON_DEFAULT_BRANCH", branch_msg)
+        else:
+            warn(findings, "ON_DEFAULT_BRANCH", branch_msg)
 
     if auditing_live_head and not allow_dirty:
         dirty = get_dirty_tracked_files(repo_root)

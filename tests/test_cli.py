@@ -8,7 +8,9 @@ import io
 import json
 import os
 import pathlib
+import shlex
 import stat
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -25,6 +27,9 @@ EXPECTED_SKILL_FILES = (
     "references/author-antipatterns.md",
     "references/bug-discovery-and-triage.md",
     "references/external-issue-playbook.md",
+    "references/feature-implementation-playbook.md",
+    "references/feature-issue-sop.md",
+    "references/maintainer-first-principles.md",
     "references/minimal-fix-and-tests.md",
     "references/review-and-pr-rubric.md",
 )
@@ -83,7 +88,7 @@ class TestCLI(unittest.TestCase):
             self.assertFalse(os.path.exists(target_outside))
 
     def test_init_skill_and_agent_safe_install(self) -> None:
-        self.assertEqual(__version__, "0.5.1")
+        self.assertEqual(__version__, "0.6.0")
         loaded_pairs = load_bundled_skill_files()
         loaded = dict(loaded_pairs)
         self.assertEqual([rel for rel, _ in loaded_pairs], sorted(EXPECTED_SKILL_FILES))
@@ -301,6 +306,102 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(code_st, 1)
             st_codes = {f["code"] for f in json.loads(out_st)["findings"] if f["severity"] == "error"}
             self.assertIn("PROD_NET_BUDGET_EXCEEDED", st_codes)
+
+    def test_verify_omitted_checks_warnings_and_flags(self) -> None:
+        with TempGitRepo() as repo:
+            repo.write("src/app.py", "def f(): return 1\n")
+            repo.write(
+                "tests/test_app.py",
+                "import unittest\nfrom src.app import f\n"
+                "class T(unittest.TestCase):\n    def test_f(self):\n        self.assertGreater(f(), 0)\n",
+            )
+            repo.commit("chore: init")
+            repo.checkout_new("fix/verify-cli")
+            repo.write("src/app.py", "def f(): return 2\n")
+            repo.write(
+                "tests/test_app.py",
+                "import unittest\nfrom src.app import f\n"
+                "class T(unittest.TestCase):\n    def test_f(self):\n        self.assertGreaterEqual(f(), 1)\n",
+            )
+            sha = repo.commit("fix: bump return value")
+            fresh = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+            rcpt = repo.write_receipt(make_receipt(sha, checked_at=fresh), "ok.json")
+
+            # Omitting --ai-used and --verify-repro warns visibly and marks not_checked (never silent not_required)
+            code, out, err = _run_cli(["verify", "--repo", repo.root, "--receipt", rcpt, "--json"])
+            self.assertEqual(code, 0, err)
+            data = json.loads(out)
+            codes = {f["code"] for f in data["findings"] if f["severity"] == "warning"}
+            self.assertLessEqual({"AI_POLICY_NOT_CHECKED", "REPRO_VERIFY_NOT_RUN"}, codes)
+            self.assertGreaterEqual(data["warning_count"], 2)
+            self.assertEqual(data["ai_policy"]["disclosure_status"], "not_checked")
+
+            # Human output prints both warnings under WARNINGS:
+            hcode, hout, herr = _run_cli(["verify", "--repo", repo.root, "--receipt", rcpt])
+            self.assertEqual(hcode, 0, herr)
+            self.assertIn("WARNINGS:", hout)
+            self.assertIn("AI_POLICY_NOT_CHECKED", hout)
+            self.assertIn("REPRO_VERIFY_NOT_RUN", hout)
+
+            # Explicit --ai-used no clears AI_POLICY_NOT_CHECKED and keeps disclosure_status='not_required'
+            code_no, out_no, err_no = _run_cli(
+                ["verify", "--repo", repo.root, "--receipt", rcpt, "--ai-used", "no", "--json"]
+            )
+            self.assertEqual(code_no, 0, err_no)
+            data_no = json.loads(out_no)
+            no_codes = {f["code"] for f in data_no["findings"]}
+            self.assertNotIn("AI_POLICY_NOT_CHECKED", no_codes)
+            self.assertIn("REPRO_VERIFY_NOT_RUN", no_codes)
+            self.assertIs(data_no["ai_policy"]["ai_used"], False)
+            self.assertEqual(data_no["ai_policy"]["disclosure_status"], "not_required")
+
+            # Explicit --verify-repro runs repro check, clears REPRO_VERIFY_NOT_RUN, and blocks on REPRO_NOT_SENSITIVE
+            test_cmd = f"{shlex.quote(sys.executable)} -m unittest discover -s tests -p test_app.py"
+            code_rep, out_rep, err_rep = _run_cli(
+                [
+                    "verify", "--repo", repo.root, "--receipt", rcpt,
+                    "--ai-used", "no", "--verify-repro", "--kind", "fix",
+                    "--repro-test-cmd", test_cmd, "--json",
+                ]
+            )
+            self.assertEqual(code_rep, 1, err_rep)
+            data_rep = json.loads(out_rep)
+            rep_codes = {f["code"] for f in data_rep["findings"]}
+            self.assertNotIn("AI_POLICY_NOT_CHECKED", rep_codes)
+            self.assertNotIn("REPRO_VERIFY_NOT_RUN", rep_codes)
+            self.assertIn("REPRO_NOT_SENSITIVE", rep_codes)
+
+            # FIX_FIRST blocks with VERDICT_FIX (not INVALID_VERDICT)
+            ff_rcpt = repo.write_receipt(make_receipt(sha, verdict="FIX_FIRST", checked_at=fresh), "ff.json")
+            code_ff, out_ff, _ = _run_cli(["verify", "--repo", repo.root, "--receipt", ff_rcpt, "--ai-used", "no", "--json"])
+            self.assertEqual(code_ff, 1)
+            ff_codes = {f["code"] for f in json.loads(out_ff)["findings"] if f["severity"] == "error"}
+            self.assertIn("VERDICT_FIX", ff_codes)
+            self.assertNotIn("INVALID_VERDICT", ff_codes)
+
+            # --template emits all optional v0.6 fields with valid defaults
+            code_tpl, out_tpl, err_tpl = _run_cli(["verify", "--template"])
+            self.assertEqual(code_tpl, 0, err_tpl)
+            tpl = json.loads(out_tpl)
+            self.assertLessEqual(
+                {
+                    "session_ids", "stage_timestamps", "live_dup_conflicts",
+                    "effective_max", "calibrated_reason", "audit_flags",
+                    "invariant_ledger", "reverse_edges_checked",
+                },
+                set(tpl),
+            )
+            tpl["head_sha"] = sha
+            tpl["checked_at"] = fresh
+            tpl["stage_timestamps"] = dict.fromkeys(tpl["stage_timestamps"], fresh)
+            tpl_rcpt = repo.write_receipt(tpl, "tpl.json")
+            code_tr, out_tr, err_tr = _run_cli(
+                ["verify", "--repo", repo.root, "--receipt", tpl_rcpt, "--skip-check", "--ai-used", "no", "--json"]
+            )
+            self.assertEqual(code_tr, 0, err_tr)
+            tr_codes = {f["code"] for f in json.loads(out_tr)["findings"]}
+            self.assertNotIn("AI_POLICY_NOT_CHECKED", tr_codes)
+            self.assertIn("REPRO_VERIFY_NOT_RUN", tr_codes)
 
 
 if __name__ == "__main__":

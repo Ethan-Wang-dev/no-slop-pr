@@ -60,6 +60,16 @@ def _review_json(verdict: str = "SHIP", reviewer_model: str = "gemini-2.5-pro") 
     }
 
 
+def _scores_for_total(total: int) -> dict[str, int]:
+    rem = max(0, min(100, total))
+    out: dict[str, int] = {}
+    for key, cap in (("signal", 20), ("scope_correctness", 20), ("verification", 25), ("risk_honesty", 15), ("readability", 20)):
+        take = min(rem, cap)
+        out[key] = take
+        rem -= take
+    return out
+
+
 def _angle_b_json(
     verdict: str = "APPROVE",
     score: int = 92,
@@ -67,6 +77,7 @@ def _angle_b_json(
 ) -> dict[str, object]:
     return {
         "verdict": verdict,
+        "scores": _scores_for_total(score),
         "score_total": score,
         "vetoes": [],
         "blocking_issues": [] if verdict == "APPROVE" else ["simplify"],

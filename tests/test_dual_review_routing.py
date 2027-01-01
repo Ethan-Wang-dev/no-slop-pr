@@ -88,9 +88,20 @@ def _review_a_json(verdict: str = "SHIP", **overrides: Any) -> dict[str, Any]:
     return data
 
 
+def _scores_for_total(total: int) -> dict[str, int]:
+    rem = max(0, min(100, total))
+    out: dict[str, int] = {}
+    for key, cap in (("signal", 20), ("scope_correctness", 20), ("verification", 25), ("risk_honesty", 15), ("readability", 20)):
+        take = min(rem, cap)
+        out[key] = take
+        rem -= take
+    return out
+
+
 def _angle_b_json(verdict: str = "APPROVE", score_total: int = 94, **overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "verdict": verdict,
+        "scores": _scores_for_total(score_total),
         "score_total": score_total,
         "vetoes": [],
         "blocking_issues": [],
@@ -205,7 +216,7 @@ class TestResolveReviewLaneAndVerifyAngleB(unittest.TestCase):
             self.assertEqual(ok_l2.min_score, ANGLE_B_MIN_SCORE_L2)
 
             low_l2 = verify_angle_b_receipt(
-                _write("low_l2.json", {**base_ok, "score_total": 82}),
+                _write("low_l2.json", {**base_ok, "scores": _scores_for_total(82), "score_total": 82}),
                 live_head=head,
                 author_model="claude-opus-5",
                 effective_tier="L2",
@@ -215,7 +226,7 @@ class TestResolveReviewLaneAndVerifyAngleB(unittest.TestCase):
             self.assertTrue(any("ANGLE_B_SCORE_BELOW_THRESHOLD" in e for e in low_l2.errors))
 
             # Forced dual on L1: 85 passes, 84 rejected
-            base_l1 = {**base_ok, "effective_tier": "L1", "score_total": 85}
+            base_l1 = {**base_ok, "effective_tier": "L1", "scores": _scores_for_total(85), "score_total": 85}
             ok_l1 = verify_angle_b_receipt(
                 _write("ok_l1.json", base_l1), live_head=head, author_model="claude-opus-5", effective_tier="L1"
             )
@@ -223,7 +234,7 @@ class TestResolveReviewLaneAndVerifyAngleB(unittest.TestCase):
             self.assertEqual(ok_l1.min_score, ANGLE_B_MIN_SCORE_L1)
 
             low_l1 = verify_angle_b_receipt(
-                _write("low_l1.json", {**base_l1, "score_total": 84}),
+                _write("low_l1.json", {**base_l1, "scores": _scores_for_total(84), "score_total": 84}),
                 live_head=head,
                 author_model="claude-opus-5",
                 effective_tier="L1",
@@ -232,7 +243,7 @@ class TestResolveReviewLaneAndVerifyAngleB(unittest.TestCase):
 
             # Receipt marked effective_tier="L2" cannot be downgraded to L1 min_score=85
             no_downgrade = verify_angle_b_receipt(
-                _write("nodown.json", {**base_ok, "score_total": 87, "effective_tier": "L2"}),
+                _write("nodown.json", {**base_ok, "scores": _scores_for_total(87), "score_total": 87, "effective_tier": "L2"}),
                 live_head=head,
                 author_model="claude-opus-5",
                 effective_tier="L1",
@@ -242,7 +253,7 @@ class TestResolveReviewLaneAndVerifyAngleB(unittest.TestCase):
 
             # Contradiction guards: APPROVE with non-empty vetoes or blocking_issues is rejected
             vetoed = verify_angle_b_receipt(
-                _write("veto.json", {**base_ok, "score_total": 96, "vetoes": ["Veto 2: breaks symlink setup"]}),
+                _write("veto.json", {**base_ok, "scores": _scores_for_total(96), "score_total": 96, "vetoes": ["Veto 2: breaks symlink setup"]}),
                 live_head=head,
                 author_model="claude-opus-5",
                 effective_tier="L2",
@@ -251,7 +262,7 @@ class TestResolveReviewLaneAndVerifyAngleB(unittest.TestCase):
             self.assertTrue(any("ANGLE_B_VETO" in e for e in vetoed.errors))
 
             blocked = verify_angle_b_receipt(
-                _write("blocked.json", {**base_ok, "score_total": 95, "blocking_issues": ["Remove dead helper"]}),
+                _write("blocked.json", {**base_ok, "scores": _scores_for_total(95), "score_total": 95, "blocking_issues": ["Remove dead helper"]}),
                 live_head=head,
                 author_model="claude-opus-5",
                 effective_tier="L2",
@@ -261,7 +272,7 @@ class TestResolveReviewLaneAndVerifyAngleB(unittest.TestCase):
 
             # DROP returns dropped=True and passed=False
             dropped = verify_angle_b_receipt(
-                _write("drop.json", {**base_ok, "verdict": "DROP", "score_total": 20, "summary": "Unreachable path."}),
+                _write("drop.json", {**base_ok, "verdict": "DROP", "scores": _scores_for_total(20), "score_total": 20, "summary": "Unreachable path."}),
                 live_head=head,
                 author_model="claude-opus-5",
                 effective_tier="L2",
@@ -301,13 +312,121 @@ class TestResolveReviewLaneAndVerifyAngleB(unittest.TestCase):
             self.assertTrue(any("HEAD_SHA_MISMATCH" in e for e in stale.errors))
 
             bool_score = verify_angle_b_receipt(
-                _write("bool_score.json", {**base_ok, "score_total": True}),
+                _write("bool_score.json", {**base_ok, "scores": {**_scores_for_total(92), "signal": True}}),
                 live_head=head,
                 author_model="claude-opus-5",
                 effective_tier="L2",
             )
             self.assertFalse(bool_score.passed)
             self.assertTrue(any("ANGLE_B_INVALID_SCORE" in e for e in bool_score.errors))
+
+            # Anti-inflation: spoofed score_total=99 ignored when sub-scores sum to 72
+            spoofed = verify_angle_b_receipt(
+                _write("spoofed.json", {**base_ok, "scores": _scores_for_total(72), "score_total": 99}),
+                live_head=head,
+                author_model="claude-opus-5",
+                effective_tier="L2",
+            )
+            self.assertFalse(spoofed.passed)
+            self.assertEqual(spoofed.score_total, 72)
+            self.assertTrue(any("72/100" in e for e in spoofed.errors))
+
+            # effective_max=90 calibration: requires calibrated_reason >= 15 and verification <= 15
+            cal_scores_82 = {"signal": 20, "scope_correctness": 20, "verification": 15, "risk_honesty": 15, "readability": 12}
+            cal_scores_81 = {**cal_scores_82, "readability": 11}
+            cal_scores_86 = {**cal_scores_82, "readability": 16}
+            cal_scores_85 = {**cal_scores_82, "readability": 15}
+            reason_ok = "External closed-source CLI binary unavailable on this host."
+            cal_short = verify_angle_b_receipt(
+                _write("cal_short.json", {**base_ok, "scores": cal_scores_86, "effective_max": 90, "calibrated_reason": "too short"}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            )
+            self.assertFalse(cal_short.passed)
+            self.assertTrue(any("ANGLE_B_MISSING_CALIBRATED_REASON" in e for e in cal_short.errors))
+
+            cal_inflate = verify_angle_b_receipt(
+                _write("cal_inf.json", {**base_ok, "scores": {**cal_scores_86, "verification": 16}, "effective_max": 90, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            )
+            self.assertFalse(cal_inflate.passed)
+            self.assertTrue(any("ANGLE_B_CALIBRATION_INFLATION" in e for e in cal_inflate.errors))
+
+            cal_l1_ok = verify_angle_b_receipt(
+                _write("cal_l1_ok.json", {**base_l1, "scores": cal_scores_82, "effective_max": 90, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L1",
+            )
+            self.assertTrue(cal_l1_ok.passed)
+            self.assertEqual((cal_l1_ok.score_total, cal_l1_ok.effective_max, cal_l1_ok.min_score), (82, 90, 82))
+            self.assertFalse(verify_angle_b_receipt(
+                _write("cal_l1_lo.json", {**base_l1, "scores": cal_scores_81, "effective_max": 90, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L1",
+            ).passed)
+
+            cal_l2_ok = verify_angle_b_receipt(
+                _write("cal_l2_ok.json", {**base_ok, "scores": cal_scores_86, "effective_max": 90, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            )
+            self.assertTrue(cal_l2_ok.passed)
+            self.assertEqual((cal_l2_ok.score_total, cal_l2_ok.effective_max, cal_l2_ok.min_score), (86, 90, 86))
+            self.assertFalse(verify_angle_b_receipt(
+                _write("cal_l2_lo.json", {**base_ok, "scores": cal_scores_85, "effective_max": 90, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            ).passed)
+
+            # readability: null -> effective_max=80 (L1 >= 68, L2 >= 72) and effective_max=70 (L1 >= 64, L2 >= 67)
+            null_80_l1 = {"signal": 18, "scope_correctness": 18, "verification": 20, "risk_honesty": 12, "readability": None}  # 68
+            null_80_l2 = {"signal": 18, "scope_correctness": 18, "verification": 22, "risk_honesty": 14, "readability": None}  # 72
+            self.assertTrue(verify_angle_b_receipt(
+                _write("n80_l1_ok.json", {**base_l1, "scores": null_80_l1, "effective_max": 80}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L1",
+            ).passed)
+            self.assertFalse(verify_angle_b_receipt(
+                _write("n80_l1_lo.json", {**base_l1, "scores": {**null_80_l1, "signal": 17}, "effective_max": 80}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L1",
+            ).passed)
+            self.assertTrue(verify_angle_b_receipt(
+                _write("n80_l2_ok.json", {**base_ok, "scores": null_80_l2, "effective_max": 80}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            ).passed)
+            self.assertFalse(verify_angle_b_receipt(
+                _write("n80_l2_lo.json", {**base_ok, "scores": {**null_80_l2, "signal": 17}, "effective_max": 80}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            ).passed)
+
+            null_70_l1 = {"signal": 18, "scope_correctness": 18, "verification": 15, "risk_honesty": 13, "readability": None}  # 64
+            null_70_l2 = {"signal": 19, "scope_correctness": 19, "verification": 15, "risk_honesty": 14, "readability": None}  # 67
+            self.assertTrue(verify_angle_b_receipt(
+                _write("n70_l1_ok.json", {**base_l1, "scores": null_70_l1, "effective_max": 70, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L1",
+            ).passed)
+            self.assertFalse(verify_angle_b_receipt(
+                _write("n70_l1_lo.json", {**base_l1, "scores": {**null_70_l1, "signal": 17}, "effective_max": 70, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L1",
+            ).passed)
+            self.assertTrue(verify_angle_b_receipt(
+                _write("n70_l2_ok.json", {**base_ok, "scores": null_70_l2, "effective_max": 70, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            ).passed)
+            self.assertFalse(verify_angle_b_receipt(
+                _write("n70_l2_lo.json", {**base_ok, "scores": {**null_70_l2, "signal": 18}, "effective_max": 70, "calibrated_reason": reason_ok}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            ).passed)
+
+            # feature tier maps to L2 floor (90), never L1 (85)
+            feat_lo = verify_angle_b_receipt(
+                _write("feat_lo.json", {**base_ok, "effective_tier": "feature", "scores": _scores_for_total(87)}),
+                live_head=head, author_model="claude-opus-5", effective_tier="feature",
+            )
+            self.assertFalse(feat_lo.passed)
+            self.assertEqual(feat_lo.min_score, ANGLE_B_MIN_SCORE_L2)
+
+            # nits are advisory and never block APPROVE
+            nits_ok = verify_angle_b_receipt(
+                _write("nits_ok.json", {**base_ok, "nits": ["Minor wording tweak in docstring"]}),
+                live_head=head, author_model="claude-opus-5", effective_tier="L2",
+            )
+            self.assertTrue(nits_ok.passed)
+            self.assertEqual(nits_ok.nits, ("Minor wording tweak in docstring",))
 
             corrupt = verify_angle_b_receipt(_write("corrupt.json", "{not-json"), live_head=head, author_model="claude-opus-5")
             self.assertFalse(corrupt.passed)
@@ -637,6 +756,8 @@ sys.stdout.write(json.dumps({"summary": summary, "files_changed": ["src/svc.py"]
         self.assertLessEqual(len(raw_h.encode("utf-8")), DEFAULT_HANDOFF_MAX_BYTES)
         parsed_h = json.loads(raw_h)
         self.assertTrue(any("Inline unnecessary _helper" in r for r in parsed_h["blocking_reasons"]))
+        # C5 regression: subtraction_suggestions must never be appended to blocking_reasons
+        self.assertFalse(any("ANGLE_B_SUBTRACT" in r for r in parsed_h["blocking_reasons"]))
         self.assertEqual(len(self._read_jsonl(cod_log)), 2)
         self.assertEqual([c["kind"] for c in self._read_jsonl(rev_log)], ["triage", "review", "angle_b", "review", "angle_b"])
 

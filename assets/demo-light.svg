@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 400" width="920" height="400" role="img" aria-labelledby="title desc">
-  <title id="title">no-slop-pr v0.4.1 — Bug-to-PR Closed-Loop Factory</title>
+  <title id="title">no-slop-pr v0.6.0 — Bug-to-PR Closed-Loop Factory</title>
   <desc id="desc">Whiteboard sketch of the no-slop-pr pipeline. An issue or a brief enters Triage, then Repro Lock, Minimal Fix, 0-Token Check and Blind Review. Triage can drop early. A failed check or a fix-first verdict loops back to Minimal Fix for at most 2 rounds, else escalates to a human. A SHIP verdict yields a verified branch plus pr-draft.md.</desc>
   <defs>
     <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
@@ -184,7 +184,7 @@
 
   <!-- Monospace text -->
   <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" fill="#1C1917">
-    <text x="22" y="26" font-size="13" font-weight="700">no-slop-pr v0.4.1</text>
+    <text x="22" y="26" font-size="13" font-weight="700">no-slop-pr v0.6.0</text>
 
     <g font-size="10.5" font-weight="600">
       <text x="88" y="56.5">--issue &lt;github-url&gt;</text>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 350" width="920" height="350" role="img" aria-labelledby="title desc" stroke-linecap="round" stroke-linejoin="round" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">
-  <title id="title">no-slop-pr v0.4.1 architecture: 3-layer acyclic DAG</title>
-  <desc id="desc">Whiteboard sketch of three stacked layers. Layer 2, CLI and Commands, imports down into Layer 1, Deterministic Engines and Blueprint, which imports down into Layer 0, the Zero-Dep Core. Four side notes cover AST-enforced DAG tests, zero third-party dependencies, the 6-file bundled skill, and off-repo checkpoints.</desc>
+  <title id="title">no-slop-pr v0.6.0 architecture: 3-layer acyclic DAG</title>
+  <desc id="desc">Whiteboard sketch of three stacked layers. Layer 2, CLI and Commands, imports down into Layer 1, Deterministic Engines and Blueprint, which imports down into Layer 0, the Zero-Dep Core. Four side notes cover AST-enforced DAG tests, zero third-party dependencies, the 9-file bundled skill, and off-repo checkpoints.</desc>
   <defs>
     <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="10" cy="10" r="1" fill="#2E2D29"/>
@@ -37,7 +37,7 @@
   <path class="frame" d="M8 4.5 Q230 3 460 4.6 Q700 5.6 912 3.8 Q916 4 916 8 Q917.2 180 915.6 342 Q915.6 346 912 346 Q690 347.2 460 345.6 Q220 344.8 8 346.4 Q4 346 4.2 342 Q3 170 4.4 8 Q4.4 4.6 8 4.5 Z"/>
 
   <!-- Eyebrow -->
-  <text class="hand t1" x="22" y="25" font-size="11"><tspan class="b">no-slop-pr v0.4.1</tspan><tspan class="t2"> — 3-Layer Acyclic DAG Architecture</tspan></text>
+  <text class="hand t1" x="22" y="25" font-size="11"><tspan class="b">no-slop-pr v0.6.0</tspan><tspan class="t2"> — 3-Layer Acyclic DAG Architecture</tspan></text>
   <path class="guide" d="M22 31.6 Q90 29.8 170 31.2 Q235 32.4 302 30.6"/>
   <path class="guide" d="M26 33.6 Q70 32.6 124 33.4"/>
 
@@ -160,8 +160,8 @@
     <path class="amber" d="M887 243.2 Q888.6 236.6 887.4 231.2 Q893.6 231.8 899.8 230"/>
     <path class="tape" d="M768.6 179.6 Q792 178.6 815.4 177.2 L814.2 180.2 L816 183 L814.8 185.8 L816.2 188.4 Q792 189.4 769.4 190.8 L770.6 188 L768.8 185.2 L770.2 182.4 Z"/>
     <path class="amber" d="M779 187.2 Q782 184.4 784.6 181.6 M790 186.8 Q793 184 795.6 181 M801 186.2 Q804 183.4 806.6 180.4"/>
-    <text class="hand t1 b" x="698" y="208.3" font-size="12.5">6-File Bundled Skill</text>
-    <text class="t2" x="698" y="226.3" font-size="9.5">SKILL.md + 5 playbooks</text>
+    <text class="hand t1 b" x="698" y="208.3" font-size="12.5">9-File Bundled Skill</text>
+    <text class="t2" x="698" y="226.3" font-size="9.5">SKILL.md + 8 playbooks</text>
   </g>
 
   <!-- Side note 4: off-repo checkpoints -->

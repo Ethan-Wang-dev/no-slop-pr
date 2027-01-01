@@ -2,6 +2,113 @@
 
 Notable changes to `no-slop-pr`.
 
+## v0.6.0
+
+Adds candidate kinds to `triage`, a `feature` budget tier to `check`, optional
+receipt fields and unchecked-check warnings to `verify`, a five-dimension Angle
+B rubric with non-blocking nits, and a zero-LLM diagnostic for stuck `run`s.
+
+### Upgrade notes
+
+- **Upgrade without config changes**: the new `verify` keys have
+  backward-compatible defaults, and the new receipt fields are skipped when
+  absent. `check` now warns with `ON_DEFAULT_BRANCH` on `main`/`master` (and `verify` runs `check` unless `--skip-check`).
+- **Before committing the new `verify` keys**: upgrade local hooks and CI
+  runners first. Earlier versions exit `2` on unknown keys.
+- **Review outcomes can change**: `nit` findings, Angle B `nits`, and
+  `subtraction_suggestions` no longer block. Any `score_total` supplied by the
+  model is ignored.
+- **Run state is unchanged**: `RunState.schema_version` stays `1` and
+  `RunPolicy` stays at `9` keys.
+
+### Added
+
+- **`triage --kind self_found|user_bug|feature`** (default `self_found`):
+  - `self_found` keeps the strict 7-question kill-switch, including
+    `COLD_PATH_PRECONDITIONS`.
+  - `user_bug` skips `COLD_PATH_PRECONDITIONS` for user-reported bugs. It still
+    enforces `UNREACHABLE_GO_CONTRADICTION` and `L3_REQUIRES_ISSUE_FIRST`.
+  - `feature` always requires `ISSUE_FIRST` and blocks `GO` with
+    `FEATURE_REQUIRES_ISSUE_FIRST`.
+- **`check --tier feature`**: defaults to `400` net / `600` added lines for prod
+  and the same for tests, with `allow_doc_changes=true`,
+  `require_prod_files=true`, and `warn_prod_net_lines=400`. Stricter explicit
+  repo caps still apply, and `budget.enforce` still defaults to `warn`. `L1` and
+  `L2` are unchanged, and `L3` is still rejected with `ConfigError`.
+- **`verify` config keys**:
+  - `verify.max_dup_check_age_minutes` (default `15.0`)
+  - `verify.require_feature_branch` (default `false`: `ON_DEFAULT_BRANCH` is a
+    warning; `true`: an error)
+  - `verify.require_distinct_session_ids` (default `false`): validates
+    external orchestrator-supplied multi-role `session_ids` (`>= 2` distinct
+    roles, pairwise distinct IDs; single-role fails with
+    `INSUFFICIENT_SESSION_IDS`). `build_receipt` never fabricates session IDs.
+- **8 optional receipt fields**, validated only when present: `session_ids`,
+  `stage_timestamps` (`stage15_completed_at`, `stage4_completed_at`,
+  `live_dup_checked_at`), `live_dup_conflicts`, `effective_max` (`100|90`),
+  `calibrated_reason` (at least 15 characters, required for `90`),
+  `audit_flags`, `invariant_ledger`, and `reverse_edges_checked`. New error
+  codes include `NON_INDEPENDENT_SESSIONS`, `INVALID_SESSION_IDS`,
+  `STALE_DUP_CHECK`, `ORDER_VIOLATION`, `LIVE_DUP_CONFLICT`,
+  `MISSING_CALIBRATED_REASON`, and `INVALID_EFFECTIVE_MAX`.
+- **Finding severity**: Angle A `findings[]` accept an optional
+  `severity: "blocker" | "nit"` (default `"blocker"`). Nits display with `[nit]`
+  and never block `SHIP` or trigger `FIX_FIRST`.
+- **Controversy Transparency Banner**: appears at the top of `pr-draft.md` and
+  the human-readable review output when any round surfaced unverified or
+  unreachable callers, `DROP`/`FIX_FIRST`, vetoes, blocking issues, dissent, or
+  a low score.
+- **Stuck diagnostic**: when `run` escalates at `max_rounds`, it writes
+  `stuck-diagnostic.json` and `stuck-diagnostic.md` next to
+  `escalation-summary.md` without calling a model. Routes are
+  `direction_divergence`, `complexity_stuck`, and `rule_false_positive`. The
+  JSON keys are `schema_version`, `run_id`, `route`, `route_reason`,
+  `repro_locked`, `attempts`, `suspect_locations`, `next_action_options`, and
+  `slice_context` (reserved, currently `null`).
+- **3 Agent Skill references**: `maintainer-first-principles.md`,
+  `feature-issue-sop.md`, and `feature-implementation-playbook.md`. The bundled
+  skill now has 9 files: `SKILL.md` plus 8 references.
+- **5 eval contract cases** (`V06-001`..`V06-005`) for `v0.6`: `.changeset`
+  `meta` vs `README.md` `doc`, `--tier feature` budget, and `ON_DEFAULT_BRANCH`
+  warn/block. The suite is now `53/53` exact matches, up from `48/48`.
+- **`verify` flags**: `--ai-used {yes,no}`, `--pr-body-file PATH`, and the
+  `--verify-repro` flags from `check`.
+
+### Changed
+
+- **`verify` unchecked-check warnings**: `verify` now warns with
+  `AI_POLICY_NOT_CHECKED` when AI use is neither declared nor inferred from a
+  commit trailer, and with `REPRO_VERIFY_NOT_RUN` when `--verify-repro` is
+  omitted. Exit codes are unchanged, but `warning_count` may now be non-zero.
+  Receipt verification reports `disclosure_status: "not_checked"` instead of
+  `"not_required"` when AI use is unknown.
+
+- **Angle B rubric**: reviewers return a `scores` object and Python computes
+  `score_total`. Dimensions are `signal` (20), `scope_correctness` (20),
+  `verification` (25), `risk_honesty` (15), and `readability` (20). A null
+  `readability` lowers the base maximum to 80.
+- **Angle B calibration**: `effective_max` can be `100`, `90`, `80`, or `70`.
+  `90` and `70` require a `calibrated_reason` of at least 15 characters. Pass
+  bars:
+
+  | Tier | `100` | `90` | `80` | `70` |
+  | --- | --- | --- | --- | --- |
+  | `L1` | `85` | `82` | `68` | `64` |
+  | `L2` and other non-`L1` | `90` | `86` | `72` | `67` |
+
+- **Changeset files**: `.changeset/*.md`, except `README.md`
+  (case-insensitive), now classify as `meta`. They are excluded from budgets and
+  `UNALLOWED_DOC_CHANGES`.
+
+### Fixed
+
+- **Receipt verdict alias**: `verify` now accepts `FIX_FIRST` alongside `FIX`;
+  both block with `VERDICT_FIX`. Unknown verdicts still fail with
+  `INVALID_VERDICT`.
+- **Receipt template parity**: `verify --template` now includes all 8 optional
+  `v0.6` receipt fields with valid default types and deliberately stale
+  placeholder timestamps (`2026-01-01T00:00:00Z`).
+
 ## v0.5.1
 
 This release adds optional delta-only import boundary enforcement

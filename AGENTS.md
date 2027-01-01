@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents working on `no-slop-pr` `v0.5.1` (Python `>=3.10`, stdlib only).
+Instructions for coding agents working on `no-slop-pr` `v0.6.0` (Python `>=3.10`, stdlib only).
 
 ## Commands
 
@@ -13,7 +13,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 # Architecture tests (expected: 7/7 OK)
 PYTHONPATH=src python3 -m unittest tests.test_architecture -v
 
-# Replay eval (expected: 48/48 exact matches)
+# Replay eval (expected: 53/53 exact matches)
 PYTHONPATH=src python3 eval/run_replay.py
 
 # Check the current diff with the tool itself
@@ -27,11 +27,11 @@ uv build --wheel --offline --out-dir /tmp/no-slop-pr-dist
 # Without uv:
 pip wheel --no-build-isolation --no-deps -w /tmp/no-slop-pr-dist .
 
-pip install --no-deps --no-index /tmp/no-slop-pr-dist/no_slop_pr-0.5.1-py3-none-any.whl
+pip install --no-deps --no-index /tmp/no-slop-pr-dist/no_slop_pr-0.6.0-py3-none-any.whl
 ```
 
-The replay set has 13 synthetic static cases, 6 receipt policy cases, 9 clean controls, 8 documented misses, and 12 v0.5.x evidence/repro/boundary cases.
-A 48/48 result means every case matches its recorded expectation. It is not a detection rate.
+The replay set has 13 synthetic static cases, 6 receipt policy cases, 9 clean controls, 8 documented misses, 12 v0.5.x evidence/repro/boundary cases, and 5 v0.6.0 contract cases.
+A 53/53 result means every case matches its recorded expectation. It is not a detection rate.
 
 ## Before You Finish
 

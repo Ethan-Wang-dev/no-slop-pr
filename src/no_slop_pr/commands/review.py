@@ -44,7 +44,13 @@ from no_slop_pr.git_ops import (
     worktree_snapshot,
 )
 from no_slop_pr.models import AgentError
-from no_slop_pr.pipeline.guards import ANGLE_B_MIN_SCORE_L1, ANGLE_B_MIN_SCORE_L2, VALID_ANGLE_B_VERDICTS
+from no_slop_pr.pipeline.guards import (
+    ANGLE_B_MIN_SCORE_L1,
+    ANGLE_B_MIN_SCORE_L2,
+    VALID_ANGLE_B_VERDICTS,
+    compute_angle_b_min_score,
+    evaluate_angle_b_scores,
+)
 from no_slop_pr.pipeline.handoff import compose_cache_stable_prompt
 from no_slop_pr.pipeline.repro_verify import ReproTerminated, ReproVerifyResult, run_repro_verify
 from no_slop_pr.pipeline.review_context import SEMANTIC_RULE_IDS, build_base_context, build_semantic_review
@@ -61,7 +67,8 @@ MAX_FILE_DIFF_CHARS, MAX_TOTAL_DIFF_CHARS, MAX_PR_BODY_CHARS = 20_000, 80_000, 2
 _LIST_FIELDS = ("niche_preconditions", "failure_mode_hits", "evidence_refs")
 _REQUIRED_FIELDS = ("verdict", "reviewer_model", "summary", "caller_reachability", *_LIST_FIELDS, "findings")
 _ANGLE_B_LIST_FIELDS = ("vetoes", "blocking_issues", "subtraction_suggestions")
-_ANGLE_B_REQUIRED_FIELDS = ("verdict", "score_total", *_ANGLE_B_LIST_FIELDS, "summary")
+_ANGLE_B_REQUIRED_FIELDS = ("verdict", "scores", *_ANGLE_B_LIST_FIELDS, "summary")
+_FINDING_SEVERITIES = ("blocker", "nit")
 _GITHUB_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?", re.ASCII)
 _CLASS_ORDER = {"prod": 0, "test": 1, "doc": 2}  # anything else (meta: lockfiles, CI) last, so docs never evict tests
 _DIFF_ARGS = ["diff", "-M", "--no-color", "--no-ext-diff"]
@@ -186,7 +193,8 @@ def build_angle_b_prompt(
         f"--- commit {sha[:12]} ---\n{msg or '(empty message)'}"
         for sha, msg in get_commit_messages(repo_root, base_ref, head_sha)
     ]
-    min_score = ANGLE_B_MIN_SCORE_L2 if effective_tier == "L2" else ANGLE_B_MIN_SCORE_L1
+    min_score = ANGLE_B_MIN_SCORE_L1 if effective_tier == "L1" else ANGLE_B_MIN_SCORE_L2
+    bar_90, bar_80, bar_70 = (compute_angle_b_min_score(effective_tier, m) for m in (90, 80, 70))
     handoff_block = (
         f"\n\n--- stage handoff (JSON) ---\n{handoff_json.strip()}"
         if handoff_json and handoff_json.strip()
@@ -197,6 +205,7 @@ def build_angle_b_prompt(
         f"review_tier: {effective_tier} (required_min_score={min_score}/100"
         + (f"; routing_reason={lane_reason}" if lane_reason else "")
         + ")\n"
+        f"other_min_scores: {bar_90}/90 (no live run), {bar_80}/80 (readability null), {bar_70}/70 (both)\n"
         f"base_ref: {base_ref}\nhead_ref: {head_label} ({head_sha})\n"
         f"linked_issue: {issue_url or '(none provided)'}\nchanged_files:\n" + "\n".join(files)
         + "\n\ncommit_messages (full):\n" + ("\n".join(commits) or "(none)")
@@ -215,10 +224,18 @@ def parse_angle_b_output(text: str) -> dict[str, Any]:
         raise ReviewError(
             f"Angle B verdict must be one of {', '.join(VALID_ANGLE_B_VERDICTS)}, got {verdict!r}"
         )
-    score = data["score_total"]
-    if isinstance(score, bool) or not isinstance(score, int) or score < 0 or score > 100:
-        raise ReviewError(f"Angle B score_total must be an integer 0..100, got {score!r}")
+    # Any model-supplied score_total is ignored; the total is computed from `scores`.
+    evaluation = evaluate_angle_b_scores(
+        data["scores"],
+        effective_max_raw=data.get("effective_max"),
+        calibrated_reason_raw=data.get("calibrated_reason"),
+    )
+    if evaluation.errors:
+        raise ReviewError(f"Angle B scores are invalid: {'; '.join(evaluation.errors)}")
     validate_string_list_fields(data, _ANGLE_B_LIST_FIELDS)
+    nits = data.get("nits", [])
+    if not isinstance(nits, list) or not all(isinstance(item, str) for item in nits):
+        raise ReviewError("Angle B JSON field 'nits' must be a list of strings when present")
     if not isinstance(data["summary"], str):
         raise ReviewError("Angle B JSON field 'summary' must be a string")
     reviewer_model = data.get("reviewer_model")
@@ -226,12 +243,17 @@ def parse_angle_b_output(text: str) -> dict[str, Any]:
         raise ReviewError("Angle B JSON field 'reviewer_model' must be a string when present")
     clean: dict[str, Any] = {
         "verdict": verdict,
-        "score_total": score,
+        "scores": evaluation.scores,
+        "score_total": evaluation.score_total,
+        "effective_max": evaluation.effective_max,
         "vetoes": list(data["vetoes"]),
         "blocking_issues": list(data["blocking_issues"]),
         "subtraction_suggestions": list(data["subtraction_suggestions"]),
+        "nits": list(nits),
         "summary": data["summary"],
     }
+    if evaluation.calibrated_reason is not None:
+        clean["calibrated_reason"] = evaluation.calibrated_reason
     if isinstance(reviewer_model, str) and reviewer_model.strip():
         clean["reviewer_model"] = reviewer_model.strip()
     return clean
@@ -260,10 +282,14 @@ def build_angle_b_receipt(
         "head_sha": head_sha,
         "base_ref": base_ref,
         "verdict": angle_b["verdict"],
+        "scores": dict(angle_b["scores"]),
         "score_total": angle_b["score_total"],
+        "effective_max": angle_b["effective_max"],
+        **({"calibrated_reason": angle_b["calibrated_reason"]} if angle_b.get("calibrated_reason") else {}),
         "vetoes": list(angle_b["vetoes"]),
         "blocking_issues": list(angle_b["blocking_issues"]),
         "subtraction_suggestions": list(angle_b["subtraction_suggestions"]),
+        "nits": list(angle_b.get("nits", ())),
         "summary": angle_b["summary"],
         "author_model": (author_model or "").strip() or "unspecified",
         "reviewer_model": resolved_reviewer,
@@ -300,6 +326,41 @@ def _misplaced_semantic_rule(item: Any) -> str | None:
     return None
 
 
+_CLEAN_SEMANTIC_VALUES = frozenset({"clear", "clean", "satisfied", "not_applicable"})
+
+
+def _semantic_item_is_clean(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    values = [item[k] for k in ("status", "verdict") if k in item]
+    return bool(values) and all(
+        isinstance(v, str) and v.strip().lower() in _CLEAN_SEMANTIC_VALUES for v in values
+    )
+
+
+def _semantic_items_allow_downgrade(data: dict[str, Any]) -> bool:
+    """Allow nit-only FIX_FIRST -> SHIP only when semantic_items is absent or all items are explicitly clean."""
+    if "semantic_items" not in data:
+        return True
+    items = data["semantic_items"]
+    return isinstance(items, list) and all(_semantic_item_is_clean(item) for item in items)
+
+
+def normalize_nit_only_verdict(review: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Treat a FIX_FIRST backed only by nit findings as SHIP; return `(review, advisory note or None)`."""
+    findings = review.get("findings")
+    if (
+        review.get("verdict") != "FIX_FIRST"
+        or not findings
+        or any(f.get("severity", "blocker") != "nit" for f in findings)
+        or review.get("failure_mode_hits")
+        or review.get("caller_reachability") == "unreachable"
+    ):
+        return review, None
+    note = f"nit-only FIX_FIRST treated as advisory SHIP: {len(findings)} nit finding(s) did not block"
+    return {**review, "verdict": "SHIP"}, note
+
+
 def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bool, list[dict[str, Any]]]:
     """Return `(legacy review, raw semantic_items, key present, misplaced errors)`.
 
@@ -325,9 +386,20 @@ def parse_agent_output_with_semantic(text: str) -> tuple[dict[str, Any], Any, bo
             continue
         if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("file", "reason", "fix")):
             raise ReviewError(f"Agent JSON findings[{idx}] must be an object with string file, reason, fix")
-        findings.append({k: item[k] for k in ("file", "reason", "fix")})
+        finding = {k: item[k] for k in ("file", "reason", "fix")}
+        if "severity" in item:
+            severity = item["severity"]
+            if not isinstance(severity, str) or severity not in _FINDING_SEVERITIES:
+                raise ReviewError(
+                    f"Agent JSON findings[{idx}].severity must be one of {', '.join(_FINDING_SEVERITIES)}, got {severity!r}"
+                )
+            finding["severity"] = severity
+        findings.append(finding)
     clean = {k: data[k] for k in _REQUIRED_FIELDS}
     clean["findings"] = findings
+    # A dropped misplaced entry or non-clean semantic item may have been the blocker, so fail closed and keep FIX_FIRST.
+    if not misplaced_errors and _semantic_items_allow_downgrade(data):
+        clean, _ = normalize_nit_only_verdict(clean)
     return clean, data.get("semantic_items"), "semantic_items" in data, misplaced_errors
 
 
@@ -550,6 +622,10 @@ def _run_review(args: argparse.Namespace) -> int:
             )
     output = run_readonly_agent(adapter, argv, prompt, repo_root, args.timeout, operation="review")
     review, raw_semantic, has_semantic, misplaced_errors = parse_agent_output_with_semantic(output)
+    if nit_count := sum(f.get("severity") == "nit" for f in review["findings"]):
+        notes.append(
+            f"{nit_count} nit finding(s) are advisory and do not block; a nit-only FIX_FIRST is treated as SHIP"
+        )
     receipt_path = write_receipt(build_receipt(
         review, head_sha=head_sha, adapter=adapter, author_model=args.author_model, issue_url=issue_url, issue_author=args.issue_author,
     ), out_path)

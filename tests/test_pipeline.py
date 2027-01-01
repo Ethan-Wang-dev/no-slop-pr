@@ -143,6 +143,13 @@ class TestBlueprintPipeline(unittest.TestCase):
         reviews = review_responses or [_review_payload("SHIP")]
         angle_bs = angle_b_responses or [{
             "verdict": "APPROVE",
+            "scores": {
+                "signal": 20,
+                "scope_correctness": 20,
+                "verification": 25,
+                "risk_honesty": 15,
+                "readability": 14,
+            },
             "score_total": 94,
             "vetoes": [],
             "blocking_issues": [],
@@ -2565,6 +2572,103 @@ sys.stdout.write(json.dumps({"summary": "Focused L2 multi-site fix.", "files_cha
             any("PROD_NET_BUDGET_EXCEEDED" in r for r in st_l1["attempts"][0]["blocking_reasons"]),
             st_l1["attempts"][0]["blocking_reasons"],
         )
+        self.assertTrue(os.path.isfile(os.path.join(sdir_l1, "escalation-summary.md")))
+        self.assertTrue(os.path.isfile(os.path.join(sdir_l1, "stuck-diagnostic.json")))
+        self.assertTrue(os.path.isfile(os.path.join(sdir_l1, "stuck-diagnostic.md")))
+
+    def test_32_stuck_diagnostic_three_routes_and_schema_v1(self) -> None:
+        from no_slop_pr.models import AttemptRecord, RunState, TaskBrief
+        from no_slop_pr.pipeline.runner import (
+            STUCK_DIAGNOSTIC_JSON,
+            STUCK_DIAGNOSTIC_MD,
+            _write_stuck_diagnostic,
+            build_stuck_diagnostic,
+        )
+
+        brief = TaskBrief(source="brief", trust="trusted", title="Fix edge bug", body="Repro fails.")
+        base_kwargs = {
+            "run_id": "20270101-stuck-abc123",
+            "repo_root": self.repo.root,
+            "base_ref": "main",
+            "base_sha": self.base_sha,
+            "brief": brief,
+            "repro_command": "python3 -m unittest tests.test_svc",
+            "repro_files": {"tests/test_svc.py": "d" * 64},
+            "repro_red_exit_code": 1,
+        }
+
+        # 1. direction_divergence (Angle A vs Angle B disagreement)
+        s_div = RunState(
+            **base_kwargs,
+            attempts=[
+                AttemptRecord(
+                    round_num=1,
+                    head_sha="a" * 40,
+                    review_verdict="SHIP",
+                    review_angle_b_verdict="FIX_FIRST",
+                    blocking_reasons=["ANGLE_B_BLOCKING: disputed_contract on None return value"],
+                ),
+            ],
+        )
+        d_div = build_stuck_diagnostic(s_div, self._state_dir("diag-div"))
+        self.assertEqual(d_div["schema_version"], 1)
+        self.assertEqual(d_div["route"], "direction_divergence")
+        self.assertIsNone(d_div["slice_context"])
+        self.assertEqual(d_div["repro_locked"]["files_sha256"], {"tests/test_svc.py": "d" * 64})
+        self.assertEqual(len(d_div["next_action_options"]), 2)
+        self.assertIn("disputed_contract", d_div["attempts"][0]["reviewer_dissent_verbatim"][0])
+
+        # 2. rule_false_positive (nit / soft policy checks only, zero hard blockers)
+        s_fp = RunState(
+            **base_kwargs,
+            attempts=[
+                AttemptRecord(
+                    round_num=1,
+                    head_sha="b" * 40,
+                    check_verdict="FAIL",
+                    blocking_reasons=[
+                        "CHECK_FAILED [UNALLOWED_DOC_CHANGES] .changeset/fix.md:1: doc file not allowed",
+                        "REVIEW_FINDING [src/svc.py]: [nit] naming style only -> optional",
+                    ],
+                ),
+            ],
+        )
+        sdir_fp = self._state_dir("diag-fp")
+        jpath, mpath = _write_stuck_diagnostic(s_fp, sdir_fp)
+        self.assertTrue(os.path.basename(jpath) == STUCK_DIAGNOSTIC_JSON and os.path.isfile(jpath))
+        self.assertTrue(os.path.basename(mpath) == STUCK_DIAGNOSTIC_MD and os.path.isfile(mpath))
+        with open(jpath, encoding="utf-8") as fh:
+            d_fp = json.load(fh)
+        self.assertEqual(d_fp["route"], "rule_false_positive")
+        self.assertIsNone(d_fp["slice_context"])
+        self.assertTrue(any(loc["file"] == ".changeset/fix.md" and loc["line"] == 1 and loc["source"] == "check" for loc in d_fp["suspect_locations"]))
+        self.assertTrue(any("naming style only" in n for n in d_fp["attempts"][0]["review_nits"]))
+        with open(mpath, encoding="utf-8") as fh:
+            md_fp = fh.read()
+        self.assertIn("rule_false_positive", md_fp)
+
+        # 3. complexity_stuck (hard repro / blocker failure)
+        s_cx = RunState(
+            **base_kwargs,
+            attempts=[
+                AttemptRecord(
+                    round_num=1,
+                    head_sha="c" * 40,
+                    repro_exit_code=1,
+                    blocking_reasons=["REPRO_STILL_FAILING (exit 1): AssertionError at src/svc.py:2"],
+                ),
+                AttemptRecord(
+                    round_num=2,
+                    head_sha="e" * 40,
+                    repro_exit_code=1,
+                    blocking_reasons=["TEST_CMD_FAILED (exit 1): src/svc.py:4"],
+                ),
+            ],
+        )
+        d_cx = build_stuck_diagnostic(s_cx, self._state_dir("diag-cx"))
+        self.assertEqual(d_cx["route"], "complexity_stuck")
+        self.assertIsNone(d_cx["slice_context"])
+        self.assertEqual(len(d_cx["next_action_options"]), 3)
 
 
 if __name__ == "__main__":

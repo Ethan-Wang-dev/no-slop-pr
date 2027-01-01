@@ -20,12 +20,25 @@ from no_slop_pr.config import Config, ConfigError, load_config
 from no_slop_pr.formatting import format_triage_human
 from no_slop_pr.git_ops import GitError, detect_base_ref, get_current_branch, get_head_sha, get_repo_root, is_inside_repo
 from no_slop_pr.models import AgentError, Finding, err, warn
-from no_slop_pr.prompts import MODE_FRAMING, TRIAGE_GEMINI_INSTRUCTION, TRIAGE_PROMPT
+from no_slop_pr.prompts import (
+    MODE_FRAMING,
+    TRIAGE_FEATURE_PROMPT,
+    TRIAGE_GEMINI_INSTRUCTION,
+    TRIAGE_PROMPT,
+    TRIAGE_USER_BUG_PROMPT,
+)
 from no_slop_pr.verify import REACHABILITY_VALUES
 
 TRIAGE_MODES = ("contributor", "maintainer")
+TRIAGE_KINDS = ("self_found", "user_bug", "feature")
 TRIAGE_VERDICTS = ("GO", "ISSUE_FIRST", "DROP")
 COMPLEXITY_TIERS = ("L1", "L2", "L3")
+
+TRIAGE_PROMPTS: dict[str, str] = {
+    "self_found": TRIAGE_PROMPT,
+    "user_bug": TRIAGE_USER_BUG_PROMPT,
+    "feature": TRIAGE_FEATURE_PROMPT,
+}
 
 MAX_IDEA_CHARS = 20_000
 MAX_GUIDE_FILE_CHARS = 3_000
@@ -115,6 +128,11 @@ def _bound_utf8(text: str, max_bytes: int) -> str:
     return raw[:budget].decode("utf-8", errors="ignore").rstrip() + marker
 
 
+def _validate_kind(kind: str) -> None:
+    if kind not in TRIAGE_KINDS:
+        raise TriageError(f"Invalid --kind {kind!r}; expected one of: {', '.join(TRIAGE_KINDS)}")
+
+
 def build_triage_prompt(
     repo_root: str,
     idea: str,
@@ -122,9 +140,12 @@ def build_triage_prompt(
     mode: str = "contributor",
     issue_url: str | None = None,
     hydrated_context: str | None = None,
+    kind: str = "self_found",
 ) -> str:
     if mode not in TRIAGE_MODES:
         raise TriageError(f"Invalid --mode {mode!r}; expected one of: {', '.join(TRIAGE_MODES)}")
+    _validate_kind(kind)
+    selected_prompt = TRIAGE_PROMPTS[kind]
     head_sha = get_head_sha(repo_root)
     branch = get_current_branch(repo_root)
     guidance = gather_repo_guidance(repo_root)
@@ -137,9 +158,10 @@ def build_triage_prompt(
         bounded = _bound_utf8(hydrated_context.strip(), MAX_TRIAGE_HYDRATED_BYTES)
         hydrated_section = f"\n\n--- pre-hydrated repository context (deterministic, zero-LLM) ---\n{bounded}"
     return (
-        f"{TRIAGE_PROMPT}\n{MODE_FRAMING[mode]}\n\n"
+        f"{selected_prompt}\n{MODE_FRAMING[mode]}\n\n"
         f"=== BEGIN CANDIDATE ===\n"
         f"mode: {mode}\n"
+        f"kind: {kind}\n"
         f"branch: {branch}\n"
         f"head_sha: {head_sha[:12]}\n"
         f"linked_issue: {issue_url or '(none provided)'}\n\n"
@@ -170,9 +192,14 @@ def parse_triage_output(text: str) -> dict[str, Any]:
 
 
 def evaluate_triage_policy(
-    triage: dict[str, Any], cfg: Config, *, issue_url: str | None = None
+    triage: dict[str, Any],
+    cfg: Config,
+    *,
+    issue_url: str | None = None,
+    kind: str = "self_found",
 ) -> tuple[bool, list[Finding]]:
     """Enforce code-level contradiction and policy guards on a parsed triage result."""
+    _validate_kind(kind)
     findings: list[Finding] = []
     reach = triage["caller_reachability"]
     verdict = triage["verdict"]
@@ -184,19 +211,26 @@ def evaluate_triage_policy(
     if verdict == "GO":
         if reach == "unreachable":
             err(findings, "UNREACHABLE_GO_CONTRADICTION", "verdict GO contradicts caller_reachability 'unreachable'")
-        cap = cfg.verify.max_niche_preconditions_without_issue
-        if len(clean_niche) > cap and not issue_url:
+        if kind == "feature":
             err(
                 findings,
-                "COLD_PATH_PRECONDITIONS",
-                f"{len(clean_niche)} niche preconditions exceed cap {cap} without a linked --issue-url",
+                "FEATURE_REQUIRES_ISSUE_FIRST",
+                "kind 'feature' requires ISSUE_FIRST before coding; verdict GO is not allowed",
             )
-        if triage["complexity_tier"] == "L3":
-            err(
-                findings,
-                "L3_REQUIRES_ISSUE_FIRST",
-                "complexity_tier L3 (>70 net prod lines or public contract change) requires ISSUE_FIRST before coding",
-            )
+        else:
+            cap = cfg.verify.max_niche_preconditions_without_issue
+            if kind == "self_found" and len(clean_niche) > cap and not issue_url:
+                err(
+                    findings,
+                    "COLD_PATH_PRECONDITIONS",
+                    f"{len(clean_niche)} niche preconditions exceed cap {cap} without a linked --issue-url",
+                )
+            if triage["complexity_tier"] == "L3":
+                err(
+                    findings,
+                    "L3_REQUIRES_ISSUE_FIRST",
+                    "complexity_tier L3 (>70 net prod lines or public contract change) requires ISSUE_FIRST before coding",
+                )
 
     errors = [f for f in findings if f.severity == "error"]
     passed = verdict == "GO" and not errors
@@ -226,11 +260,12 @@ def _run_triage(args: argparse.Namespace) -> int:
         raise TriageError("--timeout must be a positive number of seconds")
     if args.issue_url is not None:
         validate_issue_url(args.issue_url)
+    kind = getattr(args, "kind", "self_found")
     idea = read_idea(args.idea, args.idea_file)
     repo_root = get_repo_root(args.repo)
     head_sha = get_head_sha(repo_root)
     branch = get_current_branch(repo_root)
-    prompt = build_triage_prompt(repo_root, idea, mode=args.mode, issue_url=args.issue_url)
+    prompt = build_triage_prompt(repo_root, idea, mode=args.mode, issue_url=args.issue_url, kind=kind)
     if args.print_prompt:
         sys.stdout.write(prompt)
         return 0
@@ -240,13 +275,13 @@ def _run_triage(args: argparse.Namespace) -> int:
     output = run_readonly_agent(adapter, argv, prompt, repo_root, args.timeout, operation="triage")
 
     triage = parse_triage_output(output)
-    passed, findings = evaluate_triage_policy(triage, cfg, issue_url=args.issue_url)
+    passed, findings = evaluate_triage_policy(triage, cfg, issue_url=args.issue_url, kind=kind)
     errors = [f for f in findings if f.severity == "error"]
     warnings = [f for f in findings if f.severity == "warning"]
 
     if args.json:
         payload = {
-            "triage": {**triage, "adapter": adapter, "mode": args.mode},
+            "triage": {**triage, "adapter": adapter, "mode": args.mode, "kind": kind},
             "passed": passed,
             "policy_blocked": triage["verdict"] == "GO" and bool(errors),
             "findings": [f.to_dict() for f in findings],

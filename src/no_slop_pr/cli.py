@@ -12,7 +12,7 @@ from no_slop_pr.commands.gate import run_check_command, run_verify_command
 from no_slop_pr.commands.init import DEFAULT_SKILL_DIR, run_init_command
 from no_slop_pr.commands.review import run_review_command
 from no_slop_pr.commands.run import run_pipeline_command
-from no_slop_pr.commands.triage import TRIAGE_MODES, run_triage_command
+from no_slop_pr.commands.triage import TRIAGE_KINDS, TRIAGE_MODES, run_triage_command
 from no_slop_pr.config import (
     MAX_RUN_ROUNDS,
     MIN_RUN_ROUNDS,
@@ -77,6 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
     tp.add_argument("--idea", default=None, help="Candidate bug-fix idea text (alternative to --idea-file or piped stdin)")
     tp.add_argument("--idea-file", default=None, help="File containing the candidate bug-fix idea")
     tp.add_argument("--mode", choices=TRIAGE_MODES, default="contributor", help="Audience framing: contributor (default) or maintainer self-audit")
+    tp.add_argument(
+        "--kind",
+        choices=TRIAGE_KINDS,
+        default="self_found",
+        help="Candidate kind: self_found (default), user_bug (user-reported bug), or feature (always requires an issue first)",
+    )
     tp.add_argument("--issue-url", default=None, help="Optional linked GitHub issue (https://github.com/<owner>/<repo>/issues/<n>)")
     tp.add_argument("--agent", choices=AGENT_CHOICES, default="auto", help="Agent CLI adapter (default: auto = first of claude, codex, gemini on PATH)")
     tp.add_argument("--cmd", default=None, help="Command for --agent custom (shlex-split, no shell; prompt on stdin or via {prompt_file})")
@@ -91,7 +97,12 @@ def build_parser() -> argparse.ArgumentParser:
     cp = sub.add_parser("check", help="Run objective diff, commit, draft, and optional boundaries: import checks")
     _add_common_flags(cp)
     cp.add_argument("--head", default=None, help="Head git ref to inspect (default: HEAD)")
-    cp.add_argument("--tier", choices=VALID_TIERS, default=None, help="Budget tier for oss-pr (L1: <=35 net prod lines, default; L2: <=70 net prod lines)")
+    cp.add_argument(
+        "--tier",
+        choices=VALID_TIERS,
+        default=None,
+        help="Budget tier for oss-pr (L1: <=35 net prod lines, default; L2: <=70 net prod lines; feature: feature PR budget)",
+    )
     cp.add_argument("--ai-used", choices=("yes", "no"), default=None, help="Declare whether AI tools were used for this change")
     cp.add_argument("--pr-body-file", default=None, help="File containing the PR body, used to verify a required disclosure")
     cp.add_argument(
@@ -106,7 +117,15 @@ def build_parser() -> argparse.ArgumentParser:
     vp.add_argument("--template", action="store_true", help="Print the slim receipt JSON template and exit")
     vp.add_argument("--author", default=None, help="PR author handle to check third-party issue reporter")
     vp.add_argument("--skip-check", action="store_true", help="Only validate receipt + live HEAD binding")
+    vp.add_argument(
+        "--ai-used",
+        choices=("yes", "no"),
+        default=None,
+        help="Declare whether AI tools were used; if omitted, verify warns unless a commit trailer shows AI use",
+    )
+    vp.add_argument("--pr-body-file", default=None, help="File containing the PR body, used to verify a required disclosure")
     _add_common_flags(vp)
+    _add_repro_flags(vp)
 
     rp = sub.add_parser("review", help="Run a local agent CLI as adversarial reviewer, write a receipt, then verify it")
     rp.add_argument("--repo", default=".", help="Path inside git repository (default: .)")
